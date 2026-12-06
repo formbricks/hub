@@ -45,6 +45,8 @@ const directoryTaxonomyFieldLabel = "All feedback"
 
 // TaxonomyRepository persists taxonomy run state and generated artifacts.
 type TaxonomyRepository interface { //nolint:interfacebloat // taxonomy service coordinates one cohesive repository boundary.
+	MoveTopic(ctx context.Context, topicID uuid.UUID, req models.MoveTaxonomyTopicRequest) (*models.TaxonomyTopicMutationResponse, error)
+	AddTopic(ctx context.Context, req models.AddTaxonomyTopicRequest) (*models.TaxonomyTopicMutationResponse, error)
 	GetTopics(ctx context.Context, tenantID string) (*models.TaxonomyTopicsResponse, error)
 	RenameTopic(ctx context.Context, nodeID uuid.UUID, req models.RenameTaxonomyTopicRequest) (*models.TaxonomyTopicMutationResponse, error)
 	ListFieldOptions(ctx context.Context, tenantID, embeddingModel string) ([]models.TaxonomyFieldOption, error)

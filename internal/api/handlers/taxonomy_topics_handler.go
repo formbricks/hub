@@ -8,6 +8,69 @@ import (
 	"github.com/formbricks/hub/internal/models"
 )
 
+// MoveTopic changes a parent while retaining stable topic identity and existing assignments.
+func (h *TaxonomyHandler) MoveTopic(w http.ResponseWriter, r *http.Request) {
+	if err := validation.RejectUnknownQueryParams(r); err != nil {
+		response.RespondError(w, r, err)
+
+		return
+	}
+
+	if h.service == nil {
+		response.RespondServiceUnavailable(w, r, "Taxonomy is not available.")
+
+		return
+	}
+
+	id, ok := parseUUIDPathValue(w, r, "topic_id")
+	if !ok {
+		return
+	}
+
+	var req models.MoveTaxonomyTopicRequest
+	if !decodeAndValidateJSONBody(w, r, &req, maxSmallJSONBodyBytes) {
+		return
+	}
+
+	result, err := h.service.MoveTopic(r.Context(), id, req)
+	if err != nil {
+		respondTaxonomyError(w, r, err)
+
+		return
+	}
+
+	response.RespondJSON(w, http.StatusOK, result)
+}
+
+// AddTopic creates a stable empty topic with atomic curation and retry guards.
+func (h *TaxonomyHandler) AddTopic(w http.ResponseWriter, r *http.Request) {
+	if err := validation.RejectUnknownQueryParams(r); err != nil {
+		response.RespondError(w, r, err)
+
+		return
+	}
+
+	if h.service == nil {
+		response.RespondServiceUnavailable(w, r, "Taxonomy is not available.")
+
+		return
+	}
+
+	var req models.AddTaxonomyTopicRequest
+	if !decodeAndValidateJSONBody(w, r, &req, maxSmallJSONBodyBytes) {
+		return
+	}
+
+	result, err := h.service.AddTopic(r.Context(), req)
+	if err != nil {
+		respondTaxonomyError(w, r, err)
+
+		return
+	}
+
+	response.RespondJSON(w, http.StatusCreated, result)
+}
+
 // GetTopics returns the dataset's shared live curated tree.
 func (h *TaxonomyHandler) GetTopics(w http.ResponseWriter, r *http.Request) {
 	if err := validation.RejectUnknownQueryParams(r, "tenant_id"); err != nil {

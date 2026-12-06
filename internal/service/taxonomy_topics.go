@@ -14,6 +14,75 @@ import (
 
 const maxTaxonomyTopicLabelRunes = 2048
 
+// MoveTopic moves a whole visible subtree without reclassifying its records.
+func (s *TaxonomyService) MoveTopic(
+	ctx context.Context, topicID uuid.UUID, req models.MoveTaxonomyTopicRequest,
+) (*models.TaxonomyTopicMutationResponse, error) {
+	if err := normalizeCurationCommand(&req.TaxonomyCurationCommand); err != nil {
+		return nil, err
+	}
+
+	if topicID == uuid.Nil || req.ParentID == uuid.Nil {
+		return nil, huberrors.NewValidationError("parent_id", "nonzero topic and parent UUIDs are required")
+	}
+
+	result, err := s.repo.MoveTopic(ctx, topicID, req)
+	if err != nil {
+		return nil, fmt.Errorf("move curated topic: %w", err)
+	}
+
+	return result, nil
+}
+
+func normalizeCurationCommand(command *models.TaxonomyCurationCommand) error {
+	var err error
+
+	command.TenantID, err = normalizeRequiredTenantIDValue(command.TenantID)
+	if err != nil {
+		return err
+	}
+
+	command.ActorID, err = normalizeRequiredIdentifier("actor_id", command.ActorID)
+	if err != nil {
+		return err
+	}
+
+	if command.ExpectedRevision < 1 {
+		return huberrors.NewValidationError("expected_revision", "a positive curation revision is required")
+	}
+
+	if command.MutationID == uuid.Nil {
+		return huberrors.NewValidationError("mutation_id", "a nonzero mutation UUID is required")
+	}
+
+	return nil
+}
+
+// AddTopic creates an empty topic without regenerating the existing hierarchy or its assignments.
+func (s *TaxonomyService) AddTopic(ctx context.Context, req models.AddTaxonomyTopicRequest) (*models.TaxonomyTopicMutationResponse, error) {
+	if err := normalizeCurationCommand(&req.TaxonomyCurationCommand); err != nil {
+		return nil, err
+	}
+
+	if req.ParentID == uuid.Nil {
+		return nil, huberrors.NewValidationError("parent_id", "a nonzero parent UUID is required")
+	}
+
+	label, err := normalizeTopicLabel(req.Label)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Label = label
+
+	result, err := s.repo.AddTopic(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("add curated topic: %w", err)
+	}
+
+	return result, nil
+}
+
 func normalizeTopicLabel(label string) (string, error) {
 	label = strings.TrimSpace(label)
 	if label == "" || strings.ContainsRune(label, 0) || utf8.RuneCountInString(label) > maxTaxonomyTopicLabelRunes {

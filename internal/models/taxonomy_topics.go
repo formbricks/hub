@@ -2,6 +2,35 @@ package models
 
 import "github.com/google/uuid"
 
+// Processing bounds for the curated tree; generated hierarchy validation remains separate.
+const (
+	MaxCuratedTaxonomyLevels = 4
+	MaxCuratedTaxonomyTopics = 10000
+)
+
+// TaxonomyCurationCommand carries the actor, concurrency token and retry identity of a structural edit.
+type TaxonomyCurationCommand struct {
+	TenantID         string    `json:"tenant_id"         validate:"required,no_null_bytes,no_replacement_char,min=1,max=255"`
+	ActorID          string    `json:"actor_id"          validate:"required,no_null_bytes,min=1,max=255"`
+	ExpectedRevision int64     `json:"expected_revision" validate:"required,min=1"`
+	MutationID       uuid.UUID `json:"mutation_id"       validate:"required"`
+}
+
+// AddTaxonomyTopicRequest creates an empty topic under a visible parent, including the tree root.
+type AddTaxonomyTopicRequest struct {
+	TaxonomyCurationCommand
+
+	ParentID uuid.UUID `json:"parent_id" validate:"required"`
+	Label    string    `json:"label"     validate:"required,no_null_bytes,min=1,max=2048"`
+}
+
+// MoveTaxonomyTopicRequest retains topic identity while changing its parent and ancestor rollups.
+type MoveTaxonomyTopicRequest struct {
+	TaxonomyCurationCommand
+
+	ParentID uuid.UUID `json:"parent_id" validate:"required"`
+}
+
 // TaxonomyTopicsResponse is the live curated tree, retaining the adopted root and topic IDs.
 // Revision guards topic writes independently of background generation and assignment jobs.
 type TaxonomyTopicsResponse struct {

@@ -44,6 +44,16 @@ type mockTaxonomyRepo struct {
 	feedbackRecordTaxonomyTenant string
 }
 
+func (m *mockTaxonomyRepo) AddTopic(context.Context, models.AddTaxonomyTopicRequest) (*models.TaxonomyTopicMutationResponse, error) {
+	return nil, nil
+}
+
+func (m *mockTaxonomyRepo) MoveTopic(
+	context.Context, uuid.UUID, models.MoveTaxonomyTopicRequest,
+) (*models.TaxonomyTopicMutationResponse, error) {
+	return nil, nil
+}
+
 func (m *mockTaxonomyRepo) GetTopics(context.Context, string) (*models.TaxonomyTopicsResponse, error) {
 	return nil, nil
 }
