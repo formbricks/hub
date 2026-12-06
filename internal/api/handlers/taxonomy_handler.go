@@ -15,6 +15,8 @@ import (
 
 // TaxonomyService is the application service used by taxonomy HTTP handlers.
 type TaxonomyService interface {
+	RenameTopic(ctx context.Context, nodeID uuid.UUID, req models.RenameTaxonomyTopicRequest) (*models.TaxonomyTopicMutationResponse, error)
+	GetTopics(ctx context.Context, tenantID string) (*models.TaxonomyTopicsResponse, error)
 	ListFieldOptions(ctx context.Context, tenantID string) (*models.TaxonomyFieldsResponse, error)
 	StartManualRun(ctx context.Context, req models.CreateTaxonomyRunRequest) (*models.CreateTaxonomyRunResponse, error)
 	ListRuns(ctx context.Context, filters models.ListTaxonomyRunsFilters) (*models.ListTaxonomyRunsResponse, error)

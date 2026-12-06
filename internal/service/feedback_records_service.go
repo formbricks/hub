@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,6 +48,7 @@ type FeedbackRecordsRepository interface { //nolint:interfacebloat // one cohesi
 		ctx context.Context, req *models.CreateFeedbackRecordRequest, hook repository.RecordWriteHook,
 	) (*models.FeedbackRecord, error)
 	GetByID(ctx context.Context, id uuid.UUID) (*models.FeedbackRecord, error)
+	GetByIDForTenant(ctx context.Context, id uuid.UUID, tenantID string) (*models.FeedbackRecord, error)
 	List(ctx context.Context, filters *models.ListFeedbackRecordsFilters) ([]models.FeedbackRecord, bool, error)
 	ListAfterCursor(
 		ctx context.Context, filters *models.ListFeedbackRecordsFilters,
@@ -79,16 +81,16 @@ type FeedbackRecordsRepository interface { //nolint:interfacebloat // one cohesi
 type EmbeddingsRepository interface {
 	Upsert(
 		ctx context.Context, feedbackRecordID uuid.UUID, model string, inputKind models.EmbeddingInputKind,
-		embedding []float32, stillCurrent func(fieldLabel, valueText, valueTextTranslated *string) bool,
+		embedding []float32, stillCurrent func(record *models.FeedbackRecord) bool,
 	) error
 	DeleteByFeedbackRecordAndModel(
 		ctx context.Context, feedbackRecordID uuid.UUID, model string,
-		stillCurrent func(fieldLabel, valueText, valueTextTranslated *string) bool,
+		stillCurrent func(record *models.FeedbackRecord) bool,
 	) error
-	ListPendingEmbeddings(ctx context.Context, filter repository.PendingEmbeddingsFilter, limit int) ([]uuid.UUID, error)
+	ListPendingEmbeddings(ctx context.Context, filter repository.PendingEmbeddingsFilter, limit int) ([]models.EmbeddingTarget, error)
 	ListTenantPendingEmbeddings(
 		ctx context.Context, tenantID string, filter repository.PendingEmbeddingsFilter, limit int,
-	) ([]uuid.UUID, error)
+	) ([]models.EmbeddingTarget, error)
 	CountPendingEmbeddings(ctx context.Context, filter repository.PendingEmbeddingsFilter) (int, error)
 	CountTenantPendingEmbeddings(ctx context.Context, tenantID string, filter repository.PendingEmbeddingsFilter) (int, error)
 	EmbeddingIsCurrent(
@@ -185,7 +187,7 @@ func (s *FeedbackRecordsService) CreateFeedbackRecord(
 	// A record that owes no embedding (no text: a number, a boolean, a date) keeps the single-
 	// statement insert; only one that does pays for the explicit transaction.
 	var hook repository.RecordWriteHook
-	if s.embeddingEnqueuer != nil && s.embeddingEnqueuer.OwesCreate(normalizedReq.FieldLabel, normalizedReq.ValueText) {
+	if s.embeddingEnqueuer != nil && s.embeddingEnqueuer.OwesCreate(&normalizedReq) {
 		hook = s.embeddingWriteHook(event, nil)
 	}
 
@@ -207,6 +209,22 @@ func (s *FeedbackRecordsService) GetFeedbackRecord(ctx context.Context, id uuid.
 	record, err := s.repo.GetByID(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("get feedback record: %w", err)
+	}
+
+	return record, nil
+}
+
+// GetFeedbackRecordForTenant is the tenant-scoped read used by newly dispatched embedding jobs.
+func (s *FeedbackRecordsService) GetFeedbackRecordForTenant(
+	ctx context.Context, id uuid.UUID, tenantID string,
+) (*models.FeedbackRecord, error) {
+	if tenantID == "" {
+		return nil, ErrMissingTenantID
+	}
+
+	record, err := s.repo.GetByIDForTenant(ctx, id, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("get tenant feedback record: %w", err)
 	}
 
 	return record, nil
@@ -592,7 +610,7 @@ func (s *FeedbackRecordsService) DeleteFeedbackRecordsByUser(
 // It does not publish an event.
 func (s *FeedbackRecordsService) SetEmbedding(
 	ctx context.Context, feedbackRecordID uuid.UUID, model string, inputKind models.EmbeddingInputKind,
-	embedding []float32, stillCurrent func(fieldLabel, valueText, valueTextTranslated *string) bool,
+	embedding []float32, stillCurrent func(record *models.FeedbackRecord) bool,
 ) error {
 	if embedding == nil {
 		if err := s.embeddingsRepo.DeleteByFeedbackRecordAndModel(ctx, feedbackRecordID, model, stillCurrent); err != nil {
@@ -750,7 +768,7 @@ func (s *FeedbackRecordsService) BackfillEmbeddings(
 			}
 		}
 
-		filter.AfterID = page[len(page)-1]
+		filter.AfterID = page[len(page)-1].FeedbackRecordID
 
 		if len(page) < pageSize {
 			break
@@ -763,9 +781,9 @@ func (s *FeedbackRecordsService) BackfillEmbeddings(
 //nolint:funcorder // scoped helper stays with the public backfill entry points
 func (s *FeedbackRecordsService) listEmbeddingBackfillPage(
 	ctx context.Context, tenantID string, filter repository.PendingEmbeddingsFilter, limit int,
-) ([]uuid.UUID, error) {
+) ([]models.EmbeddingTarget, error) {
 	var (
-		page []uuid.UUID
+		page []models.EmbeddingTarget
 		err  error
 	)
 
@@ -861,6 +879,16 @@ func (s *FeedbackRecordsService) embeddingWriteHook(
 
 		if changedFields != nil {
 			owed.ChangedFields = changedFields(previous)
+			if previous != nil {
+				before, after := previous.TaxonomyAnswerText(), written.TaxonomyAnswerText()
+
+				unchanged := before == nil && after == nil || before != nil && after != nil && *before == *after
+				if unchanged {
+					// Unrelated response context does not owe a model call. Provenance or ranking
+					// content transitions remain in the embedding event, including eligibility loss.
+					owed.ChangedFields = slices.DeleteFunc(owed.ChangedFields, func(field string) bool { return field == "metadata" })
+				}
+			}
 			if len(owed.ChangedFields) == 0 {
 				return nil
 			}

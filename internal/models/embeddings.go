@@ -10,6 +10,12 @@ import (
 // EmbeddingVectorDimensions is the fixed size for all embedding vectors (DB column, index, and provider APIs).
 const EmbeddingVectorDimensions = 768
 
+// EmbeddingTarget retains tenant ownership while repair/backfill selections become jobs.
+type EmbeddingTarget struct {
+	FeedbackRecordID uuid.UUID
+	TenantID         string
+}
+
 // Embedding represents one embedding row: one vector per feedback record per model.
 type Embedding struct {
 	ID               uuid.UUID `json:"id"`

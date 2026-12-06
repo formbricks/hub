@@ -2,6 +2,7 @@ package tests
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"syscall"
 	"testing"
@@ -74,8 +75,7 @@ func TestTaxonomyEmbeddingRecoversAfterTransientExhaustion(t *testing.T) {
 		valueText string
 	}{
 		{name: "text", fieldType: models.FieldTypeText, valueText: "The onboarding was confusing"},
-		// Matrix/multi-choice expansion writes the chosen option label into value_text on
-		// categorical rows; these are the 6,642 records stranded in the incident.
+		// Confirmed Other text on a categorical row still needs the same recovery guarantee.
 		{name: "categorical", fieldType: models.FieldTypeCategorical, valueText: "Very satisfied"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -129,10 +129,12 @@ func testTaxonomyEmbeddingRecovery(t *testing.T, fieldType models.FieldType, val
 	err = db.QueryRow(ctx, `
 		INSERT INTO feedback_records (
 			source_type, source_id, field_id, field_label, field_type,
-			value_text, tenant_id, submission_id, collected_at
+			value_text, tenant_id, submission_id, collected_at, metadata
 		)
 		VALUES ('formbricks', 'survey-1', 'q1', 'How satisfied are you?', $1::field_type_enum,
-		        $2, $3, $4, '1970-01-01'::timestamptz)
+		        $2, $3, $4, '1970-01-01'::timestamptz,
+		        CASE WHEN $1 = 'categorical' THEN
+		        '{"question_type":"multipleChoiceSingle","answer_origin":"write_in"}'::jsonb ELSE '{}'::jsonb END)
 		RETURNING id`,
 		string(fieldType), valueText, tenantID, "submission-"+uuid.NewString(),
 	).Scan(&recordID)
@@ -223,16 +225,17 @@ func testTaxonomyEmbeddingRecovery(t *testing.T, fieldType models.FieldType, val
 		service.EmbeddingsReconcileQueueName, recordID.String(), model,
 	).Scan(&repairJobID)
 	require.NoError(t, err, "reconciler must enqueue a repair for the stranded %s record", fieldType)
+	queued, err := riverClient.JobGet(ctx, repairJobID)
+	require.NoError(t, err)
+
+	var repairArgs service.FeedbackEmbeddingArgs
+	require.NoError(t, json.Unmarshal(queued.EncodedArgs, &repairArgs))
+	require.Equal(t, tenantID, repairArgs.TenantID)
 
 	// 5. The repair job embeds the record; taxonomy readiness sees it as complete.
 	require.NoError(t, worker.Work(ctx, &river.Job[service.FeedbackEmbeddingArgs]{
 		JobRow: &rivertype.JobRow{ID: repairJobID, Attempt: 1, MaxAttempts: maxAttempts, CreatedAt: time.Now()},
-		Args: service.FeedbackEmbeddingArgs{
-			FeedbackRecordID: recordID,
-			Model:            model,
-			InputKind:        models.EmbeddingInputKindTaxonomyTranslated,
-			ValueTextHash:    service.ValueTextHashRepair,
-		},
+		Args:   repairArgs,
 	}))
 
 	recordCount, embeddingCount, _, err := taxonomyRepo.CountScopeInput(ctx, models.TaxonomyScope{
@@ -352,7 +355,7 @@ func TestTaxonomyEmbeddingEligibilityAgreesAcrossPaths(t *testing.T) {
 				ID: uuid.Must(uuid.NewV7()), Type: datatypes.FeedbackRecordCreated, Timestamp: time.Now(), Data: record,
 			})
 
-			fixtures = append(fixtures, fixture{id: id, hasText: valueText != " \t ", tenantID: tenantID})
+			fixtures = append(fixtures, fixture{id: id, hasText: valueText != " \t " && fieldType == "text", tenantID: tenantID})
 		}
 	}
 
@@ -375,9 +378,11 @@ func TestTaxonomyEmbeddingEligibilityAgreesAcrossPaths(t *testing.T) {
 	_, err = db.Exec(ctx, `DELETE FROM river_job WHERE args->>'model' = $1`, model)
 	require.NoError(t, err)
 
-	pending, err := embeddingsRepo.ListPendingEmbeddingIDs(
+	pendingTargets, err := embeddingsRepo.ListPendingEmbeddingTargets(
 		ctx, model, models.EmbeddingInputKindTaxonomyTranslated, time.Now(), 10_000)
 	require.NoError(t, err)
+
+	pending := embeddingTargetIDs(pendingTargets)
 
 	repairSelected := make(map[uuid.UUID]bool, len(pending))
 	for _, id := range pending {

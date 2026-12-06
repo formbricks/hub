@@ -111,6 +111,7 @@ type TaxonomyRun struct {
 	// InputSnapshotMaterialized distinguishes runs whose exact input was frozen by a
 	// snapshot-aware Hub replica from legacy or mixed-rollout runs served by older code.
 	// It is persistence metadata, not part of the public taxonomy run contract.
+	CurationRevision          int64                   `json:"-"`
 	InputSnapshotMaterialized bool                    `json:"-"`
 	EligibleCount             int                     `json:"eligible_count,omitempty"`
 	SelectedCount             int                     `json:"selected_count,omitempty"`

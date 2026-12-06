@@ -33,9 +33,13 @@ func NewEmbeddingEnqueuer(inserter RiverTxBatchInserter, builders ...*EmbeddingJ
 // OwesCreate reports whether creating a record with this label and text owes any embedding job,
 // before the record exists: exactly when some model's built input is non-empty, the rule jobFor
 // applies to the created record.
-func (e *EmbeddingEnqueuer) OwesCreate(fieldLabel, valueText *string) bool {
+func (e *EmbeddingEnqueuer) OwesCreate(req *models.CreateFeedbackRecordRequest) bool {
+	record := &models.FeedbackRecord{
+		FieldLabel: req.FieldLabel, ValueText: req.ValueText, FieldType: req.FieldType,
+		SourceType: req.SourceType, Metadata: req.Metadata,
+	}
 	for _, builder := range e.builders {
-		if builder.owesCreate(fieldLabel, valueText) {
+		if builder.owesCreate(record) {
 			return true
 		}
 	}
@@ -57,9 +61,14 @@ func (e *EmbeddingEnqueuer) EnqueueTx(ctx context.Context, dbTx pgx.Tx, event Ev
 // EnqueueTranslationTx inserts, in dbTx, the taxonomy re-embed a translation write owes: the
 // taxonomy input prefers translated text, so a new (or cleared) translation changes it.
 func (e *EmbeddingEnqueuer) EnqueueTranslationTx(ctx context.Context, dbTx pgx.Tx, feedbackRecordID uuid.UUID) error {
-	return e.insert(ctx, dbTx, uuid.Nil, feedbackRecordID, "",
+	var tenantID string
+	if err := dbTx.QueryRow(ctx, `SELECT tenant_id FROM feedback_records WHERE id = $1`, feedbackRecordID).Scan(&tenantID); err != nil {
+		return fmt.Errorf("resolve translation embedding tenant: %w", err)
+	}
+
+	return e.insert(ctx, dbTx, uuid.Nil, feedbackRecordID, tenantID,
 		func(builder *EmbeddingJobBuilder) (river.InsertManyParams, bool) {
-			return builder.translationJob(feedbackRecordID)
+			return builder.translationJob(feedbackRecordID, tenantID)
 		})
 }
 

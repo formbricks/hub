@@ -39,9 +39,10 @@ const defaultEmbeddingJobTimeout = 60 * time.Second
 // feedbackEmbeddingService is the minimal interface needed by the worker.
 type feedbackEmbeddingService interface {
 	GetFeedbackRecord(ctx context.Context, id uuid.UUID) (*models.FeedbackRecord, error)
+	GetFeedbackRecordForTenant(ctx context.Context, id uuid.UUID, tenantID string) (*models.FeedbackRecord, error)
 	SetEmbedding(
 		ctx context.Context, feedbackRecordID uuid.UUID, model string, inputKind models.EmbeddingInputKind,
-		embedding []float32, stillCurrent func(fieldLabel, valueText, valueTextTranslated *string) bool,
+		embedding []float32, stillCurrent func(record *models.FeedbackRecord) bool,
 	) error
 	EmbeddingIsCurrent(
 		ctx context.Context, feedbackRecordID uuid.UUID, model string, inputKind models.EmbeddingInputKind,
@@ -111,9 +112,20 @@ func (w *FeedbackEmbeddingWorker) Work(ctx context.Context, job *river.Job[servi
 	args := job.Args
 	start := time.Now()
 
-	log := slog.With("feedback_record_id", args.FeedbackRecordID, "event_id", args.EventID)
+	log := slog.With("feedback_record_id", args.FeedbackRecordID, "event_id", args.EventID, "tenant_id", args.TenantID)
 
-	record, err := w.embeddingService.GetFeedbackRecord(ctx, args.FeedbackRecordID)
+	var (
+		record *models.FeedbackRecord
+		err    error
+	)
+	if args.TenantID != "" {
+		record, err = w.embeddingService.GetFeedbackRecordForTenant(ctx, args.FeedbackRecordID, args.TenantID)
+	} else {
+		// Compatibility for already serialized jobs and old replicas during a rolling upgrade.
+		// New producers always supply the immutable parent record's tenant. A legacy job derives
+		// its boundary from that parent, and the write-time guard verifies it again.
+		record, err = w.embeddingService.GetFeedbackRecord(ctx, args.FeedbackRecordID)
+	}
 	if err != nil {
 		// Not-found means the record was deleted or its tenant purged between enqueue and
 		// now: a benign race, not a terminal failure. Record it as skipped (consistent with
@@ -153,6 +165,9 @@ func (w *FeedbackEmbeddingWorker) Work(ctx context.Context, job *river.Job[servi
 		return fmt.Errorf("get feedback record: %w", err)
 	}
 
+	if args.TenantID == "" {
+		log = log.With("tenant_id", record.TenantID)
+	}
 	inputKind := models.NormalizeEmbeddingInputKind(args.InputKind)
 	inputCap := service.TextCap{MaxBytes: w.maxInputBytes}
 
@@ -167,9 +182,12 @@ func (w *FeedbackEmbeddingWorker) Work(ctx context.Context, job *river.Job[servi
 	// text's embedding until the repair sweep noticed its source_hash). It rebuilds
 	// through the same capped builder, so the comparison is between the two strings the provider
 	// would actually have been sent.
-	stillCurrent := func(fieldLabel, valueText, valueTextTranslated *string) bool {
-		current, _ := service.BuildEmbeddingInputFromValues(
-			fieldLabel, valueText, valueTextTranslated, inputKind, w.docPrefix, inputCap)
+	stillCurrent := func(currentRecord *models.FeedbackRecord) bool {
+		if currentRecord.TenantID != record.TenantID {
+			return false
+		}
+
+		current, _ := service.BuildEmbeddingInputForKind(currentRecord, inputKind, w.docPrefix, inputCap)
 
 		return current == text
 	}
@@ -448,7 +466,7 @@ func (w *FeedbackEmbeddingWorker) handleEmptyText(
 	record *models.FeedbackRecord,
 	log *slog.Logger,
 	start time.Time,
-	stillCurrent func(fieldLabel, valueText, valueTextTranslated *string) bool,
+	stillCurrent func(record *models.FeedbackRecord) bool,
 ) error {
 	inputKind := models.NormalizeEmbeddingInputKind(job.Args.InputKind)
 

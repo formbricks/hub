@@ -44,6 +44,16 @@ type mockTaxonomyRepo struct {
 	feedbackRecordTaxonomyTenant string
 }
 
+func (m *mockTaxonomyRepo) GetTopics(context.Context, string) (*models.TaxonomyTopicsResponse, error) {
+	return nil, nil
+}
+
+func (m *mockTaxonomyRepo) RenameTopic(
+	context.Context, uuid.UUID, models.RenameTaxonomyTopicRequest,
+) (*models.TaxonomyTopicMutationResponse, error) {
+	return nil, nil
+}
+
 func (m *mockTaxonomyRepo) ListFieldOptions(
 	_ context.Context,
 	_ string,
@@ -255,9 +265,10 @@ func TestTaxonomyService_StartManualRunUsesDirectoryFallbackLabel(t *testing.T) 
 		createRunCreated:    true,
 	}
 	svc := NewTaxonomyService(NewTaxonomyServiceParams{
-		Repo:           repo,
-		Starter:        successfulTaxonomyStarter{},
-		EmbeddingModel: "text-embedding-004",
+		MinimumAnswerCount: 2,
+		Repo:               repo,
+		Starter:            successfulTaxonomyStarter{},
+		EmbeddingModel:     "text-embedding-004",
 	})
 
 	_, err := svc.StartManualRun(context.Background(), models.CreateTaxonomyRunRequest{
@@ -283,9 +294,10 @@ func TestTaxonomyService_StartManualRunMarksServiceUnavailableFailure(t *testing
 		createRunCreated:    true,
 	}
 	svc := NewTaxonomyService(NewTaxonomyServiceParams{
-		Repo:           repo,
-		Starter:        failingTaxonomyStarter{},
-		EmbeddingModel: "text-embedding-004",
+		MinimumAnswerCount: 2,
+		Repo:               repo,
+		Starter:            failingTaxonomyStarter{},
+		EmbeddingModel:     "text-embedding-004",
 	})
 
 	result, err := svc.StartManualRun(context.Background(), models.CreateTaxonomyRunRequest{
@@ -322,9 +334,10 @@ func TestTaxonomyService_StartManualRunMarksServiceUnavailableFailure(t *testing
 func TestTaxonomyService_StartManualRunRequiresNinetyPercentEmbeddingCoverage(t *testing.T) {
 	repo := &mockTaxonomyRepo{countRecordCount: 100, countEmbeddingCount: 89}
 	svc := NewTaxonomyService(NewTaxonomyServiceParams{
-		Repo:           repo,
-		Starter:        successfulTaxonomyStarter{},
-		EmbeddingModel: "text-embedding-004",
+		MinimumAnswerCount: 2,
+		Repo:               repo,
+		Starter:            successfulTaxonomyStarter{},
+		EmbeddingModel:     "text-embedding-004",
 	})
 
 	result, err := svc.StartManualRun(context.Background(), models.CreateTaxonomyRunRequest{
@@ -354,9 +367,10 @@ func TestTaxonomyService_StartManualRunMeasuresCoverageAgainstTheSelectedCap(t *
 		createRunCreated:    true,
 	}
 	svc := NewTaxonomyService(NewTaxonomyServiceParams{
-		Repo:           repo,
-		Starter:        successfulTaxonomyStarter{},
-		EmbeddingModel: "text-embedding-004",
+		MinimumAnswerCount: 2,
+		Repo:               repo,
+		Starter:            successfulTaxonomyStarter{},
+		EmbeddingModel:     "text-embedding-004",
 	})
 
 	_, err := svc.StartManualRun(context.Background(), models.CreateTaxonomyRunRequest{
@@ -378,9 +392,10 @@ func TestTaxonomyService_StartManualRunStoresBoundedSelectionContract(t *testing
 		createRunCreated:    true,
 	}
 	svc := NewTaxonomyService(NewTaxonomyServiceParams{
-		Repo:           repo,
-		Starter:        successfulTaxonomyStarter{},
-		EmbeddingModel: "text-embedding-004",
+		MinimumAnswerCount: 2,
+		Repo:               repo,
+		Starter:            successfulTaxonomyStarter{},
+		EmbeddingModel:     "text-embedding-004",
 	})
 
 	_, err := svc.StartManualRun(context.Background(), models.CreateTaxonomyRunRequest{
@@ -417,7 +432,7 @@ func TestTaxonomyService_StartManualRunStoresBoundedSelectionContract(t *testing
 func TestTaxonomyService_HeartbeatResolvesTenant(t *testing.T) {
 	runID := uuid.MustParse("018e1234-5678-9abc-def0-333333333333")
 	repo := &mockTaxonomyRepo{internalRun: &models.TaxonomyRun{ID: runID, TenantID: "tenant-7"}}
-	svc := NewTaxonomyService(NewTaxonomyServiceParams{Repo: repo})
+	svc := NewTaxonomyService(NewTaxonomyServiceParams{MinimumAnswerCount: 2, Repo: repo})
 
 	if err := svc.Heartbeat(context.Background(), runID); err != nil {
 		t.Fatalf("Heartbeat() error = %v", err)
@@ -431,7 +446,7 @@ func TestTaxonomyService_HeartbeatResolvesTenant(t *testing.T) {
 func TestTaxonomyService_FailRunDefaultsFailureCode(t *testing.T) {
 	runID := uuid.MustParse("018e1234-5678-9abc-def0-222222222222")
 	repo := &mockTaxonomyRepo{}
-	svc := NewTaxonomyService(NewTaxonomyServiceParams{Repo: repo})
+	svc := NewTaxonomyService(NewTaxonomyServiceParams{MinimumAnswerCount: 2, Repo: repo})
 
 	result, err := svc.FailRun(context.Background(), runID, models.TaxonomyRunFailedRequest{
 		Error: " generated invalid taxonomy ",
@@ -462,7 +477,7 @@ func TestTaxonomyService_FailRunPersistsSafeDiagnosticsInMetrics(t *testing.T) {
 	attempts := 2
 	tokens := int64(42)
 	repo := &mockTaxonomyRepo{}
-	svc := NewTaxonomyService(NewTaxonomyServiceParams{Repo: repo})
+	svc := NewTaxonomyService(NewTaxonomyServiceParams{MinimumAnswerCount: 2, Repo: repo})
 
 	_, err := svc.FailRun(context.Background(), runID, models.TaxonomyRunFailedRequest{
 		Error:     "provider request failed",
@@ -516,7 +531,7 @@ func TestTaxonomyService_FailRunIsIdempotentForIdenticalTerminalCallback(t *test
 		ID: runID, TenantID: "tenant-1", Status: models.TaxonomyRunStatusFailed,
 		Error: &message, ErrorCode: &code, Metrics: metrics,
 	}}
-	svc := NewTaxonomyService(NewTaxonomyServiceParams{Repo: repo})
+	svc := NewTaxonomyService(NewTaxonomyServiceParams{MinimumAnswerCount: 2, Repo: repo})
 
 	run, err := svc.FailRun(context.Background(), runID, models.TaxonomyRunFailedRequest{
 		Error: message, ErrorCode: code, Diagnostics: diagnostics,
@@ -542,7 +557,7 @@ func TestTaxonomyService_FailRunNormalizesEmptyTerminalMetrics(t *testing.T) {
 		ID: runID, TenantID: "tenant-1", Status: models.TaxonomyRunStatusFailed,
 		Error: &message, ErrorCode: &code, Metrics: json.RawMessage(`{}`),
 	}}
-	svc := NewTaxonomyService(NewTaxonomyServiceParams{Repo: repo})
+	svc := NewTaxonomyService(NewTaxonomyServiceParams{MinimumAnswerCount: 2, Repo: repo})
 
 	run, err := svc.FailRun(context.Background(), runID, models.TaxonomyRunFailedRequest{
 		Error: message, ErrorCode: code,
@@ -615,7 +630,7 @@ func TestTaxonomyService_CompleteRunAddsCanonicalDigestAndIsOrderIndependent(t *
 		},
 		selectedRecordIDs: []uuid.UUID{firstID, secondID},
 	}
-	svc := NewTaxonomyService(NewTaxonomyServiceParams{Repo: repo})
+	svc := NewTaxonomyService(NewTaxonomyServiceParams{MinimumAnswerCount: 2, Repo: repo})
 
 	run, err := svc.CompleteRun(context.Background(), runID, req)
 	if err != nil {
@@ -654,7 +669,7 @@ func TestTaxonomyService_CompleteRunKeepsLegacySucceededRunFailSafe(t *testing.T
 		ID: runID, TenantID: "tenant-1", Status: models.TaxonomyRunStatusSucceeded,
 		Metrics: json.RawMessage(`{}`),
 	}}
-	svc := NewTaxonomyService(NewTaxonomyServiceParams{Repo: repo})
+	svc := NewTaxonomyService(NewTaxonomyServiceParams{MinimumAnswerCount: 2, Repo: repo})
 
 	_, err := svc.CompleteRun(context.Background(), runID, validTaxonomyServiceResult(recordID))
 	if err == nil {
@@ -676,7 +691,7 @@ func TestTaxonomyService_CompleteRunRejectsIncompleteSelectedInputCoverage(t *te
 		},
 		selectedRecordIDs: []uuid.UUID{selectedID, missingID},
 	}
-	svc := NewTaxonomyService(NewTaxonomyServiceParams{Repo: repo})
+	svc := NewTaxonomyService(NewTaxonomyServiceParams{MinimumAnswerCount: 2, Repo: repo})
 
 	_, err := svc.CompleteRun(context.Background(), runID, validTaxonomyServiceResult(selectedID))
 	if err == nil {
@@ -696,7 +711,7 @@ func TestTaxonomyService_GetNodeRecordCounts(t *testing.T) {
 		repo := &mockTaxonomyRepo{
 			countNodeRecords: []models.TaxonomyNodeRecordCount{{NodeID: nodeID, RecordCount: 7}},
 		}
-		svc := NewTaxonomyService(NewTaxonomyServiceParams{Repo: repo})
+		svc := NewTaxonomyService(NewTaxonomyServiceParams{MinimumAnswerCount: 2, Repo: repo})
 
 		result, err := svc.GetNodeRecordCounts(context.Background(), runID, "  tenant-1  ")
 		if err != nil {
@@ -718,7 +733,7 @@ func TestTaxonomyService_GetNodeRecordCounts(t *testing.T) {
 
 	t.Run("rejects empty tenant without hitting repo", func(t *testing.T) {
 		repo := &mockTaxonomyRepo{}
-		svc := NewTaxonomyService(NewTaxonomyServiceParams{Repo: repo})
+		svc := NewTaxonomyService(NewTaxonomyServiceParams{MinimumAnswerCount: 2, Repo: repo})
 
 		if _, err := svc.GetNodeRecordCounts(context.Background(), runID, "   "); err == nil {
 			t.Fatal("GetNodeRecordCounts() = nil error, want validation error for empty tenant")
@@ -731,7 +746,7 @@ func TestTaxonomyService_GetNodeRecordCounts(t *testing.T) {
 
 	t.Run("propagates repo error", func(t *testing.T) {
 		repo := &mockTaxonomyRepo{countNodeRecordsErr: errors.New("boom")}
-		svc := NewTaxonomyService(NewTaxonomyServiceParams{Repo: repo})
+		svc := NewTaxonomyService(NewTaxonomyServiceParams{MinimumAnswerCount: 2, Repo: repo})
 
 		if _, err := svc.GetNodeRecordCounts(context.Background(), runID, "tenant-1"); err == nil {
 			t.Fatal("GetNodeRecordCounts() = nil error, want propagated repo error")
@@ -750,7 +765,7 @@ func TestTaxonomyService_GetFeedbackRecordTaxonomy(t *testing.T) {
 		Path:   []models.FeedbackRecordTaxonomyPathNode{{ID: uuid.New(), Label: "Login", Level: 1}},
 	}
 	repo := &mockTaxonomyRepo{feedbackRecordTaxonomy: want}
-	svc := NewTaxonomyService(NewTaxonomyServiceParams{Repo: repo})
+	svc := NewTaxonomyService(NewTaxonomyServiceParams{MinimumAnswerCount: 2, Repo: repo})
 
 	got, err := svc.GetFeedbackRecordTaxonomy(context.Background(), recordID, " tenant-1 ")
 	if err != nil {

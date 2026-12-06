@@ -62,9 +62,11 @@ func (f *staleRepairFixtures) seed(
 	err := f.db.QueryRow(ctx, `
 		INSERT INTO feedback_records (
 			source_type, field_id, field_label, field_type,
-			value_text, value_text_translated, tenant_id, submission_id, collected_at
+			value_text, value_text_translated, tenant_id, submission_id, collected_at, metadata
 		)
-		VALUES ('formbricks', 'q1', 'How was it?', $1::field_type_enum, $2, $3, $4, $5, '1970-01-01'::timestamptz)
+		VALUES ('formbricks', 'q1', 'How was it?', $1::field_type_enum, $2, $3, $4, $5, '1970-01-01'::timestamptz,
+		        CASE WHEN $1 = 'categorical' THEN
+		        '{"question_type":"multipleChoiceSingle","answer_origin":"write_in"}'::jsonb ELSE '{}'::jsonb END)
 		RETURNING id, tenant_id, updated_at`,
 		string(fieldType), valueText, valueTextTranslated, f.tenantID, "submission-"+uuid.NewString(),
 	).Scan(&record.ID, &record.TenantID, &record.UpdatedAt)
@@ -88,8 +90,10 @@ func tenantPendingIDs(
 ) []uuid.UUID {
 	t.Helper()
 
-	ids, err := repo.ListTenantPendingEmbeddings(ctx, tenantID, filter, 1_000)
+	idsTargets, err := repo.ListTenantPendingEmbeddings(ctx, tenantID, filter, 1_000)
 	require.NoError(t, err)
+
+	ids := embeddingTargetIDs(idsTargets)
 
 	return ids
 }
@@ -243,8 +247,10 @@ func testListPendingEmbeddingIDsFindsStaleAndOrphanedVectors(
 	assert.ElementsMatch(t, want, ids)
 
 	// The deployment-wide sweep agrees with the tenant-scoped operator path on this tenant.
-	all, err := embeddingsRepo.ListPendingEmbeddingIDs(ctx, model, kind, time.Now().Add(-15*time.Minute), 10_000)
+	allTargets, err := embeddingsRepo.ListPendingEmbeddingTargets(ctx, model, kind, time.Now().Add(-15*time.Minute), 10_000)
 	require.NoError(t, err)
+
+	all := embeddingTargetIDs(allTargets)
 	assert.Subset(t, all, want)
 	assert.NotContains(t, all, current.ID)
 	assert.NotContains(t, all, legacy.ID)
@@ -390,9 +396,10 @@ type failFirstWrite struct {
 // feedbackEmbeddingService is the worker's view of the records service.
 type feedbackEmbeddingService interface {
 	GetFeedbackRecord(ctx context.Context, id uuid.UUID) (*models.FeedbackRecord, error)
+	GetFeedbackRecordForTenant(ctx context.Context, id uuid.UUID, tenantID string) (*models.FeedbackRecord, error)
 	SetEmbedding(
 		ctx context.Context, feedbackRecordID uuid.UUID, model string, inputKind models.EmbeddingInputKind,
-		embedding []float32, stillCurrent func(fieldLabel, valueText, valueTextTranslated *string) bool,
+		embedding []float32, stillCurrent func(record *models.FeedbackRecord) bool,
 	) error
 	EmbeddingIsCurrent(
 		ctx context.Context, feedbackRecordID uuid.UUID, model string, inputKind models.EmbeddingInputKind,
@@ -401,7 +408,7 @@ type feedbackEmbeddingService interface {
 
 func (f *failFirstWrite) SetEmbedding(
 	ctx context.Context, feedbackRecordID uuid.UUID, model string, inputKind models.EmbeddingInputKind,
-	embedding []float32, stillCurrent func(fieldLabel, valueText, valueTextTranslated *string) bool,
+	embedding []float32, stillCurrent func(record *models.FeedbackRecord) bool,
 ) error {
 	if !f.failed {
 		f.failed = true

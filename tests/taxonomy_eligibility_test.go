@@ -1,0 +1,59 @@
+package tests
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+
+	"github.com/formbricks/hub/internal/models"
+)
+
+func TestTaxonomyFieldsUseOriginalAnswerProvenance(t *testing.T) {
+	ctx := context.Background()
+	harness := setupTaxonomyAPIServer(t)
+	tenantID := "provenance-" + uuid.NewString()
+
+	t.Cleanup(func() { _, _ = harness.db.Exec(ctx, `DELETE FROM feedback_records WHERE tenant_id = $1`, tenantID) })
+
+	cases := []struct {
+		field, source, fieldType, text, metadata string
+	}{
+		{"open", "formbricks_survey", "text", "Slow delivery", `{"question_type":"openText","answer_origin":"open_text"}`},
+		{"import", "csv", "text", "Unclear billing", `{}`},
+		{"single", "formbricks_survey", "categorical", "Slow delivery", `{"question_type":"multipleChoiceSingle","answer_origin":"write_in"}`},
+		{"rank", "formbricks_survey", "number", "", `{"question_type":"ranking","answer_origin":"write_in","other_text":"Unclear billing"}`},
+		{"canned", "formbricks_survey", "categorical", "Slow delivery", `{"question_type":"multipleChoiceMulti","answer_origin":"choice"}`},
+		{"ambiguous", "formbricks_survey", "categorical", "Old option", `{"question_type":"multipleChoiceSingle","answer_origin":"unknown"}`},
+		{"matrix", "formbricks_survey", "text", "Great", `{"question_type":"matrix"}`},
+		{"unproven", "formbricks_survey", "text", "Might have been mapped from a label", `{}`},
+		{"blank", "csv", "text", " \t\u00a0", `{}`},
+	}
+	for _, item := range cases {
+		_, err := harness.db.Exec(ctx, `INSERT INTO feedback_records
+			(source_type, field_id, field_type, value_text, value_number, tenant_id, submission_id, metadata)
+			VALUES ($1, $2, $3::field_type_enum, NULLIF($4, ''), CASE WHEN $3 = 'number' THEN 2 ELSE NULL END, $5, $6, $7::jsonb)`,
+			item.source, item.field, item.fieldType, item.text, tenantID, uuid.NewString(), item.metadata)
+		require.NoError(t, err)
+	}
+
+	response := doTaxonomyRequest(ctx, t, http.MethodGet,
+		harness.server.URL+"/v1/taxonomy/fields?tenant_id="+url.QueryEscape(tenantID), harness.apiKey, nil)
+	defer func() { require.NoError(t, response.Body.Close()) }()
+
+	require.Equal(t, http.StatusOK, response.StatusCode)
+
+	var fields models.TaxonomyFieldsResponse
+	require.NoError(t, json.NewDecoder(response.Body).Decode(&fields))
+
+	got := make(map[string]int, len(fields.Data))
+	for _, field := range fields.Data {
+		got[field.FieldID] = field.RecordCount
+	}
+
+	require.Equal(t, map[string]int{"open": 1, "import": 1, "single": 1, "rank": 1}, got)
+}

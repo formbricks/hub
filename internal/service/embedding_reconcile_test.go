@@ -28,9 +28,9 @@ type stubEmbeddingReconcileRepository struct {
 	listCalls   []listCall
 }
 
-func (r *stubEmbeddingReconcileRepository) ListPendingEmbeddingIDs(
+func (r *stubEmbeddingReconcileRepository) ListPendingEmbeddingTargets(
 	_ context.Context, model string, inputKind models.EmbeddingInputKind, retryBefore time.Time, limit int,
-) ([]uuid.UUID, error) {
+) ([]models.EmbeddingTarget, error) {
 	r.listModel = model
 	r.listLimit = limit
 	r.retryBefore = retryBefore
@@ -46,10 +46,15 @@ func (r *stubEmbeddingReconcileRepository) ListPendingEmbeddingIDs(
 	}
 
 	if len(ids) > limit {
-		return ids[:limit], nil
+		ids = ids[:limit]
 	}
 
-	return ids, nil
+	targets := make([]models.EmbeddingTarget, 0, len(ids))
+	for _, id := range ids {
+		targets = append(targets, models.EmbeddingTarget{FeedbackRecordID: id, TenantID: "tenant"})
+	}
+
+	return targets, nil
 }
 
 type listCall struct {

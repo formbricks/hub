@@ -1,0 +1,67 @@
+package handlers
+
+import (
+	"net/http"
+
+	"github.com/formbricks/hub/internal/api/response"
+	"github.com/formbricks/hub/internal/api/validation"
+	"github.com/formbricks/hub/internal/models"
+)
+
+// GetTopics returns the dataset's shared live curated tree.
+func (h *TaxonomyHandler) GetTopics(w http.ResponseWriter, r *http.Request) {
+	if err := validation.RejectUnknownQueryParams(r, "tenant_id"); err != nil {
+		response.RespondError(w, r, err)
+
+		return
+	}
+
+	if h.service == nil {
+		response.RespondServiceUnavailable(w, r, "Taxonomy is not available.")
+
+		return
+	}
+
+	result, err := h.service.GetTopics(r.Context(), r.URL.Query().Get("tenant_id"))
+	if err != nil {
+		respondTaxonomyError(w, r, err)
+
+		return
+	}
+
+	response.RespondJSON(w, http.StatusOK, result)
+}
+
+// RenameTopic applies a revision-guarded curation edit.
+func (h *TaxonomyHandler) RenameTopic(w http.ResponseWriter, r *http.Request) {
+	if err := validation.RejectUnknownQueryParams(r); err != nil {
+		response.RespondError(w, r, err)
+
+		return
+	}
+
+	if h.service == nil {
+		response.RespondServiceUnavailable(w, r, "Taxonomy is not available.")
+
+		return
+	}
+
+	id, ok := parseUUIDPathValue(w, r, "topic_id")
+	if !ok {
+		return
+	}
+
+	var req models.RenameTaxonomyTopicRequest
+	if !decodeAndValidateJSONBody(w, r, &req, maxSmallJSONBodyBytes) {
+		return
+	}
+
+	result, err := h.service.RenameTopic(r.Context(), id, req)
+	if err != nil {
+		respondTaxonomyError(w, r, err)
+
+		return
+	}
+
+	response.RespondJSON(w, http.StatusOK, result)
+}

@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
@@ -22,9 +21,9 @@ const embeddingRepairPriority = 4
 
 // EmbeddingReconcileRepository is the data boundary needed by the embedding repair sweep.
 type EmbeddingReconcileRepository interface {
-	ListPendingEmbeddingIDs(
+	ListPendingEmbeddingTargets(
 		ctx context.Context, model string, inputKind models.EmbeddingInputKind, retryBefore time.Time, limit int,
-	) ([]uuid.UUID, error)
+	) ([]models.EmbeddingTarget, error)
 	CountRunnableEmbeddingJobs(ctx context.Context, queue string) (int, error)
 }
 
@@ -37,7 +36,7 @@ type EmbeddingReconcileTarget struct {
 
 // EmbeddingReconcileService keeps the low-priority repair lane topped up without materializing the
 // complete deployment backlog or crowding live embedding work. It repairs missing, stale and
-// orphaned vectors for every target (see ListPendingEmbeddingIDs).
+// orphaned vectors for every target (see ListPendingEmbeddingTargets).
 type EmbeddingReconcileService struct {
 	repo        EmbeddingReconcileRepository
 	inserter    RiverBatchInserter
@@ -122,13 +121,13 @@ func (s *EmbeddingReconcileService) Sweep(ctx context.Context) (EmbeddingReconci
 	// depth, and the scan costs about the same either way: with no backlog it reads every candidate
 	// row whatever the limit.
 	ordered := make([]EmbeddingReconcileTarget, len(s.targets))
-	candidates := make([][]uuid.UUID, len(s.targets))
+	candidates := make([][]models.EmbeddingTarget, len(s.targets))
 
 	for i := range s.targets {
 		target := s.targets[(first+i)%len(s.targets)]
 		ordered[i] = target
 
-		ids, err := s.repo.ListPendingEmbeddingIDs(ctx, target.Model, target.InputKind, retryBefore, room)
+		ids, err := s.repo.ListPendingEmbeddingTargets(ctx, target.Model, target.InputKind, retryBefore, room)
 		if err != nil {
 			return result, fmt.Errorf("list pending embeddings for %s: %w", target.InputKind, err)
 		}
@@ -175,7 +174,7 @@ func (s *EmbeddingReconcileService) Sweep(ctx context.Context) (EmbeddingReconci
 // candidates run out. A remainder smaller than one slot per target goes one slot each in order, so
 // with the order rotating between sweeps no target is favoured. It returns how many of each
 // target's candidates to take, never more than it has and never more than room in total.
-func shareRepairRoom(candidates [][]uuid.UUID, room int) []int {
+func shareRepairRoom[T any](candidates [][]T, room int) []int {
 	take := make([]int, len(candidates))
 
 	for room > 0 {
@@ -219,8 +218,8 @@ func (s *EmbeddingReconcileService) nextFirstTarget() int {
 }
 
 // repairJob is one record's repair on the low-priority repair lane.
-func (s *EmbeddingReconcileService) repairJob(target EmbeddingReconcileTarget, id uuid.UUID) river.InsertManyParams {
-	return repairEmbeddingJob(id, target, EmbeddingsReconcileQueueName, embeddingRepairPriority, s.maxAttempts)
+func (s *EmbeddingReconcileService) repairJob(target EmbeddingReconcileTarget, record models.EmbeddingTarget) river.InsertManyParams {
+	return repairEmbeddingJob(record, target, EmbeddingsReconcileQueueName, embeddingRepairPriority, s.maxAttempts)
 }
 
 // repairEmbeddingJob is the one shape of a repair job, for the sweep and the operator backfill
@@ -228,11 +227,12 @@ func (s *EmbeddingReconcileService) repairJob(target EmbeddingReconcileTarget, i
 // same record are one River unique key (the queue is not part of it) and neither can queue a repair
 // the other already has in flight. priority 0 is River's default.
 func repairEmbeddingJob(
-	id uuid.UUID, target EmbeddingReconcileTarget, queue string, priority, maxAttempts int,
+	record models.EmbeddingTarget, target EmbeddingReconcileTarget, queue string, priority, maxAttempts int,
 ) river.InsertManyParams {
 	return river.InsertManyParams{
 		Args: FeedbackEmbeddingArgs{
-			FeedbackRecordID: id,
+			FeedbackRecordID: record.FeedbackRecordID,
+			TenantID:         record.TenantID,
 			Model:            target.Model,
 			InputKind:        models.NormalizeEmbeddingInputKind(target.InputKind),
 			ValueTextHash:    ValueTextHashRepair,

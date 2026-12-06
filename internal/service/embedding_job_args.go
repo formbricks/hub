@@ -32,6 +32,8 @@ const (
 // Repair jobs are unique on (FeedbackRecordID, Model, ValueTextHash) while in flight only, so a
 // completed repair never swallows a later one.
 type FeedbackEmbeddingArgs struct {
+	// Empty only for jobs serialized before tenant-bearing arguments were introduced.
+	TenantID         string    `json:"tenant_id,omitempty"`
 	FeedbackRecordID uuid.UUID `json:"feedback_record_id" river:"unique"`
 	// EventID correlates this job to the domain event that enqueued it (uuid.Nil for backfill
 	// jobs, which have no originating event). Not part of the dedupe key — observability only.

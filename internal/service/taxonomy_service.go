@@ -33,6 +33,9 @@ var (
 
 const defaultMinimumTaxonomyEmbeddingCount = 20
 
+// Initial generation counts original eligible answers, independently of vector readiness.
+const defaultMinimumTaxonomyAnswerCount = 200
+
 const (
 	minimumTaxonomyEmbeddingCoverage = 0.90
 	percentageScale                  = 100.0
@@ -42,6 +45,8 @@ const directoryTaxonomyFieldLabel = "All feedback"
 
 // TaxonomyRepository persists taxonomy run state and generated artifacts.
 type TaxonomyRepository interface { //nolint:interfacebloat // taxonomy service coordinates one cohesive repository boundary.
+	GetTopics(ctx context.Context, tenantID string) (*models.TaxonomyTopicsResponse, error)
+	RenameTopic(ctx context.Context, nodeID uuid.UUID, req models.RenameTaxonomyTopicRequest) (*models.TaxonomyTopicMutationResponse, error)
 	ListFieldOptions(ctx context.Context, tenantID, embeddingModel string) ([]models.TaxonomyFieldOption, error)
 	CountScopeInput(ctx context.Context, scope models.TaxonomyScope, embeddingModel string) (int, int, *string, error)
 	CreateRunIfAvailable(ctx context.Context, params repository.CreateTaxonomyRunParams) (*models.TaxonomyRun, bool, error)
@@ -95,6 +100,7 @@ type TaxonomyService struct {
 	starter               TaxonomyRunStarter
 	embeddingModel        string
 	minimumEmbeddingCount int
+	minimumAnswerCount    int
 	metrics               observability.TaxonomyMetrics
 }
 
@@ -104,7 +110,9 @@ type NewTaxonomyServiceParams struct {
 	Starter               TaxonomyRunStarter
 	EmbeddingModel        string
 	MinimumEmbeddingCount int
-	Metrics               observability.TaxonomyMetrics
+	// MinimumAnswerCount allows a small synthetic test harness; production uses the default 200.
+	MinimumAnswerCount int
+	Metrics            observability.TaxonomyMetrics
 }
 
 // NewTaxonomyService creates a taxonomy application service.
@@ -114,11 +122,17 @@ func NewTaxonomyService(params NewTaxonomyServiceParams) *TaxonomyService {
 		minimumEmbeddingCount = defaultMinimumTaxonomyEmbeddingCount
 	}
 
+	minimumAnswerCount := params.MinimumAnswerCount
+	if minimumAnswerCount <= 0 {
+		minimumAnswerCount = defaultMinimumTaxonomyAnswerCount
+	}
+
 	return &TaxonomyService{
 		repo:                  params.Repo,
 		starter:               params.Starter,
 		embeddingModel:        strings.TrimSpace(params.EmbeddingModel),
 		minimumEmbeddingCount: minimumEmbeddingCount,
+		minimumAnswerCount:    minimumAnswerCount,
 		metrics:               params.Metrics,
 	}
 }
@@ -170,6 +184,11 @@ func (s *TaxonomyService) StartManualRun(
 
 	if recordCount == 0 {
 		return nil, huberrors.NewValidationError(scopeValidationField(scope), "no text feedback records found for this taxonomy scope")
+	}
+
+	if recordCount < s.minimumAnswerCount {
+		return nil, huberrors.NewValidationError(scopeValidationField(scope),
+			fmt.Sprintf("at least %d eligible original answers are required; found %d", s.minimumAnswerCount, recordCount))
 	}
 
 	if embeddingCount < s.minimumEmbeddingCount {
@@ -749,9 +768,9 @@ func (s *TaxonomyService) RenameNode(
 		return nil, err
 	}
 
-	label := strings.TrimSpace(req.Label)
-	if label == "" {
-		return nil, huberrors.NewValidationError("label", "label is required and cannot be empty")
+	label, err := normalizeTopicLabel(req.Label)
+	if err != nil {
+		return nil, err
 	}
 
 	node, err := s.repo.RenameNode(ctx, nodeID, tenantID, actorID, label)

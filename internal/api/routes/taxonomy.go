@@ -23,6 +23,20 @@ type internalTaxonomyRoute struct {
 
 var publicTaxonomyRoutes = []publicTaxonomyRoute{
 	{
+		method:           http.MethodPatch,
+		path:             "/v1/taxonomy/topics/{topic_id}",
+		operationID:      "rename-taxonomy-topic",
+		responseStatuses: []string{"200", "400", "401", "404", "409", "413", "503", "default"},
+		handler:          (*handlers.TaxonomyHandler).RenameTopic,
+	},
+	{
+		method:           http.MethodGet,
+		path:             "/v1/taxonomy/topics",
+		operationID:      "get-taxonomy-topics",
+		responseStatuses: []string{"200", "400", "401", "404", "503", "default"},
+		handler:          (*handlers.TaxonomyHandler).GetTopics,
+	},
+	{
 		method:           http.MethodGet,
 		path:             "/v1/feedback-records/{id}/taxonomy",
 		operationID:      "get-feedback-record-taxonomy",

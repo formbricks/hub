@@ -1886,6 +1886,130 @@ paths:
                         application/problem+json:
                             schema:
                                 $ref: '#/components/schemas/ErrorModel'
+    /v1/taxonomy/topics:
+        get:
+            tags:
+                - Taxonomy
+            summary: Get the shared curated topic tree
+            description: Retains the active tree and topic IDs without regeneration. The revision guards subsequent curation writes.
+            operationId: get-taxonomy-topics
+            parameters:
+                - name: tenant_id
+                  in: query
+                  required: true
+                  description: Tenant that owns the shared tree.
+                  schema:
+                    type: string
+                    minLength: 1
+                    maxLength: 255
+                    pattern: '^[^\x00]*$'
+            responses:
+                "200":
+                    description: The active curated tree and its curation revision.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/TaxonomyTopicsOutputBody'
+                "400":
+                    description: Invalid tenant or query.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "401":
+                    description: Missing or invalid API key.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "404":
+                    description: No active tree exists for this tenant.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "503":
+                    description: Taxonomy is unavailable.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "default":
+                    description: Error
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+    /v1/taxonomy/topics/{topic_id}:
+        patch:
+            tags:
+                - Taxonomy
+            summary: Rename a curated topic
+            description: Changes future matching vocabulary, preserves topic identity and assignments, and rejects a stale tree revision. An identical rename retry is a no-op.
+            operationId: rename-taxonomy-topic
+            parameters:
+                - name: topic_id
+                  in: path
+                  required: true
+                  description: Visible topic in the tenant's active directory tree.
+                  schema:
+                    type: string
+                    format: uuid
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/RenameTaxonomyTopicInputBody'
+            responses:
+                "200":
+                    description: Renamed topic and resulting curation token.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/TaxonomyTopicMutationOutputBody'
+                "400":
+                    description: Invalid topic or request.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "401":
+                    description: Missing or invalid API key.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "404":
+                    description: Topic is not visible in this tenant live tree.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "409":
+                    description: The curation revision changed.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "413":
+                    description: Request exceeds the body limit.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "503":
+                    description: Taxonomy is unavailable.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "default":
+                    description: Error
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
     /v1/taxonomy/fields:
         get:
             tags:
@@ -1893,7 +2017,7 @@ paths:
             summary: List taxonomy-capable fields
             description: |
                 Returns the feedback fields that can be used to generate a taxonomy for a tenant, along with the
-                number of text records and embedded records available per field scope (source_type, source_id,
+                number of eligible original answers and embedded answers available per field scope (source_type, source_id,
                 field_id). A field with no attributed source is exposed under the canonical "no source" bucket
                 (empty source_id). Requires Hub embeddings to be configured; otherwise the endpoint returns 503.
             operationId: list-taxonomy-fields
@@ -2035,7 +2159,7 @@ paths:
             summary: Start a taxonomy run
             description: |
                 Starts a manual taxonomy generation run for a field or directory scope. Hub validates that the
-                scope has enough embedded text feedback (below the configured minimum returns 400 with an
+                scope has at least 200 eligible original answers and enough embedded answers (otherwise returns 400 with an
                 "insufficient data" validation error), creates the run, and hands it to the taxonomy compute
                 service. Omit scope_type for the existing field scope behavior; use scope_type=directory with
                 tenant_id only to generate one taxonomy over all text feedback in the directory.
@@ -4487,6 +4611,76 @@ components:
                         $ref: '#/components/schemas/TaxonomyRunData'
             required:
                 - data
+        RenameTaxonomyTopicInputBody:
+            type: object
+            additionalProperties: false
+            properties:
+                tenant_id:
+                    type: string
+                    minLength: 1
+                    maxLength: 255
+                    pattern: '^[^\x00]*$'
+                    description: Tenant that owns the topic.
+                actor_id:
+                    type: string
+                    minLength: 1
+                    maxLength: 255
+                    pattern: '^[^\x00]*$'
+                    description: Application-authorized actor, recorded in the edit history.
+                label:
+                    type: string
+                    minLength: 1
+                    maxLength: 2048
+                    pattern: '^[^\x00]*$'
+                    description: Current topic label used for future matching.
+                expected_revision:
+                    type: integer
+                    format: int64
+                    minimum: 1
+                    description: Last curation revision read by the caller.
+            required:
+                - tenant_id
+                - actor_id
+                - label
+                - expected_revision
+        TaxonomyTopicMutationOutputBody:
+            type: object
+            additionalProperties: false
+            properties:
+                node:
+                    $ref: '#/components/schemas/TaxonomyNodeData'
+                revision:
+                    type: integer
+                    format: int64
+                    minimum: 1
+                    description: Curation revision after the operation.
+            required:
+                - node
+                - revision
+        TaxonomyTopicsOutputBody:
+            type: object
+            additionalProperties: false
+            properties:
+                tree_id:
+                    type: string
+                    format: uuid
+                    description: Stable root identity of the adopted live tree.
+                run_id:
+                    type: string
+                    format: uuid
+                    description: Legacy generation run that anchors the live tree.
+                revision:
+                    type: integer
+                    format: int64
+                    minimum: 1
+                    description: Curation token used for compare-and-set writes.
+                root:
+                    $ref: '#/components/schemas/TaxonomyNodeData'
+            required:
+                - tree_id
+                - run_id
+                - revision
+                - root
         TaxonomyTreeOutputBody:
             type: object
             additionalProperties: false

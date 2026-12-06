@@ -34,7 +34,7 @@ const taxonomyEmbeddingModel = "model-name"
 const testInternalToken = "test-internal-token-67890"
 
 // taxonomyMinEmbeddedRecords keeps the StartManualRun embedding threshold low so the
-// happy path only needs a couple of seeded records instead of the production default (20).
+// happy path only needs a couple of seeded records instead of the production answer threshold (200).
 const taxonomyMinEmbeddedRecords = 2
 
 // taxonomyTestDB opens a Postgres pool for DB-backed taxonomy tests, mirroring the
@@ -163,6 +163,7 @@ func setupTaxonomyAPIServer(t *testing.T, options ...taxonomyAPIServerOption) *t
 		Starter:               runStarter,
 		EmbeddingModel:        serverConfig.embeddingModel,
 		MinimumEmbeddingCount: taxonomyMinEmbeddedRecords,
+		MinimumAnswerCount:    taxonomyMinEmbeddedRecords,
 	})
 	taxonomyHandler := handlers.NewTaxonomyHandler(taxonomyService, taxonomyService)
 	taxonomyInternalHandler := handlers.NewTaxonomyInternalHandler(taxonomyService)

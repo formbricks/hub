@@ -31,7 +31,7 @@ var (
 	defaultJSONArr = json.RawMessage(`[]`)
 )
 
-const taxonomyRunInputChangedMessage = "a selected feedback record was deleted after taxonomy dispatch"
+const taxonomyRunInputChangedMessage = "a selected feedback record was deleted or became ineligible after taxonomy dispatch"
 
 // TaxonomyRepository stores taxonomy runs, artifacts, and edit events.
 type TaxonomyRepository struct {
@@ -217,6 +217,11 @@ func (r *TaxonomyRepository) CreateRunIfAvailable(
 			return nil
 		}
 
+		runParams, err := withTaxonomyPublicationBase(ctx, dbTx, params)
+		if err != nil {
+			return err
+		}
+
 		inserted, err := queryTaxonomyRun(ctx, dbTx, `
 			WITH taxonomy_runs AS (
 				INSERT INTO taxonomy_runs (
@@ -232,7 +237,7 @@ func (r *TaxonomyRepository) CreateRunIfAvailable(
 			params.SourceID,
 			params.FieldID,
 			params.FieldLabel,
-			rawOrDefault(params.Params, defaultJSONObj),
+			runParams,
 			params.RecordCount,
 			params.EmbeddingCount,
 		)
@@ -860,7 +865,7 @@ func (r *TaxonomyRepository) GetRunInputRecordIDs(
 	tenantID string,
 ) ([]uuid.UUID, error) {
 	rows, err := r.db.Query(ctx, `
-		SELECT input.feedback_record_id, fr.id IS NOT NULL
+		SELECT input.feedback_record_id, fr.id IS NOT NULL AND `+taxonomyEligibleOriginalTextSQL+` IS NOT NULL
 		FROM taxonomy_run_input_records input
 		LEFT JOIN feedback_records fr
 			ON fr.id = input.feedback_record_id AND fr.tenant_id = input.tenant_id
@@ -927,6 +932,9 @@ func storeResultAndActivateInTx(
 	tenantID string,
 	req models.TaxonomyRunResultRequest,
 ) (*models.TaxonomyRun, error) {
+	if err := lockTaxonomyPublicationScope(ctx, transaction, runID, tenantID); err != nil {
+		return nil, err
+	}
 	run, err := queryTaxonomyRun(ctx, transaction, taxonomyRunSelect+`
 		FROM taxonomy_runs
 		WHERE id = $1 AND tenant_id = $2
@@ -949,9 +957,13 @@ func storeResultAndActivateInTx(
 		return nil, taxonomyTransitionConflict(run, models.TaxonomyRunStatusSucceeded)
 	}
 
+	if err := requireCurrentTaxonomyPublicationBase(ctx, transaction, run); err != nil {
+		return nil, err
+	}
+
 	// Lock every still-live selected record before inserting memberships. The service's earlier
 	// readability check is intentionally duplicated inside this write transaction: without these
-	// key-share locks a record could be deleted between validation and the membership FK insert,
+	// share locks a record could change eligibility or be deleted before the membership FK insert,
 	// turning a permanent input change into a retryable 500.
 	if run.InputSnapshotMaterialized {
 		if err := lockReadableTaxonomyRunInput(ctx, transaction, run.ID, run.TenantID); err != nil {
@@ -1346,36 +1358,12 @@ func (r *TaxonomyRepository) RenameNode(
 	actorID string,
 	label string,
 ) (*models.TaxonomyNode, error) {
-	var updated *models.TaxonomyNode
-
-	err := withTenantWritePoolTx(ctx, r.db, []string{tenantID}, func(dbTx tenantWriteTx) error {
-		node, run, err := getNodeForUpdate(ctx, dbTx, nodeID, tenantID)
-		if err != nil {
-			return err
-		}
-
-		updated, err = queryTaxonomyNode(ctx, dbTx, `
-			WITH taxonomy_nodes AS (
-				UPDATE taxonomy_nodes
-				SET label = $2, updated_at = NOW()
-				WHERE id = $1
-				RETURNING *
-			)`+taxonomyNodeSelect+` FROM taxonomy_nodes`,
-			nodeID, label,
-		)
-		if err != nil {
-			return fmt.Errorf("rename taxonomy node: %w", err)
-		}
-
-		return insertNodeEvent(ctx, dbTx, run, nodeID, "rename", actorID,
-			map[string]string{"label": node.Label},
-			map[string]string{"label": label})
-	})
+	result, err := r.renameTopic(ctx, nodeID, topicRename{tenantID: tenantID, actorID: actorID, label: label})
 	if err != nil {
 		return nil, err
 	}
 
-	return updated, nil
+	return result.Node, nil
 }
 
 // RemoveNode soft-removes a taxonomy node and records an edit event.
@@ -1406,6 +1394,9 @@ func (r *TaxonomyRepository) RemoveNode(
 			return fmt.Errorf("remove taxonomy node: %w", err)
 		}
 
+		if _, err := bumpCurationRevision(ctx, dbTx, run); err != nil {
+			return err
+		}
 		return insertNodeEvent(ctx, dbTx, run, nodeID, "soft_remove", actorID,
 			map[string]any{"removed_at": nil},
 			map[string]string{"removed_by": actorID})
@@ -1599,7 +1590,8 @@ func lockReadableTaxonomyRunInput(
 		INNER JOIN feedback_records fr
 			ON fr.id = input.feedback_record_id AND fr.tenant_id = input.tenant_id
 		WHERE input.run_id = $1 AND input.tenant_id = $2
-		FOR KEY SHARE OF fr`, runID, tenantID)
+		AND `+taxonomyEligibleOriginalTextSQL+` IS NOT NULL
+		FOR SHARE OF fr`, runID, tenantID)
 	if err != nil {
 		return fmt.Errorf("lock taxonomy run input records: %w", err)
 	}
@@ -1654,6 +1646,7 @@ func queryMaterializedRunInputRows(
 		INNER JOIN embeddings e
 			ON e.feedback_record_id = input.feedback_record_id AND e.model = $3
 		WHERE input.run_id = $1 AND input.tenant_id = $2
+		AND `+taxonomyEligibleOriginalTextSQL+` IS NOT NULL
 		ORDER BY input.sort_order`, runID, tenantID, embeddingModel)
 	if err != nil {
 		return nil, fmt.Errorf("query materialized taxonomy run input rows: %w", err)
@@ -1751,7 +1744,7 @@ const taxonomyRunSelect = `
 				taxonomy_runs.input_snapshot_materialized,
 			taxonomy_runs.cluster_count, taxonomy_runs.node_count, taxonomy_runs.error, taxonomy_runs.error_code,
 			taxonomy_runs.started_at, taxonomy_runs.finished_at,
-			taxonomy_runs.created_at, taxonomy_runs.updated_at`
+			taxonomy_runs.created_at, taxonomy_runs.updated_at, taxonomy_runs.curation_revision`
 
 func queryTaxonomyRun(ctx context.Context, q queryer, sql string, args ...any) (*models.TaxonomyRun, error) {
 	return scanTaxonomyRun(q.QueryRow(ctx, sql, args...))
@@ -1785,6 +1778,7 @@ func scanTaxonomyRun(row scanner) (*models.TaxonomyRun, error) {
 		&run.FinishedAt,
 		&run.CreatedAt,
 		&run.UpdatedAt,
+		&run.CurationRevision,
 	); err != nil {
 		return nil, fmt.Errorf("scan taxonomy run: %w", err)
 	}
@@ -1893,34 +1887,40 @@ func getNodeForUpdate(
 	nodeID uuid.UUID,
 	tenantID string,
 ) (*models.TaxonomyNode, *models.TaxonomyRun, error) {
-	// The tenant predicate keeps the row lock tenant-scoped: a caller can never
-	// lock another tenant's node row, even transiently.
-	node, err := queryTaxonomyNode(ctx, transaction, taxonomyNodeSelect+`
-		FROM taxonomy_nodes`+taxonomyNodeForTenantWhere+`
-		FOR UPDATE`,
-		nodeID, tenantID,
-	)
+	preview, err := getNodeForTenant(ctx, transaction, nodeID, tenantID)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, nil, huberrors.NewNotFoundError("taxonomy_node", "taxonomy node not found")
-		}
-
-		return nil, nil, fmt.Errorf("lock taxonomy node: %w", err)
+		return nil, nil, err
 	}
 
 	run, err := queryTaxonomyRun(ctx, transaction, taxonomyRunSelect+`
-		FROM taxonomy_runs
-		WHERE id = $1 AND tenant_id = $2`,
-		node.RunID, tenantID,
-	)
+		FROM taxonomy_runs WHERE id = $1 AND tenant_id = $2`, preview.RunID, tenantID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read taxonomy edit scope: %w", err)
+	}
+
+	scope := models.TaxonomyScope{
+		ScopeType: run.ScopeType, TenantID: tenantID, SourceType: run.SourceType, SourceID: run.SourceID, FieldID: run.FieldID,
+	}
+	// Fixed order: tenant shared lock → scope advisory lock → run row → node row.
+	if _, err := transaction.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, taxonomyScopeLockKey(scope)); err != nil {
+		return nil, nil, fmt.Errorf("lock taxonomy edit scope: %w", err)
+	}
+
+	run, err = queryTaxonomyRun(ctx, transaction, taxonomyRunSelect+`
+		FROM taxonomy_runs WHERE id = $1 AND tenant_id = $2 FOR UPDATE`, preview.RunID, tenantID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("lock taxonomy edit run: %w", err)
+	}
+
+	node, err := queryTaxonomyNode(ctx, transaction, taxonomyNodeSelect+`
+		FROM taxonomy_nodes`+taxonomyNodeForTenantWhere+` FOR UPDATE`, nodeID, tenantID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil, huberrors.NewNotFoundError("taxonomy_node", "taxonomy node not found")
 		}
 
-		return nil, nil, fmt.Errorf("get taxonomy node run: %w", err)
+		return nil, nil, fmt.Errorf("lock taxonomy edit node: %w", err)
 	}
-
 	return node, run, nil
 }
 
