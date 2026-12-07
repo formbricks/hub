@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/riverqueue/river"
 
 	"github.com/formbricks/hub/internal/huberrors"
@@ -24,7 +25,7 @@ type TaxonomyDispatchRepository interface {
 	ListRunnableClassificationJobs(ctx context.Context) ([]models.TaxonomyRunnableJob, error)
 	ListIncomingClassificationTenants(ctx context.Context) ([]string, error)
 	PrepareIncomingJob(ctx context.Context, tenantID string) (*models.TaxonomyJob, error)
-	DeferIncomingClassification(ctx context.Context, tenantID string) (time.Time, error)
+	DeferIncomingClassification(ctx context.Context, tenantID string, expectedRunID uuid.UUID) (time.Time, error)
 }
 
 // NewTaxonomyClassificationDispatcher creates the worker's level-triggered scheduling boundary.
@@ -56,13 +57,21 @@ func (d *TaxonomyClassificationDispatcher) Sweep(ctx context.Context) (int, erro
 				continue
 			}
 
-			next, retryErr := d.repository.DeferIncomingClassification(ctx, tenantID)
+			var snapshot *huberrors.TaxonomyAdmissionError
+			if !errors.As(err, &snapshot) {
+				slog.ErrorContext(ctx, "taxonomy incoming admission failed before a snapshot was observed",
+					"tenant_id", tenantID, "category", "admission_unavailable")
+
+				continue
+			}
+
+			next, retryErr := d.repository.DeferIncomingClassification(ctx, tenantID, snapshot.RunID)
 			if retryErr != nil {
 				slog.ErrorContext(ctx, "taxonomy incoming admission retry could not be saved",
-					"tenant_id", tenantID, "category", "retry_state_unavailable")
-			} else {
+					"tenant_id", tenantID, "run_id", snapshot.RunID, "category", "retry_state_unavailable")
+			} else if !next.IsZero() {
 				slog.WarnContext(ctx, "taxonomy incoming admission deferred",
-					"tenant_id", tenantID, "category", "snapshot_unavailable", "next_attempt_at", next)
+					"tenant_id", tenantID, "run_id", snapshot.RunID, "category", "snapshot_unavailable", "next_attempt_at", next)
 			}
 			// One dataset's failure must not block other admissions or recovery of committed jobs.
 			continue

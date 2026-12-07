@@ -18,6 +18,19 @@ import (
 var errCurationMutationNotFound = errors.New("curation mutation receipt not found")
 
 func lockActiveCuratedRun(ctx context.Context, transaction tenantWriteTx, tenantID string) (*models.TaxonomyRun, error) {
+	run, err := lockActiveDirectoryRun(ctx, transaction, tenantID)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := adoptLegacyTopicExclusions(ctx, transaction, run); err != nil {
+		return nil, err
+	}
+
+	return run, nil
+}
+
+func lockActiveDirectoryRun(ctx context.Context, transaction tenantWriteTx, tenantID string) (*models.TaxonomyRun, error) {
 	scope := models.TaxonomyScope{ScopeType: models.TaxonomyScopeTypeDirectory, TenantID: tenantID}
 	if _, err := transaction.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, taxonomyScopeLockKey(scope)); err != nil {
 		return nil, fmt.Errorf("lock curated tree scope: %w", err)
@@ -34,10 +47,6 @@ func lockActiveCuratedRun(ctx context.Context, transaction tenantWriteTx, tenant
 
 	if err != nil {
 		return nil, fmt.Errorf("lock live curated tree: %w", err)
-	}
-
-	if err := adoptLegacyTopicExclusions(ctx, transaction, run); err != nil {
-		return nil, err
 	}
 
 	return run, nil

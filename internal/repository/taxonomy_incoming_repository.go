@@ -14,7 +14,10 @@ import (
 
 // PrepareIncomingJob freezes pending original changes for one explicitly enabled dataset.
 func (r *TaxonomyJobsRepository) PrepareIncomingJob(ctx context.Context, tenantID string) (*models.TaxonomyJob, error) {
-	var result *models.TaxonomyJob
+	var (
+		result        *models.TaxonomyJob
+		observedRunID uuid.UUID
+	)
 
 	err := withTenantWritePoolTx(ctx, r.db, []string{tenantID}, func(transaction tenantWriteTx) error {
 		// This first read takes no row lock. Disabled datasets do not lazily adopt a tree.
@@ -28,12 +31,17 @@ func (r *TaxonomyJobsRepository) PrepareIncomingJob(ctx context.Context, tenantI
 			return nil
 		}
 
-		run, err := lockActiveCuratedRun(ctx, transaction, tenantID)
+		run, err := lockActiveDirectoryRun(ctx, transaction, tenantID)
 		if errors.Is(err, huberrors.ErrNotFound) {
 			return nil
 		}
 
 		if err != nil {
+			return err
+		}
+
+		observedRunID = run.ID
+		if err := adoptLegacyTopicExclusions(ctx, transaction, run); err != nil {
 			return err
 		}
 
@@ -121,6 +129,10 @@ func (r *TaxonomyJobsRepository) PrepareIncomingJob(ctx context.Context, tenantI
 		return nil
 	})
 	if err != nil {
+		if observedRunID != uuid.Nil {
+			err = huberrors.NewTaxonomyAdmissionError(observedRunID, err)
+		}
+
 		return nil, fmt.Errorf("prepare incoming taxonomy work: %w", err)
 	}
 
