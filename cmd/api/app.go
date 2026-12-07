@@ -496,7 +496,9 @@ func NewApp(cfg *config.Config, db *pgxpool.Pool) (*App, error) {
 		MinimumEmbeddingCount: cfg.Taxonomy.MinimumEmbeddedRecords,
 		Metrics:               taxonomyMetrics,
 	})
-	taxonomyHandler := handlers.NewTaxonomyHandler(taxonomyService, taxonomyService)
+	taxonomyHandler := handlers.NewTaxonomyHandler(handlers.TaxonomyHandlerDependencies{
+		Service: taxonomyService, RecordTaxonomy: taxonomyService,
+	})
 	feedbackRecordsHandler := handlers.NewFeedbackRecordsHandler(feedbackRecordsService, taxonomyService)
 	taxonomyInternalHandler := handlers.NewTaxonomyInternalHandler(taxonomyService)
 

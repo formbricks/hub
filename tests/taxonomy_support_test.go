@@ -165,7 +165,9 @@ func setupTaxonomyAPIServer(t *testing.T, options ...taxonomyAPIServerOption) *t
 		MinimumEmbeddingCount: taxonomyMinEmbeddedRecords,
 		MinimumAnswerCount:    taxonomyMinEmbeddedRecords,
 	})
-	taxonomyHandler := handlers.NewTaxonomyHandler(taxonomyService, taxonomyService)
+	taxonomyHandler := handlers.NewTaxonomyHandler(handlers.TaxonomyHandlerDependencies{
+		Service: taxonomyService, RecordTaxonomy: taxonomyService,
+	})
 	taxonomyInternalHandler := handlers.NewTaxonomyInternalHandler(taxonomyService)
 
 	// Public taxonomy routes (Hub API key auth), using the same registry as cmd/api/app.go.

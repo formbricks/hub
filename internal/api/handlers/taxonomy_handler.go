@@ -59,14 +59,15 @@ type TaxonomyHandler struct {
 	recordTaxonomy FeedbackRecordTaxonomyService
 }
 
-// NewTaxonomyHandler creates a public taxonomy handler.
-func NewTaxonomyHandler(service TaxonomyService, recordTaxonomy ...FeedbackRecordTaxonomyService) *TaxonomyHandler {
-	handler := &TaxonomyHandler{service: service}
-	if len(recordTaxonomy) > 0 {
-		handler.recordTaxonomy = recordTaxonomy[0]
-	}
+// TaxonomyHandlerDependencies names the services each public taxonomy surface consumes.
+type TaxonomyHandlerDependencies struct {
+	Service        TaxonomyService
+	RecordTaxonomy FeedbackRecordTaxonomyService
+}
 
-	return handler
+// NewTaxonomyHandler creates a public taxonomy handler with explicit dependencies.
+func NewTaxonomyHandler(dependencies TaxonomyHandlerDependencies) *TaxonomyHandler {
+	return &TaxonomyHandler{service: dependencies.Service, recordTaxonomy: dependencies.RecordTaxonomy}
 }
 
 // ListFields returns taxonomy-capable feedback fields.

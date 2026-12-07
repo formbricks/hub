@@ -27,7 +27,7 @@ func TestGenerationRequiresTwoHundredEligibleOriginalAnswers(t *testing.T) {
 		MinimumEmbeddingCount: 2,
 	})
 	mux := http.NewServeMux()
-	routes.RegisterPublicTaxonomy(mux, handlers.NewTaxonomyHandler(svc, svc))
+	routes.RegisterPublicTaxonomy(mux, handlers.NewTaxonomyHandler(handlers.TaxonomyHandlerDependencies{Service: svc, RecordTaxonomy: svc}))
 
 	server := httptest.NewServer(middleware.Auth(harness.apiKey)(mux))
 	defer server.Close()

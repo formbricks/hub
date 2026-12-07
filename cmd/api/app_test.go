@@ -621,7 +621,7 @@ func newTestHTTPServerWithConfig(t *testing.T, publicBaseURL string, taxonomy co
 		handlers.NewTenantDataHandler(nil),
 		handlers.NewTenantSettingsHandler(nil),
 		handlers.NewSearchHandler(nil),
-		handlers.NewTaxonomyHandler(nil),
+		handlers.NewTaxonomyHandler(handlers.TaxonomyHandlerDependencies{}),
 		handlers.NewTaxonomyInternalHandler(),
 		handlers.NewEnrichmentStatusHandler(nil),
 		handlers.NewEnrichmentRetryHandler(nil),
