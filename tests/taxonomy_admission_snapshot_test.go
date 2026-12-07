@@ -140,7 +140,7 @@ func TestTaxonomyAdmissionLockOrderAllowsPublishingThroughRetryRace(t *testing.T
 	record := insertIncomingRecord(t, fixture)
 	_, err := fixture.jobs.DeferIncomingClassification(t.Context(), fixture.tenant, fixture.tree.runID)
 	require.NoError(t, err)
-	switchActiveAdmissionRun(t, fixture)
+	replacement := switchActiveAdmissionRun(t, fixture)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
@@ -180,7 +180,7 @@ func TestTaxonomyAdmissionLockOrderAllowsPublishingThroughRetryRace(t *testing.T
 	deferred := make(chan error, 1)
 
 	go func() {
-		_, deferErr := fixture.jobs.DeferIncomingClassification(ctx, fixture.tenant, fixture.tree.runID)
+		_, deferErr := fixture.jobs.DeferIncomingClassification(ctx, fixture.tenant, replacement.runID)
 		deferred <- deferErr
 	}()
 
