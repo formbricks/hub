@@ -23,6 +23,14 @@ type internalTaxonomyRoute struct {
 
 var publicTaxonomyRoutes = []publicTaxonomyRoute{
 	{
+		method: http.MethodPost, path: "/v1/taxonomy/refresh", operationID: "refresh-taxonomy",
+		responseStatuses: []string{"202", "400", "401", "404", "409", "413", "503", "default"}, handler: (*handlers.TaxonomyHandler).Refresh,
+	},
+	{
+		method: http.MethodGet, path: "/v1/taxonomy/jobs/{job_id}", operationID: "get-taxonomy-job",
+		responseStatuses: []string{"200", "400", "401", "404", "409", "413", "503", "default"}, handler: (*handlers.TaxonomyHandler).GetJob,
+	},
+	{
 		method: http.MethodGet, path: "/v1/taxonomy/context", operationID: "get-taxonomy-context",
 		responseStatuses: []string{"200", "400", "401", "409", "413", "default"}, handler: (*handlers.TaxonomyHandler).GetAppliedContext,
 	},

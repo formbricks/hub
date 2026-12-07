@@ -14,6 +14,8 @@ import (
 // Each optional group is gated on its client: leave a client nil and neither its worker nor its
 // queue is registered.
 type RiverDeps struct {
+	TaxonomyBatchProcessor TaxonomyBatchProcessor
+	TaxonomyJobDispatcher  TaxonomyJobDispatcher
 	// Webhook worker
 	WebhooksRepo       webhookDispatchRepo
 	WebhookSender      service.WebhookSender
@@ -115,6 +117,14 @@ func NewRiverWorkersAndQueues(
 		// replica would multiply that load on Postgres for no gain: purges are rare and
 		// admin-initiated, and a queued one loses nothing by waiting.
 		service.FeedbackRecordsPurgeQueueName: {MaxWorkers: feedbackRecordsPurgeMaxWorkers},
+	}
+
+	if deps.TaxonomyBatchProcessor != nil && deps.TaxonomyJobDispatcher != nil {
+		river.AddWorker(workers, NewTaxonomyClassificationWorker(deps.TaxonomyBatchProcessor))
+		river.AddWorker(workers, NewTaxonomyDispatchWorker(deps.TaxonomyJobDispatcher))
+
+		queues[service.TaxonomyClassificationQueueName] = river.QueueConfig{MaxWorkers: max(1, cfg.Taxonomy.ClassificationConcurrency)}
+		queues[service.TaxonomyDispatchQueueName] = river.QueueConfig{MaxWorkers: 1}
 	}
 
 	if deps.EmbeddingClient != nil {

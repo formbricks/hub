@@ -498,6 +498,7 @@ func NewApp(cfg *config.Config, db *pgxpool.Pool) (*App, error) {
 	})
 	taxonomyHandler := handlers.NewTaxonomyHandler(handlers.TaxonomyHandlerDependencies{
 		Service: taxonomyService, RecordTaxonomy: taxonomyService,
+		Jobs: service.NewTaxonomyJobsService(repository.NewTaxonomyJobsRepository(db), taxonomyStarter != nil),
 	})
 	feedbackRecordsHandler := handlers.NewFeedbackRecordsHandler(feedbackRecordsService, taxonomyService)
 	taxonomyInternalHandler := handlers.NewTaxonomyInternalHandler(taxonomyService)

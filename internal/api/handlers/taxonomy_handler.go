@@ -57,17 +57,19 @@ type FeedbackRecordTaxonomyService interface {
 type TaxonomyHandler struct {
 	service        TaxonomyService
 	recordTaxonomy FeedbackRecordTaxonomyService
+	jobs           TaxonomyJobService
 }
 
 // TaxonomyHandlerDependencies names the services each public taxonomy surface consumes.
 type TaxonomyHandlerDependencies struct {
 	Service        TaxonomyService
 	RecordTaxonomy FeedbackRecordTaxonomyService
+	Jobs           TaxonomyJobService
 }
 
 // NewTaxonomyHandler creates a public taxonomy handler with explicit dependencies.
 func NewTaxonomyHandler(dependencies TaxonomyHandlerDependencies) *TaxonomyHandler {
-	return &TaxonomyHandler{service: dependencies.Service, recordTaxonomy: dependencies.RecordTaxonomy}
+	return &TaxonomyHandler{service: dependencies.Service, recordTaxonomy: dependencies.RecordTaxonomy, jobs: dependencies.Jobs}
 }
 
 // ListFields returns taxonomy-capable feedback fields.

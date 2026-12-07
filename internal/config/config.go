@@ -307,11 +307,12 @@ type TenantSettingsCacheConfig struct {
 
 // TaxonomyConfig holds Hub-to-taxonomy service settings.
 type TaxonomyConfig struct {
-	ServiceURL             string `env:"TAXONOMY_SERVICE_URL"`
-	ServiceToken           string `env:"TAXONOMY_SERVICE_TOKEN"`
-	HubInternalAPIToken    string `env:"HUB_INTERNAL_API_TOKEN"`
-	EmbeddingModel         string `env:"TAXONOMY_EMBEDDING_MODEL"`
-	MinimumEmbeddedRecords int    `env:"TAXONOMY_MIN_EMBEDDED_RECORDS" env-default:"20"`
+	ClassificationConcurrency int    `env:"TAXONOMY_CLASSIFICATION_CONCURRENCY" env-default:"4"`
+	ServiceURL                string `env:"TAXONOMY_SERVICE_URL"`
+	ServiceToken              string `env:"TAXONOMY_SERVICE_TOKEN"`
+	HubInternalAPIToken       string `env:"HUB_INTERNAL_API_TOKEN"`
+	EmbeddingModel            string `env:"TAXONOMY_EMBEDDING_MODEL"`
+	MinimumEmbeddedRecords    int    `env:"TAXONOMY_MIN_EMBEDDED_RECORDS"       env-default:"20"`
 	// StuckRunTimeout is the maximum time a pending/running run may go without its updated_at being
 	// bumped (via the internal heartbeat endpoint) before the reaper force-fails it. Keep the default
 	// compatible with taxonomy images that do not heartbeat through terminal callbacks; operators may
@@ -642,6 +643,11 @@ func applyDefaults(cfg *Config) {
 	const defaultTenantSettingsCacheTTLSec = 60
 	if cfg.TenantSettingsCache.TTL.Duration() <= 0 {
 		cfg.TenantSettingsCache.TTL = DurationSec(time.Duration(defaultTenantSettingsCacheTTLSec) * time.Second)
+	}
+
+	const defaultTaxonomyClassificationConcurrency = 4
+	if cfg.Taxonomy.ClassificationConcurrency <= 0 {
+		cfg.Taxonomy.ClassificationConcurrency = defaultTaxonomyClassificationConcurrency
 	}
 
 	if cfg.Taxonomy.MinimumEmbeddedRecords <= 0 {

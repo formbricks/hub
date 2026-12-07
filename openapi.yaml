@@ -1944,6 +1944,131 @@ paths:
                         application/problem+json:
                             schema:
                                 $ref: '#/components/schemas/ErrorModel'
+    /v1/taxonomy/refresh:
+        post:
+            tags: [Taxonomy]
+            summary: Refresh every eligible original answer additively
+            description: |
+                Accepts durable work against the current live tree and last complete applied business context.
+                The job freezes a finite history cutoff, preserves published assignments while computing,
+                and publishes supported additions atomically. Repeated in-progress requests coalesce.
+                Refresh does not require the initial-generation minimum answer count.
+            operationId: refresh-taxonomy
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/CreateTaxonomyRefreshInputBody'
+            responses:
+                "202":
+                    description: The durable classification job. Repeated Refresh requests coalesce without extending its cutoff.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/TaxonomyJobOutputBody'
+                "400":
+                    description: Invalid tenant, actor, revision or request identity.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "401":
+                    description: Missing or invalid API key.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "404":
+                    description: No live tree or matching tenant-owned job.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "409":
+                    description: The tree changed, the request identity was reused, or a tenant purge is in progress.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "413":
+                    description: Request body exceeds the processing byte limit.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "503":
+                    description: Classification processing is not configured.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "default":
+                    description: Unexpected error.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+    /v1/taxonomy/jobs/{job_id}:
+        get:
+            tags: [Taxonomy]
+            summary: Read durable taxonomy processing progress
+            operationId: get-taxonomy-job
+            parameters:
+                - $ref: '#/components/parameters/FeedbackRecordsTenantId'
+                - name: job_id
+                  in: path
+                  required: true
+                  schema: {type: string, format: uuid}
+            responses:
+                "200":
+                    description: The durable classification job. Repeated Refresh requests coalesce without extending its cutoff.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/TaxonomyJobOutputBody'
+                "400":
+                    description: Invalid tenant, actor, revision or request identity.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "401":
+                    description: Missing or invalid API key.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "404":
+                    description: No live tree or matching tenant-owned job.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "409":
+                    description: The tree changed, the request identity was reused, or a tenant purge is in progress.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "413":
+                    description: Request body exceeds the processing byte limit.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "503":
+                    description: Classification processing is not configured.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "default":
+                    description: Unexpected error.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
     /v1/taxonomy/context:
         get:
             tags: [Taxonomy]
@@ -3578,6 +3703,49 @@ components:
                 graph_revision: {type: integer, minimum: 1, maximum: 2147483647}
                 document:
                     $ref: '#/components/schemas/KnowledgeGraphContextDocument'
+        CreateTaxonomyRefreshInputBody:
+            type: object
+            additionalProperties: false
+            properties:
+                tenant_id: {type: string, minLength: 1, maxLength: 255}
+                tree_id: {type: string, format: uuid}
+                actor_id: {type: string, minLength: 1, maxLength: 255}
+                expected_revision: {type: integer, format: int64, minimum: 1}
+                mutation_id: {type: string, format: uuid}
+            required: [tenant_id, tree_id, actor_id, expected_revision, mutation_id]
+        TaxonomyJob:
+            type: object
+            additionalProperties: false
+            properties:
+                id: {type: string, format: uuid}
+                tenant_id: {type: string}
+                kind: {type: string, enum: [incoming, refresh, weekly]}
+                state: {type: string, enum: [queued, running, completed, failed, stale, incomplete, unsupported]}
+                tree_id: {type: string, format: uuid}
+                tree_revision: {type: integer, format: int64, minimum: 1}
+                context:
+                    type: object
+                    additionalProperties: false
+                    properties:
+                        graph_id: {type: [string, 'null']}
+                        revision: {type: integer, format: int64, minimum: 0}
+                        configuration_revision: {type: integer, format: int64, minimum: 0}
+                    required: [graph_id, revision, configuration_revision]
+                record_count: {type: integer, format: int64, minimum: 0}
+                completed_count: {type: integer, format: int64, minimum: 0}
+                failed_count: {type: integer, format: int64, minimum: 0}
+                excluded_count: {type: integer, format: int64, minimum: 0}
+                reason: {type: [string, 'null'], maxLength: 64}
+                cutoff: {type: string, format: date-time}
+                created_at: {type: string, format: date-time}
+                updated_at: {type: string, format: date-time}
+            required: [id, tenant_id, kind, state, tree_id, tree_revision, context, record_count, completed_count, failed_count, excluded_count, reason, cutoff, created_at, updated_at]
+        TaxonomyJobOutputBody:
+            type: object
+            additionalProperties: false
+            properties:
+                data: {$ref: '#/components/schemas/TaxonomyJob'}
+            required: [data]
         TaxonomyAppliedContext:
             type: object
             additionalProperties: false

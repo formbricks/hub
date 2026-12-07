@@ -149,6 +149,19 @@ func NewWorkerApp(cfg *config.Config, db *pgxpool.Pool) (*WorkerApp, error) {
 	}
 
 	providerName, embeddingModel := embeddingProviderAndModel(cfg)
+
+	taxonomyDispatcher, taxonomyProcessor, err := newTaxonomyJobServices(cfg, db)
+	if err != nil {
+		shutdownObservability(context.Background(), meterProvider, tracerProvider)
+
+		return nil, err
+	}
+
+	if taxonomyDispatcher != nil {
+		deps.TaxonomyBatchProcessor = taxonomyProcessor
+		deps.TaxonomyJobDispatcher = taxonomyDispatcher
+	}
+
 	taxonomyEmbeddingModel := service.TaxonomyEmbeddingModel(embeddingModel, cfg.Taxonomy.EmbeddingModel)
 
 	taxonomyEmbeddingEnqueueModel := taxonomyEmbeddingModel
@@ -407,8 +420,10 @@ func NewWorkerApp(cfg *config.Config, db *pgxpool.Pool) (*WorkerApp, error) {
 
 	riverWorkers, queues := workers.NewRiverWorkersAndQueues(cfg, deps)
 	coreQueues, embeddingQueues := splitEmbeddingQueues(queues)
-	riverCfg, riverLogs := newRiverConfig(cfg, riverWorkers, coreQueues,
-		reconcilePeriodicJobs(cfg, reconcileService != nil, embeddingReconcileService != nil))
+
+	periodicJobs := append(reconcilePeriodicJobs(cfg, reconcileService != nil, embeddingReconcileService != nil),
+		taxonomyPeriodicJobs(taxonomyDispatcher != nil)...)
+	riverCfg, riverLogs := newRiverConfig(cfg, riverWorkers, coreQueues, periodicJobs)
 
 	riverClient, err := river.NewClient(riverpgxv5.New(db), riverCfg)
 	if err != nil {
@@ -455,6 +470,10 @@ func NewWorkerApp(cfg *config.Config, db *pgxpool.Pool) (*WorkerApp, error) {
 
 	if reconcileService != nil {
 		reconcileService.SetInserter(riverClient)
+	}
+
+	if taxonomyDispatcher != nil {
+		taxonomyDispatcher.SetInserter(riverClient)
 	}
 
 	if embeddingReconcileService != nil {

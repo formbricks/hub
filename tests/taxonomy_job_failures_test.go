@@ -1,0 +1,104 @@
+package tests
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+
+	"github.com/formbricks/hub/internal/models"
+	"github.com/formbricks/hub/internal/repository"
+	"github.com/formbricks/hub/internal/service"
+)
+
+type classificationJobFixture struct {
+	harness *taxonomyTestServer
+	jobs    *repository.TaxonomyJobsRepository
+	job     *models.TaxonomyJob
+	tree    directoryTree
+	record  uuid.UUID
+	records []uuid.UUID
+	tenant  string
+}
+
+func newClassificationJobFixture(t *testing.T, name string) classificationJobFixture {
+	t.Helper()
+
+	return newClassificationJobFixtureWithRecords(t, name, 1)
+}
+
+func newClassificationJobFixtureWithRecords(t *testing.T, name string, count int) classificationJobFixture {
+	t.Helper()
+	ctx := t.Context()
+	harness := setupTaxonomyAPIServer(t)
+	tenant := uniqueDirectoryTaxonomyScope(name).TenantID
+	cleanupTaxonomyTenant(ctx, t, harness.db, tenant)
+	tree := seedDirectoryTree(ctx, t, harness.db, tenant, "directory", "Product", "Access")
+	_, err := harness.db.Exec(ctx, `INSERT INTO taxonomy_active_runs
+ (tenant_id,scope_type,source_type,source_id,field_id,run_id) VALUES($1,'directory','','','',$2)`, tenant, tree.runID)
+	require.NoError(t, err)
+
+	records := make([]uuid.UUID, 0, count)
+	for range count {
+		records = append(records, insertScopeFeedbackRecord(ctx, t, harness.db, models.TaxonomyScope{
+			TenantID: tenant, SourceType: "api", SourceID: "import", FieldID: "feedback",
+		}))
+	}
+
+	record := records[0]
+	jobs := repository.NewTaxonomyJobsRepository(harness.db)
+	job, err := jobs.CreateRefresh(ctx, models.CreateTaxonomyRefreshRequest{
+		TenantID: tenant, ActorID: "fixture-manager", ExpectedRevision: 1, MutationID: uuid.New(), TreeID: tree.rootID,
+	})
+	require.NoError(t, err)
+
+	return classificationJobFixture{harness: harness, jobs: jobs, job: job, tree: tree, record: record, records: records, tenant: tenant}
+}
+
+func classificationHTTPClient(t *testing.T, handler http.Handler) *service.TaxonomyClient {
+	t.Helper()
+
+	compute := httptest.NewServer(handler)
+	t.Cleanup(compute.Close)
+	client, err := service.NewTaxonomyClient(service.TaxonomyClientConfig{
+		ServiceURL: compute.URL, ServiceToken: "compute-test-token",
+	}, compute.Client())
+	require.NoError(t, err)
+
+	return client
+}
+
+func TestTaxonomyRefreshUnavailableIsBoundedAndNeverUnmatched(t *testing.T) {
+	fixture := newClassificationJobFixture(t, "provider-failure")
+
+	var calls atomic.Int32
+
+	client := classificationHTTPClient(t, http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		writer.WriteHeader(http.StatusServiceUnavailable)
+	}))
+
+	worker := service.NewTaxonomyClassificationJobs(fixture.jobs, client)
+	for attempt := 1; attempt <= 5; attempt++ {
+		finished, err := worker.ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
+		require.NoError(t, err)
+		require.Equal(t, attempt == 5, finished)
+	}
+
+	require.Equal(t, int32(5), calls.Load())
+	status, err := fixture.jobs.GetJob(t.Context(), fixture.tenant, fixture.job.ID)
+	require.NoError(t, err)
+	require.Equal(t, "failed", status.State)
+	require.Equal(t, int64(1), status.FailedCount)
+	assignments, err := fixture.harness.repo.GetFeedbackRecordTopicAssignments(t.Context(), fixture.record, fixture.tenant)
+	require.NoError(t, err)
+	require.Equal(t, "failed", assignments.Status)
+	require.Empty(t, assignments.Assignments)
+	finished, err := worker.ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
+	require.NoError(t, err)
+	require.True(t, finished)
+	require.Equal(t, int32(5), calls.Load(), "terminal jobs never call the provider again")
+}
