@@ -277,7 +277,7 @@ func TestNewlyCappedBodiesAreBounded(t *testing.T) {
 		"webhook update":       NewWebhooksHandler(&recordingWebhooksService{}).Update,
 		"taxonomy run create":  NewTaxonomyHandler(TaxonomyHandlerDependencies{Service: &stubTaxonomyService{}}).CreateRun,
 		"taxonomy node rename": NewTaxonomyHandler(TaxonomyHandlerDependencies{Service: &stubTaxonomyService{}}).RenameNode,
-		"taxonomy run failed":  NewTaxonomyInternalHandler(&taxonomyInternalHandlerTestService{}).FailRun,
+		"taxonomy run failed":  NewTaxonomyInternalHandler(TaxonomyInternalHandlerDependencies{Service: &taxonomyInternalHandlerTestService{}}).FailRun,
 	}
 
 	for name, call := range cases {

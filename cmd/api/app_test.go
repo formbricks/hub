@@ -622,7 +622,7 @@ func newTestHTTPServerWithConfig(t *testing.T, publicBaseURL string, taxonomy co
 		handlers.NewTenantSettingsHandler(nil),
 		handlers.NewSearchHandler(nil),
 		handlers.NewTaxonomyHandler(handlers.TaxonomyHandlerDependencies{}),
-		handlers.NewTaxonomyInternalHandler(),
+		handlers.NewTaxonomyInternalHandler(handlers.TaxonomyInternalHandlerDependencies{}),
 		handlers.NewEnrichmentStatusHandler(nil),
 		handlers.NewEnrichmentRetryHandler(nil),
 		nil,

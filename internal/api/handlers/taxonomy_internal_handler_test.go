@@ -45,7 +45,7 @@ func TestTaxonomyInternalHandlerCompleteRunRejectsOversizedBody(t *testing.T) {
 	t.Parallel()
 
 	service := &taxonomyInternalHandlerTestService{}
-	handler := NewTaxonomyInternalHandler(service)
+	handler := NewTaxonomyInternalHandler(TaxonomyInternalHandlerDependencies{Service: service})
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodPut, "/internal/v1/taxonomy/runs/ignored/result",
 		strings.NewReader(strings.Repeat(" ", maxTaxonomyResultBodyBytes+1)))
 	req.SetPathValue("run_id", uuid.NewString())

@@ -169,7 +169,7 @@ func setupTaxonomyAPIServer(t *testing.T, options ...taxonomyAPIServerOption) *t
 		Service: taxonomyService, RecordTaxonomy: taxonomyService,
 		Jobs: service.NewTaxonomyJobsService(repository.NewTaxonomyJobsRepository(db), serverConfig.starterEnabled),
 	})
-	taxonomyInternalHandler := handlers.NewTaxonomyInternalHandler(taxonomyService)
+	taxonomyInternalHandler := handlers.NewTaxonomyInternalHandler(handlers.TaxonomyInternalHandlerDependencies{Service: taxonomyService})
 
 	// Public taxonomy routes (Hub API key auth), using the same registry as cmd/api/app.go.
 	protected := http.NewServeMux()

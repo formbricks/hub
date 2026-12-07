@@ -33,14 +33,14 @@ type TaxonomyInternalHandler struct {
 	service TaxonomyInternalService
 }
 
-// NewTaxonomyInternalHandler creates a taxonomy internal handler.
-func NewTaxonomyInternalHandler(services ...TaxonomyInternalService) *TaxonomyInternalHandler {
-	var service TaxonomyInternalService
-	if len(services) > 0 {
-		service = services[0]
-	}
+// TaxonomyInternalHandlerDependencies names the internal services explicitly.
+type TaxonomyInternalHandlerDependencies struct {
+	Service TaxonomyInternalService
+}
 
-	return &TaxonomyInternalHandler{service: service}
+// NewTaxonomyInternalHandler creates a taxonomy internal handler.
+func NewTaxonomyInternalHandler(dependencies TaxonomyInternalHandlerDependencies) *TaxonomyInternalHandler {
+	return &TaxonomyInternalHandler{service: dependencies.Service}
 }
 
 // AuthCheck returns success after middleware.Auth enforces the internal Hub API token.
