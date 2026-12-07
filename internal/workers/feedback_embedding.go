@@ -126,6 +126,7 @@ func (w *FeedbackEmbeddingWorker) Work(ctx context.Context, job *river.Job[servi
 		// its boundary from that parent, and the write-time guard verifies it again.
 		record, err = w.embeddingService.GetFeedbackRecord(ctx, args.FeedbackRecordID)
 	}
+
 	if err != nil {
 		// Not-found means the record was deleted or its tenant purged between enqueue and
 		// now: a benign race, not a terminal failure. Record it as skipped (consistent with
@@ -168,6 +169,7 @@ func (w *FeedbackEmbeddingWorker) Work(ctx context.Context, job *river.Job[servi
 	if args.TenantID == "" {
 		log = log.With("tenant_id", record.TenantID)
 	}
+
 	inputKind := models.NormalizeEmbeddingInputKind(args.InputKind)
 	inputCap := service.TextCap{MaxBytes: w.maxInputBytes}
 

@@ -12,6 +12,26 @@ import (
 	"github.com/formbricks/hub/internal/models"
 )
 
+// RemoveTopic retires a topic subtree without deleting its feedback records.
+func (s *TaxonomyService) RemoveTopic(
+	ctx context.Context, topicID uuid.UUID, req models.RemoveTaxonomyTopicRequest,
+) (*models.TaxonomyTopicMutationResponse, error) {
+	if err := normalizeCurationCommand(&req); err != nil {
+		return nil, err
+	}
+
+	if topicID == uuid.Nil {
+		return nil, huberrors.NewValidationError("topic_id", "a nonzero topic UUID is required")
+	}
+
+	result, err := s.repo.RemoveTopic(ctx, topicID, req)
+	if err != nil {
+		return nil, fmt.Errorf("remove curated topic: %w", err)
+	}
+
+	return result, nil
+}
+
 // MoveTopic moves a whole visible subtree without reclassifying its records.
 func (s *TaxonomyService) MoveTopic(
 	ctx context.Context, topicID uuid.UUID, req models.MoveTaxonomyTopicRequest,

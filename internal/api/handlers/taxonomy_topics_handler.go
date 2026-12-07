@@ -8,6 +8,40 @@ import (
 	"github.com/formbricks/hub/internal/models"
 )
 
+// RemoveTopic retires a revision-guarded topic subtree and records a retry receipt.
+func (h *TaxonomyHandler) RemoveTopic(w http.ResponseWriter, r *http.Request) {
+	if err := validation.RejectUnknownQueryParams(r); err != nil {
+		response.RespondError(w, r, err)
+
+		return
+	}
+
+	if h.service == nil {
+		response.RespondServiceUnavailable(w, r, "Taxonomy is not available.")
+
+		return
+	}
+
+	id, ok := parseUUIDPathValue(w, r, "topic_id")
+	if !ok {
+		return
+	}
+
+	var req models.RemoveTaxonomyTopicRequest
+	if !decodeAndValidateJSONBody(w, r, &req, maxSmallJSONBodyBytes) {
+		return
+	}
+
+	result, err := h.service.RemoveTopic(r.Context(), id, req)
+	if err != nil {
+		respondTaxonomyError(w, r, err)
+
+		return
+	}
+
+	response.RespondJSON(w, http.StatusOK, result)
+}
+
 // MergeTopic combines assignments and returns the destination identity.
 func (h *TaxonomyHandler) MergeTopic(w http.ResponseWriter, r *http.Request) {
 	if err := validation.RejectUnknownQueryParams(r); err != nil {

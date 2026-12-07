@@ -8,6 +8,8 @@ const (
 	MaxCuratedTaxonomyTopics   = 10000
 	MaxCuratedTaxonomySynonyms = 10000
 	MaxTaxonomyTopicLabelRunes = 2048
+	MaxTaxonomyExclusionTerms  = 100000
+	MaxTaxonomyExclusionBytes  = 8 * 1024 * 1024
 )
 
 // TaxonomyCurationCommand carries the actor, concurrency token and retry identity of a structural edit.
@@ -17,6 +19,9 @@ type TaxonomyCurationCommand struct {
 	ExpectedRevision int64     `json:"expected_revision" validate:"required,min=1"`
 	MutationID       uuid.UUID `json:"mutation_id"       validate:"required"`
 }
+
+// RemoveTaxonomyTopicRequest retires a complete visible subtree under curation and retry guards.
+type RemoveTaxonomyTopicRequest = TaxonomyCurationCommand
 
 // AddTaxonomyTopicRequest creates an empty topic under a visible parent, including the tree root.
 type AddTaxonomyTopicRequest struct {

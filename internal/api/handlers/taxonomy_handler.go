@@ -15,6 +15,7 @@ import (
 
 // TaxonomyService is the application service used by taxonomy HTTP handlers.
 type TaxonomyService interface { //nolint:interfacebloat // handlers share one cohesive taxonomy application boundary.
+	RemoveTopic(ctx context.Context, topicID uuid.UUID, req models.RemoveTaxonomyTopicRequest) (*models.TaxonomyTopicMutationResponse, error)
 	GetFeedbackRecordTopicAssignments(
 		ctx context.Context, recordID uuid.UUID, tenantID string,
 	) (*models.FeedbackRecordTopicAssignmentsResponse, error)

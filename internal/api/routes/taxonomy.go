@@ -23,6 +23,13 @@ type internalTaxonomyRoute struct {
 
 var publicTaxonomyRoutes = []publicTaxonomyRoute{
 	{
+		method:           http.MethodDelete,
+		path:             "/v1/taxonomy/topics/{topic_id}",
+		operationID:      "remove-taxonomy-topic",
+		responseStatuses: []string{"200", "400", "401", "404", "409", "413", "503", "default"},
+		handler:          (*handlers.TaxonomyHandler).RemoveTopic,
+	},
+	{
 		method:           http.MethodGet,
 		path:             "/v1/feedback-records/{id}/taxonomy/assignments",
 		operationID:      "get-feedback-record-topic-assignments",

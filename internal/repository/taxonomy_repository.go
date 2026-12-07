@@ -1353,35 +1353,19 @@ func (r *TaxonomyRepository) RemoveNode(
 	var updated *models.TaxonomyNode
 
 	err := withTenantWritePoolTx(ctx, r.db, []string{tenantID}, func(dbTx tenantWriteTx) error {
-		_, run, err := getNodeForUpdate(ctx, dbTx, nodeID, tenantID)
+		node, run, err := getNodeForUpdate(ctx, dbTx, nodeID, tenantID)
 		if err != nil {
 			return err
 		}
 
-		if err := invalidateRemovedTopicProcessing(ctx, dbTx, run, nodeID); err != nil {
-			return err
-		}
-
-		updated, err = queryTaxonomyNode(ctx, dbTx, `
-			WITH taxonomy_nodes AS (
-				UPDATE taxonomy_nodes
-				SET removed_at = NOW(), removed_by = $2, updated_at = NOW()
-				WHERE id = $1
-				RETURNING *
-			)`+taxonomyNodeSelect+` FROM taxonomy_nodes`,
-			nodeID, actorID,
-		)
+		result, err := retireTopicSubtree(ctx, dbTx, run, node, actorID)
 		if err != nil {
-			return fmt.Errorf("remove taxonomy node: %w", err)
-		}
-
-		if _, err := bumpCurationRevision(ctx, dbTx, run); err != nil {
 			return err
 		}
 
-		return insertNodeEvent(ctx, dbTx, run, nodeID, "soft_remove", actorID,
-			map[string]any{"removed_at": nil},
-			map[string]string{"removed_by": actorID})
+		updated = result.Node
+
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -1894,6 +1878,10 @@ func getNodeForUpdate(
 		FROM taxonomy_runs WHERE id = $1 AND tenant_id = $2 FOR UPDATE`, preview.RunID, tenantID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("lock taxonomy edit run: %w", err)
+	}
+
+	if err := adoptLegacyTopicExclusions(ctx, transaction, run); err != nil {
+		return nil, nil, err
 	}
 
 	node, err := queryTaxonomyNode(ctx, transaction, taxonomyNodeSelect+`

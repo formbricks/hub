@@ -18,7 +18,7 @@ Taxonomies are generated on demand as **runs**. A run reads a defined slice of f
 
 ## How it works
 
-1. **Embeddings first.** Taxonomy uses its own embeddings, made with the same provider as [semantic search](/guides/hub-self-hosted-embeddings) but from the record's translation where it has one, and stored under their own model key (`taxonomy:<EMBEDDING_MODEL>:translated-v1` unless `TAXONOMY_EMBEDDING_MODEL` sets another). Search vectors do not count. Every record that carries text and has a stored taxonomy embedding participates, whatever its field type. That includes open-text answers and the option labels that choice and matrix questions store on categorical records. So a deployment must have embeddings configured, and the records must already have taxonomy embeddings. When the worker has `EMBEDDING_RECONCILE_ENABLED=true`, an embedding provider and `TAXONOMY_SERVICE_URL`, a periodic sweep re-queues any of these records whose embedding is missing, or was computed from text (or a translation) the record no longer has. That includes ones whose attempts ran out on a transient provider error, once `EMBEDDING_RECONCILE_RETRY_AFTER_SECONDS` has passed. Records the provider rejected outright are not retried until the record is written again. See [Embedding repair](/reference/environment-variables#embedding-repair).
+1. **Embeddings first.** Taxonomy uses its own embeddings, made with the same provider as [semantic search](/guides/hub-self-hosted-embeddings) but from the record's translation where it has one, and stored under their own model key (`taxonomy:<EMBEDDING_MODEL>:translated-v1` unless `TAXONOMY_EMBEDDING_MODEL` sets another). Search vectors do not count. Only eligible respondent-written answers participate: open text, authoritative Other write-ins, and imported/API fields explicitly mapped as text. Canned choice, matrix and ranking labels and ambiguous historical write-ins are excluded. Ranking Other uses its stored free text. So a deployment must have embeddings configured, and the records must already have taxonomy embeddings. When the worker has `EMBEDDING_RECONCILE_ENABLED=true`, an embedding provider and `TAXONOMY_SERVICE_URL`, a periodic sweep re-queues any of these records whose embedding is missing, or was computed from text (or a translation) the record no longer has. That includes ones whose attempts ran out on a transient provider error, once `EMBEDDING_RECONCILE_RETRY_AFTER_SECONDS` has passed. Records the provider rejected outright are not retried until the record is written again. See [Embedding repair](/reference/environment-variables#embedding-repair).
 2. **Clustering.** When you start a run, Hub sends the in-scope records and their embeddings to the standalone taxonomy service, which groups semantically similar feedback into clusters.
 3. **Tree.** Hub stores the returned clusters as a tree of nodes — a root, intermediate **topics**, and leaf **subtopics** — and marks the run active for its scope.
 
@@ -38,7 +38,7 @@ A run is created for a [scope](#scope) with `POST /v1/taxonomy/runs` and moves t
 
 Allowed transitions are `pending → running | failed | canceled` and `running → succeeded | failed | canceled`; terminal states are never overwritten. Not having enough input, or the service being unavailable, surface as a `failed` run with a failure code rather than a separate status.
 
-A run needs a minimum number of embedded records before it will start (see [Enabling](#enabling)); below that threshold the request is rejected. Poll `GET /v1/taxonomy/runs/{run_id}` for status, and list history with `GET /v1/taxonomy/runs`.
+Initial generation requires at least 200 eligible original answers as well as the configured embedding-readiness threshold (see [Enabling](#enabling)); below either threshold the request is rejected. Counts refer to original answers, not embeddings or assignment links. Poll `GET /v1/taxonomy/runs/{run_id}` for status, and list history with `GET /v1/taxonomy/runs`.
 
 ## Scope
 
@@ -59,7 +59,25 @@ A taxonomy tree has three kinds of node:
 
 Read the full tree with `GET /v1/taxonomy/runs/{run_id}/tree`, or drill into a node's feedback with `GET /v1/taxonomy/nodes/{node_id}/records`.
 
-Trees are **editable**. You can rename a node (`PATCH /v1/taxonomy/nodes/{node_id}`) or soft-remove one (`DELETE /v1/taxonomy/nodes/{node_id}`). Removed nodes are hidden from the tree and every count — the endpoints only ever return **visible** nodes — but the underlying feedback is untouched.
+## Editing the live directory tree
+
+Read `GET /v1/taxonomy/topics?tenant_id=TENANT_ID` for the shared live tree and its curation `revision`. Topic IDs stay stable when names or locations change. Curated trees allow empty topics and shorter branches within four visible levels; the invisible root cannot be renamed, moved, merged or removed.
+
+| Operation | Endpoint | Result |
+| --- | --- | --- |
+| Add | `POST /v1/taxonomy/topics` | Creates an empty topic under `parent_id`. |
+| Rename | `PATCH /v1/taxonomy/topics/{topic_id}` | Changes future matching vocabulary and preserves established assignments. |
+| Move | `POST /v1/taxonomy/topics/{topic_id}/move` | Preserves the whole subtree and assignments under the new `parent_id`. |
+| Merge | `POST /v1/taxonomy/topics/{topic_id}/merge` | Keeps `target_id`, combines assignments without duplicates, preserves children and redirects the source ID. |
+| Remove | `DELETE /v1/taxonomy/topics/{topic_id}` | Retires the whole subtree and hides its assignments immediately, preserving feedback. |
+
+Every request carries `tenant_id`, the application-authorized `actor_id` and `expected_revision`. Add, move, merge and remove also require a UUID `mutation_id`: reuse it only for the identical retry. The edit and receipt commit atomically. A stale revision for a change or reuse with different input returns `409`. Add rejects existing sibling labels. Move and merge reject cycles, child conflicts and excessive depth.
+
+Merged names remain matching synonyms until the destination is explicitly renamed. Removal retains current names, original names, prior rename vocabulary and merged-source history for this tree lifetime. Existing legacy removals adopt their historical names and descendants before edits are enabled; merged-source retirement alone does not reject a meaning. A known rejected label cannot be recreated through add or either rename endpoint. Labels compare using Unicode normalization and case folding. Retained feedback whose match was removed becomes pending for further classification rather than being reported as a successful unmatched answer.
+
+Removal history processing is bounded to 100,000 stored vocabulary entries and 8 MiB of label text per tree. Exceeding the supported budget rejects the whole removal and retains the live tree, its assignments and curation revision. Tenant data purge removes this derived history along with the tree.
+
+The existing `PATCH` and `DELETE /v1/taxonomy/nodes/{node_id}` endpoints remain available. Their edits also advance curation revisions, and legacy removal uses the same subtree retirement and vocabulary preservation.
 
 ## Counting records per node
 
@@ -80,7 +98,9 @@ curl "http://localhost:8080/v1/taxonomy/runs/RUN_ID/record-counts?tenant_id=org-
 }
 ```
 
-Each `record_count` is a **subtree total** of distinct records: a topic reports the count across all of its subtopics, and the root reports the run total. Join the `node_id`s with the tree to render a count next to each topic and subtopic.
+Each `record_count` is a **subtree total** of distinct original answers. An answer assigned to two siblings counts once in each sibling and once in their parent; sibling totals can exceed the dataset total. Feedback listings deduplicate records before pagination. Join the `node_id`s with the tree to render a count next to each topic and subtopic.
+
+`GET /v1/feedback-records/{id}/taxonomy/assignments?tenant_id=TENANT_ID` returns every direct assignment with its current ancestor path, provenance and any verified evidence. Its response distinguishes classified and successfully unmatched answers from pending, failed, unsupported, incomplete and excluded processing. Existing record taxonomy reads keep their single-path compatibility response; this is not a business-level primary topic.
 
 ## Querying assignments in SQL
 
@@ -93,24 +113,28 @@ Tools that read Hub's database directly — BI tools, or Formbricks' own chart l
 | `run_id`                             | The active directory run the assignment comes from.                      |
 | `topic_node_id`, `topic_label`       | The first level below the root.                                          |
 | `subtopic_node_id`, `subtopic_label` | The second level below the root.                                         |
-| `leaf_node_id`                       | The leaf that holds the record's cluster.                                |
+| `leaf_node_id`                       | The direct topic selected for compatibility, which can also be a branch. |
 | `is_outlier`                         | `true` for the outlier cluster, labelled "Uncategorized Feedback".       |
 
-A directory tree has a fixed depth — the root, three levels of branches, then the leaves — and the view names its first two levels `topic` and `subtopic`.
+Curated directory trees may have shorter branches. The view names the first two levels `topic` and `subtopic`; a missing second level is null. It preserves the previously selected topic while that assignment survives, resolves merge redirects, and otherwise selects deterministically by stable topic ID. This view represents one compatibility path, not every assignment.
 
 The view is resolved when it is read, with the same rules as `GET /v1/feedback-records/{id}/taxonomy`:
 
 - A rename shows up on the next read.
-- A removed node anywhere on a record's path, root included, leaves the record unclassified, so it has no row.
+- A removed node anywhere on a selected path hides that assignment; another surviving direct assignment may provide the compatibility path.
 - A newly activated run replaces the old assignments at once.
 - Records outside the active run, and runs of the `field` scope, have no rows.
 
 ```sql
--- Records per topic in a tenant's current directory taxonomy, outliers left out.
-SELECT topic_label, count(*) AS records
-FROM taxonomy_current_record_topics
-WHERE tenant_id = 'org-123' AND NOT is_outlier
-GROUP BY topic_label
+-- Every direct topic in the active directory tree; use record-counts for ancestor rollups.
+SELECT assignment.topic_id, count(DISTINCT assignment.feedback_record_id) AS records
+FROM taxonomy_visible_assignments assignment
+JOIN taxonomy_active_runs active
+  ON active.run_id = assignment.run_id AND active.tenant_id = assignment.tenant_id
+WHERE assignment.tenant_id = 'org-123'
+  AND active.scope_type = 'directory'
+  AND active.source_type = '' AND active.source_id = '' AND active.field_id = ''
+GROUP BY assignment.topic_id
 ORDER BY records DESC;
 ```
 
@@ -120,7 +144,7 @@ Taxonomy is available where the **deployment has both embeddings and the taxonom
 
 - Embeddings must be on — set `EMBEDDING_PROVIDER` + `EMBEDDING_MODEL` (see [Environment Variables](/reference/environment-variables#embeddings)); records are embedded before they can be clustered.
 - The clustering service must be reachable — set `TAXONOMY_SERVICE_URL`, `TAXONOMY_SERVICE_TOKEN`, and `HUB_INTERNAL_API_TOKEN` (see [Environment Variables](/reference/environment-variables#taxonomy)).
-- `TAXONOMY_MIN_EMBEDDED_RECORDS` (default `20`) sets how many embedded records a scope needs before a run may start.
+- `TAXONOMY_MIN_EMBEDDED_RECORDS` (default `20`) sets the embedding-readiness threshold. It does not relax the 200 eligible-original-answer gate.
 
 With the service unconfigured, or embeddings off, the taxonomy endpoints report that the feature is unavailable.
 

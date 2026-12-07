@@ -36,6 +36,10 @@ func lockActiveCuratedRun(ctx context.Context, transaction tenantWriteTx, tenant
 		return nil, fmt.Errorf("lock live curated tree: %w", err)
 	}
 
+	if err := adoptLegacyTopicExclusions(ctx, transaction, run); err != nil {
+		return nil, err
+	}
+
 	return run, nil
 }
 
@@ -194,6 +198,10 @@ func (r *TaxonomyRepository) AddTopic(
 
 		if parent.Level >= models.MaxCuratedTaxonomyLevels {
 			return huberrors.NewValidationError("parent_id", "topics support at most four visible levels")
+		}
+
+		if err := requireUnexcludedTopicLabel(ctx, transaction, run, req.Label); err != nil {
+			return err
 		}
 
 		var count int

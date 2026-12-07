@@ -2060,6 +2060,75 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/ErrorModel'
     /v1/taxonomy/topics/{topic_id}:
+        delete:
+            tags:
+                - Taxonomy
+            summary: Remove a curated topic and its subtree
+            description: Retires the topic and all descendants, hides their assignments immediately and preserves feedback. Historical labels and merged aliases remain excluded for this tree lifetime. Reuse the mutation ID for an identical retry; a stale revision rejects the whole operation.
+            operationId: remove-taxonomy-topic
+            parameters:
+                - name: topic_id
+                  in: path
+                  required: true
+                  description: Visible topic in the tenant's active directory tree.
+                  schema:
+                    type: string
+                    format: uuid
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/RemoveTaxonomyTopicInputBody'
+            responses:
+                "200":
+                    description: Removed topic and resulting curation token.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/TaxonomyTopicMutationOutputBody'
+                "400":
+                    description: Invalid topic or request.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "401":
+                    description: Missing or invalid API key.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "404":
+                    description: Topic is not visible in this tenant live tree.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "409":
+                    description: The curation revision changed.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "413":
+                    description: Request exceeds the body limit.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "503":
+                    description: Taxonomy is unavailable.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "default":
+                    description: Error
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
         patch:
             tags:
                 - Taxonomy
@@ -4877,6 +4946,36 @@ components:
                         $ref: '#/components/schemas/TaxonomyRunData'
             required:
                 - data
+        RemoveTaxonomyTopicInputBody:
+            type: object
+            additionalProperties: false
+            properties:
+                tenant_id:
+                    type: string
+                    minLength: 1
+                    maxLength: 255
+                    pattern: '^[^\x00]*$'
+                    description: Tenant that owns the topic.
+                actor_id:
+                    type: string
+                    minLength: 1
+                    maxLength: 255
+                    pattern: '^[^\x00]*$'
+                    description: Application-authorized actor, recorded in the edit history.
+                expected_revision:
+                    type: integer
+                    format: int64
+                    minimum: 1
+                    description: Last curation revision read by the caller.
+                mutation_id:
+                    type: string
+                    format: uuid
+                    description: Reuse this ID only when retrying this same operation.
+            required:
+                - tenant_id
+                - actor_id
+                - expected_revision
+                - mutation_id
         MergeTaxonomyTopicInputBody:
             type: object
             additionalProperties: false

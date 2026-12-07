@@ -48,6 +48,12 @@ func (m *mockTaxonomyRepo) AddTopic(context.Context, models.AddTaxonomyTopicRequ
 	return nil, nil
 }
 
+func (m *mockTaxonomyRepo) RemoveTopic(
+	context.Context, uuid.UUID, models.RemoveTaxonomyTopicRequest,
+) (*models.TaxonomyTopicMutationResponse, error) {
+	return nil, nil
+}
+
 func (m *mockTaxonomyRepo) MergeTopic(
 	context.Context, uuid.UUID, models.MergeTaxonomyTopicRequest,
 ) (*models.TaxonomyTopicMutationResponse, error) {

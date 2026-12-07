@@ -94,6 +94,10 @@ func (r *TaxonomyRepository) renameTopic(
 			return huberrors.NewConflictError("the topic tree changed; reload its current revision")
 		}
 
+		if err := requireUnexcludedTopicLabel(ctx, transaction, run, command.label); err != nil {
+			return err
+		}
+
 		updated, err := queryTaxonomyNode(ctx, transaction, `WITH taxonomy_nodes AS (
 			UPDATE taxonomy_nodes SET label = $2, matching_synonyms = '{}', updated_at = NOW()
 			WHERE id = $1 AND run_id = $3 RETURNING *
