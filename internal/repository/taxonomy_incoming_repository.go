@@ -42,6 +42,16 @@ func (r *TaxonomyJobsRepository) PrepareIncomingJob(ctx context.Context, tenantI
 			return err
 		}
 
+		var deferred bool
+		if err := transaction.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM taxonomy_classification_admissions
+ WHERE tenant_id=$1 AND run_id=$2 AND next_attempt_at>clock_timestamp())`, tenantID, run.ID).Scan(&deferred); err != nil {
+			return fmt.Errorf("read incoming admission retry: %w", err)
+		}
+
+		if deferred {
+			return nil
+		}
+
 		var open bool
 		if err := transaction.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM taxonomy_classification_jobs
  WHERE tenant_id=$1 AND kind='incoming' AND state IN ('queued','running'))`, tenantID).Scan(&open); err != nil {
@@ -100,8 +110,15 @@ func (r *TaxonomyJobsRepository) PrepareIncomingJob(ctx context.Context, tenantI
 		}
 
 		result, err = scanClassificationJob(transaction.QueryRow(ctx, classificationJobSelect+` WHERE tenant_id=$1 AND id=$2`, tenantID, id))
+		if err != nil {
+			return err
+		}
 
-		return err
+		if _, err := transaction.Exec(ctx, `DELETE FROM taxonomy_classification_admissions WHERE tenant_id=$1`, tenantID); err != nil {
+			return fmt.Errorf("clear successful incoming admission retry: %w", err)
+		}
+
+		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("prepare incoming taxonomy work: %w", err)

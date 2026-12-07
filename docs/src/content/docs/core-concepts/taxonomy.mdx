@@ -281,6 +281,14 @@ The metadata-only scheduler inventories at most 500 datasets and 500 runnable jo
 per sweep. Workers recheck the receiving dataset, automation policy and frozen
 tree/context/source revisions before accessing or publishing data.
 
+A dataset whose stored snapshot cannot be admitted is deferred independently;
+accepted jobs and other datasets still run. Admission retries wait one minute,
+then two, four and at most five minutes. Failed datasets rotate behind older
+unattempted work, so an invalid first page cannot monopolize the bounded sweep.
+The retry state is durable, contains identities and a safe failure category only,
+and is cleared after successful admission or erasure of its tree/configuration.
+Logs include the dataset and next retry time without source or provider error text.
+
 ## Enabling
 
 Taxonomy is available where the **deployment has both embeddings and the taxonomy service configured**:

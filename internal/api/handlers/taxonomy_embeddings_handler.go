@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"net/http"
 
 	"github.com/formbricks/hub/internal/api/response"
@@ -24,7 +25,7 @@ func (h *TaxonomyInternalHandler) ClassificationEmbeddings(w http.ResponseWriter
 	}
 
 	var req models.TaxonomyEmbeddingRequest
-	if !decodeAndValidateJSONBody(w, r, &req, maxTaxonomyEmbeddingBodyBytes) {
+	if !decodeAndValidateJSONBody(w, r, &req, maxTaxonomyEmbeddingBodyBytes, jsontext.AllowInvalidUTF8(false)) {
 		return
 	}
 

@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -56,7 +57,12 @@ func TestTaxonomyInternalClassificationEmbeddingsUseScopedConfiguredProvider(t *
 		data := make([]map[string]any, len(texts))
 		for i := range texts {
 			vector := make([]float32, models.EmbeddingVectorDimensions)
+
 			vector[0] = 1
+			if len(texts) == 1 && texts[0] == "zero-vector" {
+				vector[0] = 0
+			}
+
 			data[i] = map[string]any{"object": "embedding", "index": i, "embedding": vector}
 		}
 
@@ -68,7 +74,7 @@ func TestTaxonomyInternalClassificationEmbeddingsUseScopedConfiguredProvider(t *
 	t.Cleanup(provider.Close)
 	client, err := service.NewEmbeddingClient(t.Context(), service.EmbeddingClientConfig{
 		Provider: service.EmbeddingProviderOpenAI, Model: "synthetic-embedding-model",
-		ProviderAPIKey: "synthetic-provider-key", BaseURL: provider.URL,
+		ProviderAPIKey: "synthetic-provider-key", BaseURL: provider.URL, Normalize: false,
 	})
 	require.NoError(t, err)
 	fixture := newLiveClassificationFixture(t, "embedding-provider", withTaxonomyEmbeddingClient(client),
@@ -118,6 +124,47 @@ func TestTaxonomyInternalClassificationEmbeddingsUseScopedConfiguredProvider(t *
 	body["texts"] = []string{"Delivery / Late delivery", "Support"}
 	body["query"] = false
 
+	t.Run("zero_vector", func(t *testing.T) {
+		previous := body["texts"]
+
+		body["texts"] = []string{"zero-vector"}
+		defer func() { body["texts"] = previous }()
+
+		requestTaxonomyJSON(t.Context(), t, http.MethodPost, url, fixture.harness.internalToken, body, http.StatusServiceUnavailable, nil)
+	})
+
+	raw, marshalErr := json.Marshal(body)
+	require.NoError(t, marshalErr)
+	rawStatus := func(t *testing.T, content []byte, status int) {
+		t.Helper()
+		req, makeErr := http.NewRequestWithContext(t.Context(), http.MethodPost, url, bytes.NewReader(content))
+		require.NoError(t, makeErr)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+fixture.harness.internalToken)
+		reply, callErr := fixture.harness.server.Client().Do(req)
+
+		require.NoError(t, callErr)
+		defer func() { require.NoError(t, reply.Body.Close()) }()
+
+		require.Equal(t, status, reply.StatusCode)
+	}
+	t.Run("raw_body_at_limit", func(t *testing.T) {
+		padded := append(bytes.Repeat([]byte(" "), (3<<20)-len(raw)), raw...)
+		rawStatus(t, padded, http.StatusOK)
+	})
+	t.Run("raw_body_over_limit", func(t *testing.T) {
+		padded := append(bytes.Repeat([]byte(" "), (3<<20)-len(raw)+1), raw...)
+		rawStatus(t, padded, http.StatusRequestEntityTooLarge)
+	})
+	t.Run("malformed_unicode", func(t *testing.T) {
+		malformed := bytes.Replace(raw, []byte("Delivery / Late delivery"), []byte(`\ud800`), 1)
+		rawStatus(t, malformed, http.StatusBadRequest)
+	})
+	t.Run("malformed_utf8", func(t *testing.T) {
+		malformed := bytes.Replace(raw, []byte("Delivery / Late delivery"), []byte{0xff}, 1)
+		rawStatus(t, malformed, http.StatusBadRequest)
+	})
+
 	before := calls.Load()
 
 	for _, change := range []struct {
@@ -128,7 +175,7 @@ func TestTaxonomyInternalClassificationEmbeddingsUseScopedConfiguredProvider(t *
 		{"tenant_id", "foreign-dataset", http.StatusNotFound},
 		{"tree_id", uuid.New(), http.StatusConflict},
 		{"tree_revision", 2, http.StatusConflict},
-		{"texts", make([]string, 65), http.StatusBadRequest},
+		{"texts", strings.Split(strings.Repeat("valid,", 64)+"valid", ","), http.StatusBadRequest},
 		{"texts", []string{""}, http.StatusBadRequest},
 		{"texts", []string{strings.Repeat("é", 20_000) + "a"}, http.StatusBadRequest},
 		{"texts", []string{"contains\x00nul"}, http.StatusBadRequest},

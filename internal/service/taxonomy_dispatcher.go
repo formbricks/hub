@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"time"
 
 	"github.com/riverqueue/river"
 
@@ -22,6 +24,7 @@ type TaxonomyDispatchRepository interface {
 	ListRunnableClassificationJobs(ctx context.Context) ([]models.TaxonomyRunnableJob, error)
 	ListIncomingClassificationTenants(ctx context.Context) ([]string, error)
 	PrepareIncomingJob(ctx context.Context, tenantID string) (*models.TaxonomyJob, error)
+	DeferIncomingClassification(ctx context.Context, tenantID string) (time.Time, error)
 }
 
 // NewTaxonomyClassificationDispatcher creates the worker's level-triggered scheduling boundary.
@@ -53,7 +56,16 @@ func (d *TaxonomyClassificationDispatcher) Sweep(ctx context.Context) (int, erro
 				continue
 			}
 
-			return 0, fmt.Errorf("admit incoming taxonomy work: %w", err)
+			next, retryErr := d.repository.DeferIncomingClassification(ctx, tenantID)
+			if retryErr != nil {
+				slog.ErrorContext(ctx, "taxonomy incoming admission retry could not be saved",
+					"tenant_id", tenantID, "category", "retry_state_unavailable")
+			} else {
+				slog.WarnContext(ctx, "taxonomy incoming admission deferred",
+					"tenant_id", tenantID, "category", "snapshot_unavailable", "next_attempt_at", next)
+			}
+			// One dataset's failure must not block other admissions or recovery of committed jobs.
+			continue
 		}
 	}
 

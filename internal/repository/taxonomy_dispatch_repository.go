@@ -43,10 +43,13 @@ func (r *TaxonomyJobsRepository) ListIncomingClassificationTenants(ctx context.C
  JOIN tenant_settings settings ON settings.tenant_id=change.tenant_id
  JOIN taxonomy_active_runs active ON active.tenant_id=change.tenant_id AND active.scope_type='directory'
  AND active.source_type='' AND active.source_id='' AND active.field_id=''
+ LEFT JOIN taxonomy_classification_admissions retry ON retry.tenant_id=change.tenant_id AND retry.run_id=active.run_id
  WHERE change.claimed_job_id IS NULL AND settings.settings->'taxonomy_automation_enabled'='true'::jsonb
+ AND (retry.tenant_id IS NULL OR retry.next_attempt_at<=clock_timestamp())
  AND NOT EXISTS(SELECT 1 FROM taxonomy_classification_jobs job WHERE job.tenant_id=change.tenant_id
  AND job.kind='incoming' AND job.state IN ('queued','running'))
- GROUP BY change.tenant_id ORDER BY min(change.version),change.tenant_id LIMIT $1`, models.TaxonomyDispatchLimit)
+ GROUP BY change.tenant_id,retry.last_attempt_at
+ ORDER BY COALESCE(retry.last_attempt_at,min(change.created_at)),change.tenant_id LIMIT $1`, models.TaxonomyDispatchLimit)
 	if err != nil {
 		return nil, fmt.Errorf("list incoming taxonomy dataset identities: %w", err)
 	}

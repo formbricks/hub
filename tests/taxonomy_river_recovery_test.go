@@ -1,7 +1,6 @@
 package tests
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
@@ -10,14 +9,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/formbricks/hub/internal/models"
-	"github.com/formbricks/hub/internal/repository"
 	"github.com/formbricks/hub/internal/service"
-	"github.com/formbricks/hub/internal/workers"
 )
 
 func TestTaxonomyRefreshRecoversIntoRealRiverWorker(t *testing.T) {
@@ -30,21 +26,7 @@ func TestTaxonomyRefreshRecoversIntoRealRiverWorker(t *testing.T) {
 
 		assert.NoError(t, json.NewEncoder(writer).Encode(completedClassification(input, fixture)))
 	}))
-	bundle := river.NewWorkers()
-	river.AddWorker(bundle, workers.NewTaxonomyClassificationWorker(service.NewTaxonomyClassificationJobs(fixture.jobs, client)))
-	queue, err := river.NewClient(riverpgxv5.New(fixture.harness.db), &river.Config{
-		Workers: bundle, Queues: map[string]river.QueueConfig{service.TaxonomyClassificationQueueName: {MaxWorkers: 1}},
-		FetchPollInterval: 100 * time.Millisecond,
-	})
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-
-		_, cleanupErr := fixture.harness.db.Exec(ctx, `DELETE FROM river_job WHERE kind='taxonomy_classification'
- AND args->>'tenant_id'=$1`, fixture.tenant)
-		require.NoError(t, cleanupErr)
-	})
+	queue := newTaxonomyWorkerQueue(t, fixture, client)
 
 	dispatcher := service.NewTaxonomyClassificationDispatcher(fixture.jobs, queue)
 	inserted, err := dispatcher.Sweep(t.Context())
@@ -53,13 +35,8 @@ func TestTaxonomyRefreshRecoversIntoRealRiverWorker(t *testing.T) {
 	inserted, err = dispatcher.Sweep(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, 0, inserted, "repeated recovery coalesces in-flight queue entries")
-	require.NoError(t, queue.Start(t.Context()))
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+	startTaxonomyQueue(t, queue)
 
-		require.NoError(t, queue.StopAndCancel(ctx))
-	})
 	require.Eventually(t, func() bool {
 		status, readErr := fixture.jobs.GetJob(t.Context(), fixture.tenant, fixture.job.ID)
 
@@ -76,42 +53,17 @@ func TestTaxonomyIncomingRecoversReceiptsIntoRealRiverWorker(t *testing.T) {
 	record := insertScopeFeedbackRecord(t.Context(), t, fixture.harness.db, models.TaxonomyScope{
 		TenantID: fixture.tenant, SourceType: "api", SourceID: "import", FieldID: "feedback",
 	})
-	enabled := true
-	settings := service.NewTenantSettingsService(repository.NewTenantSettingsRepository(fixture.harness.db))
-	_, err := settings.PatchSettings(t.Context(), fixture.tenant, &models.PatchTenantSettingsRequest{
-		TaxonomyAutomationEnabled: models.Optional[bool]{Present: true, Value: &enabled},
-	})
-	require.NoError(t, err)
-	client, dispatched := observedClassificationClient(t, fixture)
-	bundle := river.NewWorkers()
-	river.AddWorker(bundle, workers.NewTaxonomyClassificationWorker(service.NewTaxonomyClassificationJobs(fixture.jobs, client)))
-	queue, err := river.NewClient(riverpgxv5.New(fixture.harness.db), &river.Config{
-		Workers: bundle, Queues: map[string]river.QueueConfig{service.TaxonomyClassificationQueueName: {MaxWorkers: 1}},
-		FetchPollInterval: 100 * time.Millisecond,
-	})
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+	setTaxonomyAutomation(t, fixture, true)
 
-		_, cleanupErr := fixture.harness.db.Exec(ctx, `DELETE FROM river_job WHERE kind='taxonomy_classification'
- AND args->>'tenant_id'=$1`, fixture.tenant)
-		require.NoError(t, cleanupErr)
-		_, cleanupErr = fixture.harness.db.Exec(ctx, `DELETE FROM tenant_settings WHERE tenant_id=$1`, fixture.tenant)
-		require.NoError(t, cleanupErr)
-	})
+	client, dispatched := observedClassificationClient(t, fixture)
+	queue := newTaxonomyWorkerQueue(t, fixture, client)
 
 	dispatcher := service.NewTaxonomyClassificationDispatcher(fixture.jobs, queue)
 	inserted, err := dispatcher.Sweep(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, 1, inserted, "the sweep admits durable source receipts without an ingestion-process callback")
-	require.NoError(t, queue.Start(t.Context()))
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+	startTaxonomyQueue(t, queue)
 
-		require.NoError(t, queue.StopAndCancel(ctx))
-	})
 	require.Eventually(t, func() bool {
 		assignments, readErr := fixture.harness.repo.GetFeedbackRecordTopicAssignments(t.Context(), record, fixture.tenant)
 
