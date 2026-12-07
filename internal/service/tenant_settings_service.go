@@ -39,6 +39,8 @@ const settingKeySentimentEnabled = "sentiment_enabled"
 // sends an explicit null.
 const settingKeyEmotionsEnabled = "emotions_enabled"
 
+const settingKeyTaxonomyAutomationEnabled = "taxonomy_automation_enabled"
+
 // maxTargetLanguageLen bounds a provided target_language value. It mirrors the
 // `max=35` struct tag on UpdateTenantSettingsRequest (the PUT path) and the
 // OpenAPI maxLength, so PUT and PATCH enforce the same limit.
@@ -105,9 +107,10 @@ func (s *TenantSettingsService) UpdateSettings(
 	}
 
 	settings, err := s.repo.Upsert(ctx, normalizedTenantID, models.EnrichmentSettings{
-		TargetLanguage:   targetLanguage,
-		SentimentEnabled: req.SentimentEnabled,
-		EmotionsEnabled:  req.EmotionsEnabled,
+		TargetLanguage:            targetLanguage,
+		SentimentEnabled:          req.SentimentEnabled,
+		EmotionsEnabled:           req.EmotionsEnabled,
+		TaxonomyAutomationEnabled: req.TaxonomyAutomationEnabled,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("update tenant settings: %w", err)
@@ -115,7 +118,7 @@ func (s *TenantSettingsService) UpdateSettings(
 
 	// PUT is a full replace, so every settable key is (re)written.
 	s.notifyChanged(ctx, normalizedTenantID,
-		[]string{settingKeyTargetLanguage, settingKeySentimentEnabled, settingKeyEmotionsEnabled})
+		[]string{settingKeyTargetLanguage, settingKeySentimentEnabled, settingKeyEmotionsEnabled, settingKeyTaxonomyAutomationEnabled})
 
 	return settings, nil
 }
@@ -175,6 +178,15 @@ func (s *TenantSettingsService) PatchSettings(
 			removeKeys = append(removeKeys, settingKeyEmotionsEnabled)
 		} else {
 			set.EmotionsEnabled = req.EmotionsEnabled.Value
+		}
+	}
+
+	if req.TaxonomyAutomationEnabled.Present {
+		changedKeys = append(changedKeys, settingKeyTaxonomyAutomationEnabled)
+		if req.TaxonomyAutomationEnabled.Value == nil {
+			removeKeys = append(removeKeys, settingKeyTaxonomyAutomationEnabled)
+		} else {
+			set.TaxonomyAutomationEnabled = req.TaxonomyAutomationEnabled.Value
 		}
 	}
 

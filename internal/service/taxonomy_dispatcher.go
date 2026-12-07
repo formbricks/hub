@@ -2,10 +2,12 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/riverqueue/river"
 
+	"github.com/formbricks/hub/internal/huberrors"
 	"github.com/formbricks/hub/internal/models"
 )
 
@@ -18,6 +20,8 @@ type TaxonomyClassificationDispatcher struct {
 // TaxonomyDispatchRepository exposes only bounded scheduling identities to the operator sweep.
 type TaxonomyDispatchRepository interface {
 	ListRunnableClassificationJobs(ctx context.Context) ([]models.TaxonomyRunnableJob, error)
+	ListIncomingClassificationTenants(ctx context.Context) ([]string, error)
+	PrepareIncomingJob(ctx context.Context, tenantID string) (*models.TaxonomyJob, error)
 }
 
 // NewTaxonomyClassificationDispatcher creates the worker's level-triggered scheduling boundary.
@@ -36,6 +40,21 @@ func (d *TaxonomyClassificationDispatcher) SetInserter(inserter RiverBatchInsert
 func (d *TaxonomyClassificationDispatcher) Sweep(ctx context.Context) (int, error) {
 	if d.repository == nil || d.inserter == nil {
 		return 0, ErrTaxonomyServiceNotConfigured
+	}
+
+	tenants, err := d.repository.ListIncomingClassificationTenants(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("read incoming taxonomy candidates: %w", err)
+	}
+
+	for _, tenantID := range tenants {
+		if _, err := d.repository.PrepareIncomingJob(ctx, tenantID); err != nil {
+			if errors.Is(err, huberrors.ErrTenantWriteConflict) || errors.Is(err, huberrors.ErrConflict) {
+				continue
+			}
+
+			return 0, fmt.Errorf("admit incoming taxonomy work: %w", err)
+		}
 	}
 
 	jobs, err := d.repository.ListRunnableClassificationJobs(ctx)

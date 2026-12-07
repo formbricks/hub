@@ -235,6 +235,38 @@ Run `hub-worker` with `TAXONOMY_SERVICE_URL` and `TAXONOMY_SERVICE_TOKEN` config
 A recovery sweep runs on startup and every minute, so an API restart cannot lose
 accepted work. `TAXONOMY_CLASSIFICATION_CONCURRENCY` defaults to `4` across datasets.
 
+## Automatic incoming classification
+
+Automatic work requires an explicitly enabled dataset setting and an existing
+live tree. Enable it with `PATCH /v1/tenants/{tenant_id}/settings`:
+
+```json
+{"taxonomy_automation_enabled": true}
+```
+
+The default is disabled. Setting it to `false` or `null` pauses automatic work
+and retains published topics and assignments. Unrelated PATCH operations preserve
+the setting; PUT replaces all settings, so include the switch in a full replacement.
+Manual Refresh remains available while automatic work is paused.
+
+Source writes record one durable, content-free receipt per original in the same
+transaction. A rollback leaves no work. Question or translation changes update the
+receipt, while unrelated enrichment writes do not cause recursive processing.
+The worker's recovery sweep freezes at most 32 pending source versions per dataset.
+Later arrivals remain pending for the next job. A completed Refresh also consumes
+only the source versions it covered, preventing duplicate automatic work.
+
+Pausing or editing a source while compute runs rejects the stale result. Enabling
+again or processing the newer source version resumes pending work. Exhausted
+provider retries report failure and do not automatically restart the same version;
+use Refresh to retry. Erasure removes the receipt and staged input atomically.
+Migration creates no historical automatic backlog; use Refresh for existing history
+before progressively enabling incoming work.
+
+The metadata-only scheduler inventories at most 500 datasets and 500 runnable jobs
+per sweep. Workers recheck the receiving dataset, automation policy and frozen
+tree/context/source revisions before accessing or publishing data.
+
 ## Enabling
 
 Taxonomy is available where the **deployment has both embeddings and the taxonomy service configured**:

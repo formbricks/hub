@@ -12,6 +12,9 @@ const TaxonomyJobMaxAttempts = 5
 // TaxonomyJobMaxRequestReceipts bounds distinct coalesced requests; retries reuse their receipt.
 const TaxonomyJobMaxRequestReceipts = 10000
 
+// TaxonomyDispatchLimit bounds each metadata inventory sweep across datasets.
+const TaxonomyDispatchLimit = 500
+
 // CreateTaxonomyRefreshRequest binds a retry to the tree the caller reviewed.
 type CreateTaxonomyRefreshRequest struct {
 	TaxonomyCurationCommand

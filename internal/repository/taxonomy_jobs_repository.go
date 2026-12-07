@@ -151,11 +151,13 @@ func (r *TaxonomyJobsRepository) CreateRefresh(ctx context.Context, req models.C
    SELECT fr.id,`+taxonomyEligibleOriginalTextSQL+` IS NOT NULL AS eligible,
     CASE WHEN `+taxonomyEligibleOriginalTextSQL+` IS NOT NULL
      THEN encode(sha256(convert_to(`+taxonomyOriginalAnswerTextSQL+`,'UTF8')),'hex') END AS source_hash,
-    CASE WHEN `+taxonomyEligibleOriginalTextSQL+` IS NOT NULL THEN taxonomy_classification_input_hash(fr) END AS input_hash
+    CASE WHEN `+taxonomyEligibleOriginalTextSQL+` IS NOT NULL THEN taxonomy_classification_input_hash(fr) END AS input_hash,
+    (SELECT change.version FROM taxonomy_classification_changes change
+     WHERE change.tenant_id=fr.tenant_id AND change.feedback_record_id=fr.id) AS change_version
    FROM feedback_records fr WHERE fr.tenant_id=$2 FOR SHARE
   ), frozen AS (
-   INSERT INTO taxonomy_classification_inputs(job_id,tenant_id,feedback_record_id,source_hash,input_hash)
-   SELECT $1,$2,id,source_hash,input_hash FROM inputs WHERE eligible RETURNING feedback_record_id
+   INSERT INTO taxonomy_classification_inputs(job_id,tenant_id,feedback_record_id,source_hash,input_hash,change_version)
+   SELECT $1,$2,id,source_hash,input_hash,change_version FROM inputs WHERE eligible RETURNING feedback_record_id
   ) SELECT (SELECT count(*) FROM frozen),(SELECT count(*) FROM inputs WHERE NOT eligible)`, id, req.TenantID).Scan(&included, &excluded)
 		if err != nil {
 			return fmt.Errorf("freeze Refresh history: %w", err)

@@ -133,6 +133,17 @@ func lockClassificationJob(ctx context.Context, transaction tenantWriteTx, tenan
 func classificationSnapshotCurrent(ctx context.Context, transaction tenantWriteTx, job *models.TaxonomyJob,
 	run *models.TaxonomyRun,
 ) (bool, error) {
+	if job.Kind == "incoming" || job.Kind == "weekly" {
+		enabled, err := taxonomyAutomationEnabled(ctx, transaction, job.TenantID)
+		if err != nil {
+			return false, err
+		}
+
+		if !enabled {
+			return false, setClassificationJobTerminal(ctx, transaction, job, "stale", "automation_paused")
+		}
+	}
+
 	var current bool
 
 	err := transaction.QueryRow(ctx, `SELECT $3=curation_revision AND EXISTS(
@@ -228,6 +239,14 @@ func setClassificationJobTerminal(ctx context.Context, transaction tenantWriteTx
 	if _, err := transaction.Exec(ctx, `UPDATE taxonomy_classification_jobs SET state=$3,reason=NULLIF($4,''),updated_at=NOW()
  WHERE tenant_id=$1 AND id=$2`, job.TenantID, job.ID, state, reason); err != nil {
 		return fmt.Errorf("finish taxonomy job: %w", err)
+	}
+
+	if state == "stale" && job.Kind == "incoming" {
+		// No source row is acquired after this receipt update. Source writers lock their source first.
+		if _, err := transaction.Exec(ctx, `UPDATE taxonomy_classification_changes SET claimed_job_id=NULL
+ WHERE tenant_id=$1 AND claimed_job_id=$2`, job.TenantID, job.ID); err != nil {
+			return fmt.Errorf("release stale incoming changes: %w", err)
+		}
 	}
 
 	job.State = state

@@ -30,7 +30,7 @@ func newClassificationJobFixture(t *testing.T, name string) classificationJobFix
 	return newClassificationJobFixtureWithRecords(t, name, 1)
 }
 
-func newClassificationJobFixtureWithRecords(t *testing.T, name string, count int) classificationJobFixture {
+func newLiveClassificationFixture(t *testing.T, name string) classificationJobFixture {
 	t.Helper()
 	ctx := t.Context()
 	harness := setupTaxonomyAPIServer(t)
@@ -40,6 +40,15 @@ func newClassificationJobFixtureWithRecords(t *testing.T, name string, count int
 	_, err := harness.db.Exec(ctx, `INSERT INTO taxonomy_active_runs
  (tenant_id,scope_type,source_type,source_id,field_id,run_id) VALUES($1,'directory','','','',$2)`, tenant, tree.runID)
 	require.NoError(t, err)
+
+	return classificationJobFixture{harness: harness, jobs: repository.NewTaxonomyJobsRepository(harness.db), tree: tree, tenant: tenant}
+}
+
+func newClassificationJobFixtureWithRecords(t *testing.T, name string, count int) classificationJobFixture {
+	t.Helper()
+	fixture := newLiveClassificationFixture(t, name)
+	ctx := t.Context()
+	harness, tenant, tree := fixture.harness, fixture.tenant, fixture.tree
 
 	records := make([]uuid.UUID, 0, count)
 	for range count {

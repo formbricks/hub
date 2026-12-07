@@ -3883,6 +3883,9 @@ components:
             additionalProperties: false
             description: Tenant-scoped enrichment configuration. Fields are optional; absent fields use server defaults.
             properties:
+                taxonomy_automation_enabled:
+                    type: boolean
+                    description: Opt-in automatic incoming and weekly taxonomy processing. Absent means disabled. Pausing retains the published tree and permits explicit Refresh.
                 target_language:
                     type: string
                     description: |
@@ -3925,6 +3928,9 @@ components:
             additionalProperties: false
             description: Full replacement of a tenant's enrichment settings.
             properties:
+                taxonomy_automation_enabled:
+                    type: [boolean, "null"]
+                    description: Enable or pause automatic taxonomy processing. Omission or null restores the default (disabled); published assignments remain available.
                 target_language:
                     type: string
                     description: |
@@ -3951,6 +3957,9 @@ components:
                 RFC 7396 JSON Merge Patch for a tenant's enrichment settings. For each member: a value sets the
                 setting, JSON null removes it, and an omitted member is left unchanged.
             properties:
+                taxonomy_automation_enabled:
+                    type: [boolean, "null"]
+                    description: Enable or pause automatic taxonomy processing. Null removes the setting (disabled); omission preserves its current value.
                 target_language:
                     type: [string, "null"]
                     description: |

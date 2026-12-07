@@ -174,6 +174,11 @@ func setupTaxonomyAPIServer(t *testing.T, options ...taxonomyAPIServerOption) *t
 	// Public taxonomy routes (Hub API key auth), using the same registry as cmd/api/app.go.
 	protected := http.NewServeMux()
 	routes.RegisterPublicTaxonomy(protected, taxonomyHandler)
+
+	settings := handlers.NewTenantSettingsHandler(service.NewTenantSettingsService(repository.NewTenantSettingsRepository(db)))
+	protected.HandleFunc("GET /v1/tenants/{tenant_id}/settings", settings.Get)
+	protected.HandleFunc("PUT /v1/tenants/{tenant_id}/settings", settings.Update)
+	protected.HandleFunc("PATCH /v1/tenants/{tenant_id}/settings", settings.Patch)
 	protectedWithAuth := middleware.Auth(cfg.Server.HubAPIKey)(protected)
 
 	// Internal taxonomy routes (separate internal-service token auth).

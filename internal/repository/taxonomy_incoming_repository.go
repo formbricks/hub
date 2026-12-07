@@ -1,0 +1,156 @@
+package repository
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/formbricks/hub/internal/huberrors"
+	"github.com/formbricks/hub/internal/models"
+)
+
+// PrepareIncomingJob freezes pending original changes for one explicitly enabled dataset.
+func (r *TaxonomyJobsRepository) PrepareIncomingJob(ctx context.Context, tenantID string) (*models.TaxonomyJob, error) {
+	var result *models.TaxonomyJob
+
+	err := withTenantWritePoolTx(ctx, r.db, []string{tenantID}, func(transaction tenantWriteTx) error {
+		// This first read takes no row lock. Disabled datasets do not lazily adopt a tree.
+		var enabled bool
+		if err := transaction.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tenant_settings
+ WHERE tenant_id=$1 AND settings->'taxonomy_automation_enabled'='true'::jsonb)`, tenantID).Scan(&enabled); err != nil {
+			return fmt.Errorf("read taxonomy automation opt-in: %w", err)
+		}
+
+		if !enabled {
+			return nil
+		}
+
+		run, err := lockActiveCuratedRun(ctx, transaction, tenantID)
+		if errors.Is(err, huberrors.ErrNotFound) {
+			return nil
+		}
+
+		if err != nil {
+			return err
+		}
+
+		enabled, err = taxonomyAutomationEnabled(ctx, transaction, tenantID)
+		if err != nil || !enabled {
+			return err
+		}
+
+		var open bool
+		if err := transaction.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM taxonomy_classification_jobs
+ WHERE tenant_id=$1 AND kind='incoming' AND state IN ('queued','running'))`, tenantID).Scan(&open); err != nil {
+			return fmt.Errorf("read open incoming work: %w", err)
+		}
+
+		if open {
+			return nil
+		}
+
+		var rootID uuid.UUID
+		if err := transaction.QueryRow(ctx, `SELECT id FROM taxonomy_nodes WHERE run_id=$1
+ AND node_type='root' AND removed_at IS NULL`, run.ID).Scan(&rootID); err != nil {
+			return fmt.Errorf("read incoming tree identity: %w", err)
+		}
+
+		applied, err := scanTaxonomyContext(transaction.QueryRow(ctx, taxonomyContextSelect, tenantID))
+		if errors.Is(err, pgx.ErrNoRows) {
+			applied = models.EmptyTaxonomyContext(tenantID)
+		} else if err != nil {
+			return fmt.Errorf("read incoming applied context: %w", err)
+		}
+
+		document, _, err := applied.Document.CanonicalContent()
+		if err != nil {
+			return errStoredTaxonomyContextInvalid
+		}
+
+		id := uuid.New()
+		if _, err := transaction.Exec(ctx, `INSERT INTO taxonomy_classification_jobs
+ (id,tenant_id,run_id,tree_id,tree_revision,tree_hash,kind,actor_id,
+ configuration_revision,graph_id,graph_revision,context_document)
+ VALUES($1,$2,$3,$4,$5,taxonomy_classification_tree_hash($3),'incoming','automatic-incoming',$6,$7,$8,$9::jsonb)`,
+			id, tenantID, run.ID, rootID, run.CurationRevision, applied.ConfigurationRevision, applied.GraphID,
+			applied.GraphRevision, document); err != nil {
+			return fmt.Errorf("create finite incoming job: %w", err)
+		}
+
+		included, excluded, err := freezeIncomingChanges(ctx, transaction, tenantID, id)
+		if err != nil {
+			return err
+		}
+
+		if included+excluded == 0 {
+			if _, err := transaction.Exec(ctx, `DELETE FROM taxonomy_classification_jobs WHERE tenant_id=$1 AND id=$2`, tenantID, id); err != nil {
+				return fmt.Errorf("discard empty incoming reservation: %w", err)
+			}
+
+			return nil
+		}
+
+		if _, err := transaction.Exec(ctx, `UPDATE taxonomy_classification_jobs
+ SET record_count=$3,excluded_count=$4,cutoff=clock_timestamp() WHERE tenant_id=$1 AND id=$2`,
+			tenantID, id, included, excluded); err != nil {
+			return fmt.Errorf("save incoming cutoff: %w", err)
+		}
+
+		result, err = scanClassificationJob(transaction.QueryRow(ctx, classificationJobSelect+` WHERE tenant_id=$1 AND id=$2`, tenantID, id))
+
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("prepare incoming taxonomy work: %w", err)
+	}
+
+	return result, nil
+}
+
+// Lock order is dataset -> setting -> source -> receipt. A source trigger never takes a dataset lock.
+func taxonomyAutomationEnabled(ctx context.Context, transaction tenantWriteTx, tenantID string) (bool, error) {
+	var enabled bool
+
+	err := transaction.QueryRow(ctx, `SELECT COALESCE(settings->'taxonomy_automation_enabled'='true'::jsonb,false)
+ FROM tenant_settings WHERE tenant_id=$1 FOR SHARE`, tenantID).Scan(&enabled)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("lock taxonomy automation setting: %w", err)
+	}
+
+	return enabled, nil
+}
+
+func freezeIncomingChanges(ctx context.Context, transaction tenantWriteTx, tenantID string, jobID uuid.UUID) (int64, int64, error) {
+	var included, excluded int64
+
+	err := transaction.QueryRow(ctx, `WITH selected AS MATERIALIZED (
+ SELECT feedback_record_id,version FROM taxonomy_classification_changes WHERE tenant_id=$1 AND claimed_job_id IS NULL
+ ORDER BY version,feedback_record_id LIMIT $3
+ ), sources AS MATERIALIZED (
+ SELECT fr.id,fr.tenant_id,selected.version,`+taxonomyEligibleOriginalTextSQL+` IS NOT NULL AS eligible,
+ encode(sha256(convert_to(taxonomy_original_answer_text(fr),'UTF8')),'hex') AS source_hash,
+ taxonomy_classification_input_hash(fr) AS input_hash FROM feedback_records fr JOIN selected ON selected.feedback_record_id=fr.id
+ WHERE fr.tenant_id=$1 ORDER BY fr.id FOR SHARE OF fr
+ ), claimed AS (
+ UPDATE taxonomy_classification_changes change SET claimed_job_id=$2 FROM sources
+ WHERE change.tenant_id=$1 AND change.feedback_record_id=sources.id AND change.version=sources.version
+ AND change.claimed_job_id IS NULL RETURNING change.feedback_record_id,change.version
+ ), frozen AS (
+ INSERT INTO taxonomy_classification_inputs(job_id,tenant_id,feedback_record_id,source_hash,input_hash,change_version)
+ SELECT $2,sources.tenant_id,sources.id,sources.source_hash,sources.input_hash,sources.version FROM sources JOIN claimed
+ ON claimed.feedback_record_id=sources.id AND claimed.version=sources.version WHERE sources.eligible RETURNING feedback_record_id
+ ) SELECT (SELECT count(*) FROM frozen),(SELECT count(*) FROM claimed)-(SELECT count(*) FROM frozen)`,
+		tenantID, jobID, models.TaxonomyClassifyRecordLimit).Scan(&included, &excluded)
+	if err != nil {
+		return 0, 0, fmt.Errorf("freeze incoming source versions: %w", err)
+	}
+
+	return included, excluded, nil
+}

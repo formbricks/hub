@@ -46,5 +46,14 @@ func publishClassificationAssignments(ctx context.Context, transaction tenantWri
 		return fmt.Errorf("choose stable compatibility topics: %w", err)
 	}
 
+	// Source rows are already locked. A later source version must survive publication,
+	// even when a Refresh and incoming manifest happened to cover the same answer.
+	if _, err := transaction.Exec(ctx, `DELETE FROM taxonomy_classification_changes change
+ WHERE change.tenant_id=$1 AND (change.claimed_job_id=$2 OR EXISTS(
+ SELECT 1 FROM taxonomy_classification_inputs input WHERE input.tenant_id=$1 AND input.job_id=$2
+ AND input.feedback_record_id=change.feedback_record_id AND input.change_version=change.version))`, job.TenantID, job.ID); err != nil {
+		return fmt.Errorf("acknowledge classified source versions: %w", err)
+	}
+
 	return nil
 }

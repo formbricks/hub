@@ -12,7 +12,7 @@ import (
 // its receiving tenant through ClaimClassificationBatch before accessing those resources.
 func (r *TaxonomyJobsRepository) ListRunnableClassificationJobs(ctx context.Context) ([]models.TaxonomyRunnableJob, error) {
 	rows, err := r.db.Query(ctx, `SELECT tenant_id,id FROM taxonomy_classification_jobs
- WHERE state IN ('queued','running') ORDER BY updated_at,id LIMIT 500`)
+ WHERE state IN ('queued','running') ORDER BY updated_at,id LIMIT $1`, models.TaxonomyDispatchLimit)
 	if err != nil {
 		return nil, fmt.Errorf("list pending taxonomy job identities: %w", err)
 	}
@@ -34,4 +34,38 @@ func (r *TaxonomyJobsRepository) ListRunnableClassificationJobs(ctx context.Cont
 	}
 
 	return jobs, nil
+}
+
+// ListIncomingClassificationTenants inventories enabled live datasets with unclaimed source receipts.
+// Only tenant identities cross this operator boundary; PrepareIncomingJob rechecks policy and scope.
+func (r *TaxonomyJobsRepository) ListIncomingClassificationTenants(ctx context.Context) ([]string, error) {
+	rows, err := r.db.Query(ctx, `SELECT change.tenant_id FROM taxonomy_classification_changes change
+ JOIN tenant_settings settings ON settings.tenant_id=change.tenant_id
+ JOIN taxonomy_active_runs active ON active.tenant_id=change.tenant_id AND active.scope_type='directory'
+ AND active.source_type='' AND active.source_id='' AND active.field_id=''
+ WHERE change.claimed_job_id IS NULL AND settings.settings->'taxonomy_automation_enabled'='true'::jsonb
+ AND NOT EXISTS(SELECT 1 FROM taxonomy_classification_jobs job WHERE job.tenant_id=change.tenant_id
+ AND job.kind='incoming' AND job.state IN ('queued','running'))
+ GROUP BY change.tenant_id ORDER BY min(change.version),change.tenant_id LIMIT $1`, models.TaxonomyDispatchLimit)
+	if err != nil {
+		return nil, fmt.Errorf("list incoming taxonomy dataset identities: %w", err)
+	}
+	defer rows.Close()
+
+	tenants := make([]string, 0)
+
+	for rows.Next() {
+		var tenantID string
+		if err := rows.Scan(&tenantID); err != nil {
+			return nil, fmt.Errorf("scan incoming dataset identity: %w", err)
+		}
+
+		tenants = append(tenants, tenantID)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate incoming dataset identities: %w", err)
+	}
+
+	return tenants, nil
 }

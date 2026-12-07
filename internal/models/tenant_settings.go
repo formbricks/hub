@@ -6,6 +6,8 @@ package models
 // tenant-scoped enrichment configuration: add new settings as fields here, no
 // schema migration required.
 type EnrichmentSettings struct {
+	// TaxonomyAutomationEnabled is opt-in. Nil means disabled; pausing preserves the live curated tree.
+	TaxonomyAutomationEnabled *bool `json:"taxonomy_automation_enabled,omitempty"`
 	// TargetLanguage is the normalized BCP-47 locale (e.g. "en-US") that language
 	// enrichment translates feedback records and topic labels into. An empty
 	// string means "not configured"; consumers decide the fallback behavior.
@@ -48,7 +50,9 @@ type TenantSettings struct {
 // The tenant_id comes from the path, never the body, so a request can only ever
 // address its own tenant. PUT replaces the full settings object.
 type UpdateTenantSettingsRequest struct {
-	TargetLanguage string `json:"target_language" validate:"omitempty,no_null_bytes,max=35"`
+	// TaxonomyAutomationEnabled replaces the opt-in; omitted or null means disabled.
+	TaxonomyAutomationEnabled *bool  `json:"taxonomy_automation_enabled" validate:"omitempty"`
+	TargetLanguage            string `json:"target_language"             validate:"omitempty,no_null_bytes,max=35"`
 	// SentimentEnabled toggles sentiment enrichment for the tenant. As a full replace, an
 	// omitted member clears it back to the default (enabled).
 	SentimentEnabled *bool `json:"sentiment_enabled" validate:"omitempty"`
@@ -64,7 +68,9 @@ type UpdateTenantSettingsRequest struct {
 // pointer cannot tell absent from null). Values are validated and normalized by
 // the service. tenant_id comes from the path, never the body.
 type PatchTenantSettingsRequest struct {
-	TargetLanguage Optional[string] `json:"target_language"`
+	// TaxonomyAutomationEnabled uses null to restore the disabled default and omission to preserve it.
+	TaxonomyAutomationEnabled Optional[bool]   `json:"taxonomy_automation_enabled"`
+	TargetLanguage            Optional[string] `json:"target_language"`
 	// SentimentEnabled toggles sentiment enrichment: a concrete value sets it, an explicit
 	// null restores the default (enabled), an omitted member leaves it unchanged.
 	SentimentEnabled Optional[bool] `json:"sentiment_enabled"`
