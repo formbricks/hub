@@ -87,8 +87,21 @@ func (r *TaxonomyJobsRepository) CheckpointDiscoveryBatch(ctx context.Context,
 				return setClassificationJobTerminal(ctx, transaction, job, "unsupported", "processing_limit")
 			}
 
-			if err := stageDiscoveryCandidates(ctx, transaction, job, batch.Token, response.Candidates, ids); err != nil {
+			staged, err := stageDiscoveryCandidates(ctx, transaction, job, batch.Token, response.Candidates, ids)
+			if err != nil {
 				return err
+			}
+
+			if !staged {
+				// An invented UUID can already belong to a hidden/retired/foreign topic or another
+				// in-flight proposal. Treat it as bounded invalid compute output, never a SQL crash
+				// after historical classification. Only a boolean namespace check crosses tenants.
+				response.Status = models.TaxonomyClassifyFailed
+
+				if _, err := transaction.Exec(ctx, `UPDATE taxonomy_discovery_batches SET status='failed',reason='invalid_output'
+ WHERE job_id=$1 AND tenant_id=$2 AND token=$3`, job.ID, job.TenantID, batch.Token); err != nil {
+					return fmt.Errorf("record reused discovery identity: %w", err)
+				}
 			}
 		}
 
@@ -121,17 +134,54 @@ func (r *TaxonomyJobsRepository) CheckpointDiscoveryBatch(ctx context.Context,
 
 func stageDiscoveryCandidates(ctx context.Context, transaction tenantWriteTx, job *models.TaxonomyJob,
 	token uuid.UUID, candidates []models.TaxonomyDiscoveryCandidate, dispatchedIDs []uuid.UUID,
-) error {
+) (bool, error) {
+	if len(candidates) == 0 {
+		return true, nil
+	}
+
+	identities := make([]uuid.UUID, 0, len(candidates))
 	for _, candidate := range candidates {
-		if _, err := transaction.Exec(ctx, `INSERT INTO taxonomy_discovery_candidates(job_id,tenant_id,id,parent_id,label,batch_token)
- VALUES($1,$2,$3,$4,$5,$6)`, job.ID, job.TenantID, candidate.ID, candidate.ParentID, candidate.Label, token); err != nil {
-			return fmt.Errorf("stage proposed topic identity: %w", err)
+		identities = append(identities, candidate.ID)
+	}
+
+	var exists bool
+	if err := transaction.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM taxonomy_nodes WHERE id=ANY($1))`, identities).Scan(&exists); err != nil {
+		return false, fmt.Errorf("check proposed topic identity namespace: %w", err)
+	}
+
+	if exists {
+		return false, nil
+	}
+
+	encoded, err := json.Marshal(candidates)
+	if err != nil {
+		return false, fmt.Errorf("encode proposed topic identities: %w", err)
+	}
+
+	var staged int
+	if err := transaction.QueryRow(ctx, `WITH reserved AS (
+ INSERT INTO taxonomy_discovery_candidates(job_id,tenant_id,id,parent_id,label,batch_token)
+ SELECT $1::uuid,$2::varchar(255),candidate.id,candidate.parent_id,candidate.label,$3::uuid
+ FROM jsonb_to_recordset($4::jsonb) candidate(id uuid,parent_id uuid,label text) ORDER BY candidate.id
+ ON CONFLICT(id) DO NOTHING RETURNING id
+ ) SELECT count(*) FROM reserved`, job.ID, job.TenantID, token, encoded).Scan(&staged); err != nil {
+		return false, fmt.Errorf("reserve proposed topic identities: %w", err)
+	}
+
+	if staged != len(candidates) {
+		if _, err := transaction.Exec(ctx, `DELETE FROM taxonomy_discovery_candidates WHERE job_id=$1 AND tenant_id=$2 AND batch_token=$3`,
+			job.ID, job.TenantID, token); err != nil {
+			return false, fmt.Errorf("release incomplete topic identity reservation: %w", err)
 		}
 
+		return false, nil
+	}
+
+	for _, candidate := range candidates {
 		for _, support := range candidate.Support {
 			evidence, err := json.Marshal(support.Evidence)
 			if err != nil {
-				return fmt.Errorf("encode discovery evidence positions: %w", err)
+				return false, fmt.Errorf("encode discovery evidence positions: %w", err)
 			}
 
 			inserted, err := transaction.Exec(ctx, `INSERT INTO taxonomy_discovery_support
@@ -140,14 +190,14 @@ func stageDiscoveryCandidates(ctx context.Context, transaction tenantWriteTx, jo
  WHERE job_id=$1 AND tenant_id=$2 AND feedback_record_id=$4 AND source_hash=$5::char(64) AND feedback_record_id=ANY($7::uuid[])`,
 				job.ID, job.TenantID, candidate.ID, support.RecordID, support.SourceHash, evidence, dispatchedIDs)
 			if err != nil {
-				return fmt.Errorf("stage original topic support: %w", err)
+				return false, fmt.Errorf("stage original topic support: %w", err)
 			}
 
 			if inserted.RowsAffected() != 1 {
-				return huberrors.NewConflictError("discovery support no longer matches the dispatched originals")
+				return false, huberrors.NewConflictError("discovery support no longer matches the dispatched originals")
 			}
 		}
 	}
 
-	return nil
+	return true, nil
 }

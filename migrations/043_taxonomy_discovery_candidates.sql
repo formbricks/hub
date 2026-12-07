@@ -26,6 +26,7 @@ CREATE TABLE taxonomy_discovery_candidates (
  label TEXT NOT NULL,
  discarded BOOLEAN NOT NULL DEFAULT FALSE,
  PRIMARY KEY(job_id,id),
+ UNIQUE(id),
  FOREIGN KEY(job_id,tenant_id) REFERENCES taxonomy_classification_jobs(id,tenant_id) ON DELETE CASCADE,
  FOREIGN KEY(job_id,batch_token) REFERENCES taxonomy_discovery_batches(job_id,token) ON DELETE CASCADE,
  CHECK ((discarded AND label='') OR (NOT discarded AND char_length(label) BETWEEN 1 AND 2048 AND btrim(label)<>''))
@@ -46,20 +47,28 @@ CREATE INDEX taxonomy_discovery_support_erasure ON taxonomy_discovery_support(jo
 
 -- Do not lock the job from a source-erasure trigger: workers lock jobs before source rows. A non-key
 -- candidate update clears its unsupported derived label without acquiring a parent-job FK lock.
+-- Each repository erasure uses one DELETE at READ COMMITTED (purge batches serialize tenants).
+-- Collect the cascade's affected identities and lock them in global order before a SEPARATE recount:
+-- a count in the waiting lock statement would retain its old snapshot and miss concurrent erasures.
 -- Workers observe the discarded marker/hash under their own scope lock and reject stale work.
 -- +goose StatementBegin
 CREATE FUNCTION taxonomy_discard_unsupported_candidate() RETURNS TRIGGER LANGUAGE plpgsql AS $$
 BEGIN
+ PERFORM candidate.id FROM taxonomy_discovery_candidates candidate JOIN (
+ SELECT DISTINCT job_id,candidate_id FROM erased_support
+ ) erased ON erased.job_id=candidate.job_id AND erased.candidate_id=candidate.id
+ ORDER BY candidate.job_id,candidate.id FOR NO KEY UPDATE OF candidate;
  UPDATE taxonomy_discovery_candidates candidate SET discarded=TRUE,label=''
- WHERE candidate.job_id=OLD.job_id AND candidate.id=OLD.candidate_id AND NOT candidate.discarded
+ FROM (SELECT DISTINCT job_id,candidate_id FROM erased_support) erased
+ WHERE candidate.job_id=erased.job_id AND candidate.id=erased.candidate_id AND NOT candidate.discarded
  AND (SELECT count(*) FROM taxonomy_discovery_support support
- WHERE support.job_id=OLD.job_id AND support.candidate_id=OLD.candidate_id)<3;
- RETURN OLD;
+ WHERE support.job_id=erased.job_id AND support.candidate_id=erased.candidate_id)<3;
+ RETURN NULL;
 END;
 $$;
 -- +goose StatementEnd
 CREATE TRIGGER taxonomy_discovery_support_erased AFTER DELETE ON taxonomy_discovery_support
- FOR EACH ROW EXECUTE FUNCTION taxonomy_discard_unsupported_candidate();
+ REFERENCING OLD TABLE AS erased_support FOR EACH STATEMENT EXECUTE FUNCTION taxonomy_discard_unsupported_candidate();
 
 -- +goose StatementBegin
 CREATE FUNCTION taxonomy_discovery_tree_hash(target_job UUID) RETURNS TEXT LANGUAGE sql STABLE PARALLEL SAFE AS $$

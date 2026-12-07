@@ -94,7 +94,7 @@ func readDiscoveryCandidates(wire []discoveryWireCandidate,
 	input models.TaxonomyDiscoverRequest,
 ) ([]models.TaxonomyDiscoveryCandidate, error) {
 	blocked := make(map[string]struct{})
-	identities := make(map[uuid.UUID]struct{})
+	identities := map[uuid.UUID]struct{}{input.TreeID: {}}
 
 	topics := append([]models.TaxonomyClassifyTopic{}, input.Topics...)
 	for _, topic := range input.Topics {
