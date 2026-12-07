@@ -185,7 +185,7 @@ func TestTaxonomyClassifyHTTPRejectsUntrustedResponsesAtomically(t *testing.T) {
 				assert.NoError(t, json.NewEncoder(w).Encode(reply))
 			})
 			result, err := client.ClassifyAnswers(context.Background(), input)
-			require.ErrorIs(t, err, ErrTaxonomyClassificationInvalidResponse)
+			require.ErrorIs(t, err, ErrTaxonomyComputeInvalidResponse)
 			require.Nil(t, result)
 			require.NotContains(t, err.Error(), "DO_NOT_LEAK")
 		})
@@ -229,7 +229,7 @@ func TestTaxonomyClassifyHTTPRejectsDuplicateRecordsWithTheCorrectCardinality(t 
 		assert.NoError(t, json.NewEncoder(w).Encode(reply))
 	})
 	result, err := client.ClassifyAnswers(context.Background(), input)
-	require.ErrorIs(t, err, ErrTaxonomyClassificationInvalidResponse)
+	require.ErrorIs(t, err, ErrTaxonomyComputeInvalidResponse)
 	require.Nil(t, result)
 }
 
@@ -240,7 +240,7 @@ func TestTaxonomyClassifyHTTPRejectsRedundantDirectAncestors(t *testing.T) {
 		assert.NoError(t, json.NewEncoder(w).Encode(classifyClientReply(input)))
 	})
 	result, err := client.ClassifyAnswers(context.Background(), input)
-	require.ErrorIs(t, err, ErrTaxonomyClassificationInvalidResponse)
+	require.ErrorIs(t, err, ErrTaxonomyComputeInvalidResponse)
 	require.Nil(t, result)
 }
 
@@ -262,7 +262,7 @@ func TestTaxonomyClassifyHTTPRejectsMalformedUnicodeAndDuplicateMembers(t *testi
 				_, _ = w.Write(invalid)
 			})
 			result, err := client.ClassifyAnswers(context.Background(), input)
-			require.ErrorIs(t, err, ErrTaxonomyClassificationInvalidResponse)
+			require.ErrorIs(t, err, ErrTaxonomyComputeInvalidResponse)
 			require.Nil(t, result)
 		})
 	}

@@ -46,7 +46,7 @@ type classificationWireResponse struct {
 func readClassificationResponse(raw []byte, input models.TaxonomyClassifyRequest) (*models.TaxonomyClassifyResponse, error) {
 	var wire classificationWireResponse
 	if json.Unmarshal(raw, &wire, json.RejectUnknownMembers(true), jsontext.AllowInvalidUTF8(false)) != nil {
-		return nil, ErrTaxonomyClassificationInvalidResponse
+		return nil, ErrTaxonomyComputeInvalidResponse
 	}
 
 	if wire.TenantID == nil || *wire.TenantID != input.TenantID || wire.JobID == nil || *wire.JobID != input.JobID ||
@@ -56,12 +56,12 @@ func readClassificationResponse(raw []byte, input models.TaxonomyClassifyRequest
 		*wire.Context.Revision != input.Context.Revision ||
 		len(wire.Context.GraphID) == 0 ||
 		wire.Records == nil || len(*wire.Records) != len(input.Records) {
-		return nil, ErrTaxonomyClassificationInvalidResponse
+		return nil, ErrTaxonomyComputeInvalidResponse
 	}
 
 	var graphID *string
 	if json.Unmarshal(wire.Context.GraphID, &graphID) != nil || !classificationGraphIDsEqual(graphID, input.Context.GraphID) {
-		return nil, ErrTaxonomyClassificationInvalidResponse
+		return nil, ErrTaxonomyComputeInvalidResponse
 	}
 
 	byID := make(map[uuid.UUID]models.TaxonomyClassifyRecord, len(input.Records))
@@ -86,12 +86,12 @@ func readClassificationResponse(raw []byte, input models.TaxonomyClassifyRequest
 	}
 	for _, record := range *wire.Records {
 		if record.ID == nil {
-			return nil, ErrTaxonomyClassificationInvalidResponse
+			return nil, ErrTaxonomyComputeInvalidResponse
 		}
 
 		source, found := byID[*record.ID]
 		if !found {
-			return nil, ErrTaxonomyClassificationInvalidResponse
+			return nil, ErrTaxonomyComputeInvalidResponse
 		}
 
 		delete(byID, *record.ID)
@@ -123,26 +123,16 @@ func validateClassificationRecord(wire classificationWireRecord,
 		wire.Provider == nil ||
 		wire.Model == nil ||
 		wire.Usage == nil {
-		return nil, ErrTaxonomyClassificationInvalidResponse
+		return nil, ErrTaxonomyComputeInvalidResponse
 	}
 
-	if len(*wire.Provider) > models.TaxonomyClassifyMetadataBytes ||
-		len(*wire.Model) > models.TaxonomyClassifyMetadataBytes ||
-		len(*wire.Usage) > models.TaxonomyClassifyUsageDimensions {
-		return nil, ErrTaxonomyClassificationInvalidResponse
+	usage, err := readComputeProvenance(wire.Provider, wire.Model, wire.Usage)
+	if err != nil {
+		return nil, err
 	}
 
 	if !classificationCompletionValid(wire) {
-		return nil, ErrTaxonomyClassificationInvalidResponse
-	}
-
-	usage := make(map[string]int64, len(*wire.Usage))
-	for key, count := range *wire.Usage {
-		if !classificationUsageKeyValid(key) || count == nil || *count < 0 || *count > models.TaxonomyClassifyUsageMaxCount {
-			return nil, ErrTaxonomyClassificationInvalidResponse
-		}
-
-		usage[key] = *count
+		return nil, ErrTaxonomyComputeInvalidResponse
 	}
 
 	assignments, err := validateClassificationEvidence(*wire.Assignments, source.Text, topics)
@@ -181,30 +171,7 @@ func classificationCompletionValid(wire classificationWireRecord) bool {
 			strings.TrimSpace(*wire.Model) != ""
 	}
 
-	if *wire.Status != models.TaxonomyClassifyFailed &&
-		*wire.Status != models.TaxonomyClassifyUnsupported &&
-		*wire.Status != models.TaxonomyClassifyIncomplete {
-		return false
-	}
-
-	if len(*wire.Assignments) != 0 || wire.Reason == nil {
-		return false
-	}
-
-	switch *wire.Reason {
-	case "per_answer_processing_disabled", "context_budget_exceeded", "processing_budget_exhausted", "processing_deadline_exceeded",
-		"provider_unavailable",
-		"provider_truncated",
-		"provider_incomplete",
-		"invalid_output",
-		"output_over_limit",
-		"invalid_topic",
-		"invalid_evidence",
-		"redacted_evidence":
-		return true
-	default:
-		return false
-	}
+	return len(*wire.Assignments) == 0 && computeFailureValid(*wire.Status, wire.Reason)
 }
 
 func classificationUsageKeyValid(value string) bool {
@@ -227,7 +194,7 @@ func validateClassificationEvidence(wire []classificationWireAssignment,
 	error,
 ) {
 	if len(wire) > len(topics) {
-		return nil, ErrTaxonomyClassificationInvalidResponse
+		return nil, ErrTaxonomyComputeInvalidResponse
 	}
 
 	runes := []rune(text)
@@ -236,15 +203,15 @@ func validateClassificationEvidence(wire []classificationWireAssignment,
 	result := make([]models.TaxonomyClassifyAssignment, 0, len(wire))
 	for _, assignment := range wire {
 		if assignment.TopicID == nil || assignment.Evidence == nil || len(*assignment.Evidence) == 0 {
-			return nil, ErrTaxonomyClassificationInvalidResponse
+			return nil, ErrTaxonomyComputeInvalidResponse
 		}
 
 		if _, known := topics[*assignment.TopicID]; !known {
-			return nil, ErrTaxonomyClassificationInvalidResponse
+			return nil, ErrTaxonomyComputeInvalidResponse
 		}
 
 		if _, duplicate := seenTopics[*assignment.TopicID]; duplicate {
-			return nil, ErrTaxonomyClassificationInvalidResponse
+			return nil, ErrTaxonomyComputeInvalidResponse
 		}
 
 		seenTopics[*assignment.TopicID] = struct{}{}
@@ -253,16 +220,16 @@ func validateClassificationEvidence(wire []classificationWireAssignment,
 		evidence := make([]models.TaxonomyAssignmentEvidence, 0, len(*assignment.Evidence))
 		for _, span := range *assignment.Evidence {
 			if span.Start == nil || span.End == nil || *span.Start < 0 || *span.End <= *span.Start || *span.End > len(runes) {
-				return nil, ErrTaxonomyClassificationInvalidResponse
+				return nil, ErrTaxonomyComputeInvalidResponse
 			}
 
 			if strings.TrimSpace(string(runes[*span.Start:*span.End])) == "" {
-				return nil, ErrTaxonomyClassificationInvalidResponse
+				return nil, ErrTaxonomyComputeInvalidResponse
 			}
 
 			key := [2]int{*span.Start, *span.End}
 			if _, duplicate := seenSpans[key]; duplicate {
-				return nil, ErrTaxonomyClassificationInvalidResponse
+				return nil, ErrTaxonomyComputeInvalidResponse
 			}
 
 			seenSpans[key] = struct{}{}
@@ -276,7 +243,7 @@ func validateClassificationEvidence(wire []classificationWireAssignment,
 	for id := range seenTopics {
 		for parent := topics[id]; parent != nil; parent = topics[*parent] {
 			if _, redundant := seenTopics[*parent]; redundant {
-				return nil, ErrTaxonomyClassificationInvalidResponse
+				return nil, ErrTaxonomyComputeInvalidResponse
 			}
 		}
 	}

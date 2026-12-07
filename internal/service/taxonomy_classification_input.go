@@ -15,7 +15,7 @@ const classificationStringQuoteBytes = 2
 
 func consumeClassificationString(remaining *int, value string) error {
 	if len(value) > *remaining-classificationStringQuoteBytes {
-		return ErrTaxonomyClassificationInputLimit
+		return ErrTaxonomyComputeInputLimit
 	}
 
 	*remaining -= len(value) + classificationStringQuoteBytes
@@ -29,15 +29,15 @@ func classificationTextBounds(value string, characters int, nonblank bool, remai
 	}
 
 	if len(value) > characters*utf8.UTFMax {
-		return ErrTaxonomyClassificationInputLimit
+		return ErrTaxonomyComputeInputLimit
 	}
 
 	if !utf8.ValidString(value) || (nonblank && strings.TrimSpace(value) == "") {
-		return ErrTaxonomyClassificationInvalidInput
+		return ErrTaxonomyComputeInvalidInput
 	}
 
 	if utf8.RuneCountInString(value) > characters {
-		return ErrTaxonomyClassificationInputLimit
+		return ErrTaxonomyComputeInputLimit
 	}
 
 	return nil
@@ -45,13 +45,13 @@ func classificationTextBounds(value string, characters int, nonblank bool, remai
 
 func validateClassificationRequest(input models.TaxonomyClassifyRequest) error {
 	if input.TreeID == uuid.Nil || input.TreeRevision < 1 || len(input.Records) == 0 || input.Context.Revision < 0 {
-		return ErrTaxonomyClassificationInvalidInput
+		return ErrTaxonomyComputeInvalidInput
 	}
 
 	if len(input.Records) > models.TaxonomyClassifyRecordLimit ||
 		len(input.Topics) > models.TaxonomyClassifyTopicLimit ||
 		len(input.Context.Document) > models.TaxonomyClassifyContextBytes {
-		return ErrTaxonomyClassificationInputLimit
+		return ErrTaxonomyComputeInputLimit
 	}
 
 	remaining := models.TaxonomyClassifyBodyBytes
@@ -70,11 +70,11 @@ func validateClassificationRequest(input models.TaxonomyClassifyRequest) error {
 			return err
 		}
 	} else if input.Context.Revision != 0 {
-		return ErrTaxonomyClassificationInvalidInput
+		return ErrTaxonomyComputeInvalidInput
 	}
 
 	if (input.Context.Revision == 0 && input.Context.Document != "") || !utf8.ValidString(input.Context.Document) {
-		return ErrTaxonomyClassificationInvalidInput
+		return ErrTaxonomyComputeInvalidInput
 	}
 
 	if err := validateClassificationTopics(input.Topics, &remaining); err != nil {
@@ -84,12 +84,12 @@ func validateClassificationRequest(input models.TaxonomyClassifyRequest) error {
 	seen := make(map[uuid.UUID]struct{}, len(input.Records))
 	for _, record := range input.Records {
 		if _, exists := seen[record.ID]; exists || record.ID == uuid.Nil {
-			return ErrTaxonomyClassificationInvalidInput
+			return ErrTaxonomyComputeInvalidInput
 		}
 
 		seen[record.ID] = struct{}{}
 		if len(record.Text) > models.TaxonomyClassifyTextBytes {
-			return ErrTaxonomyClassificationInputLimit
+			return ErrTaxonomyComputeInputLimit
 		}
 
 		if err := consumeClassificationString(&remaining, record.Text); err != nil {
@@ -97,12 +97,12 @@ func validateClassificationRequest(input models.TaxonomyClassifyRequest) error {
 		}
 
 		if !utf8.ValidString(record.Text) || strings.TrimSpace(record.Text) == "" {
-			return ErrTaxonomyClassificationInvalidInput
+			return ErrTaxonomyComputeInvalidInput
 		}
 
 		digest := sha256.Sum256([]byte(record.Text))
 		if record.SourceHash != hex.EncodeToString(digest[:]) {
-			return ErrTaxonomyClassificationInvalidInput
+			return ErrTaxonomyComputeInvalidInput
 		}
 
 		if err := classificationTextBounds(record.Question, models.TaxonomyClassifyQuestionChars, false, &remaining); err != nil {
@@ -123,7 +123,7 @@ func validateClassificationTopics(topics []models.TaxonomyClassifyTopic, remaini
 	parents := make(map[uuid.UUID]*uuid.UUID, len(topics))
 	for _, topic := range topics {
 		if _, duplicate := parents[topic.ID]; duplicate || topic.ID == uuid.Nil {
-			return ErrTaxonomyClassificationInvalidInput
+			return ErrTaxonomyComputeInvalidInput
 		}
 
 		parents[topic.ID] = topic.ParentID
@@ -132,7 +132,7 @@ func validateClassificationTopics(topics []models.TaxonomyClassifyTopic, remaini
 		}
 
 		if len(topic.Aliases) > models.TaxonomyClassifyAliasLimit {
-			return ErrTaxonomyClassificationInputLimit
+			return ErrTaxonomyComputeInputLimit
 		}
 
 		for _, alias := range topic.Aliases {
@@ -146,15 +146,15 @@ func validateClassificationTopics(topics []models.TaxonomyClassifyTopic, remaini
 		visited := map[uuid.UUID]struct{}{topic.ID: {}}
 		for parent := topic.ParentID; parent != nil; parent = parents[*parent] {
 			if len(visited) >= models.TaxonomyClassifyDepthLimit {
-				return ErrTaxonomyClassificationInvalidInput
+				return ErrTaxonomyComputeInvalidInput
 			}
 
 			if _, found := parents[*parent]; !found {
-				return ErrTaxonomyClassificationInvalidInput
+				return ErrTaxonomyComputeInvalidInput
 			}
 
 			if _, cycle := visited[*parent]; cycle {
-				return ErrTaxonomyClassificationInvalidInput
+				return ErrTaxonomyComputeInvalidInput
 			}
 
 			visited[*parent] = struct{}{}

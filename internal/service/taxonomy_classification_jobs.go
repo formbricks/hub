@@ -62,7 +62,7 @@ func (s *TaxonomyClassificationJobs) ProcessBatch(ctx context.Context, tenantID 
 		results = response.Records
 	} else {
 		status, reason := models.TaxonomyClassifyFailed, "provider_unavailable"
-		if errors.Is(computeErr, ErrTaxonomyClassificationInputLimit) {
+		if errors.Is(computeErr, ErrTaxonomyComputeInputLimit) {
 			status, reason = models.TaxonomyClassifyUnsupported, "processing_limit"
 		}
 

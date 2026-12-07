@@ -211,7 +211,7 @@ func TestTaxonomyClassifyHTTPResponseByteBoundary(t *testing.T) {
 				require.NoError(t, err)
 				require.NotNil(t, result)
 			} else {
-				require.ErrorIs(t, err, ErrTaxonomyClassificationResponseLimit)
+				require.ErrorIs(t, err, ErrTaxonomyComputeResponseLimit)
 				require.Nil(t, result)
 			}
 		})
@@ -241,7 +241,7 @@ func TestTaxonomyClassifyHTTPRejectsOverBudgetRequestBeforeDispatch(t *testing.T
 		w.WriteHeader(http.StatusInternalServerError)
 	})
 	result, err := client.ClassifyAnswers(context.Background(), input)
-	require.ErrorIs(t, err, ErrTaxonomyClassificationInputLimit)
+	require.ErrorIs(t, err, ErrTaxonomyComputeInputLimit)
 	require.Nil(t, result)
 	require.Zero(t, calls.Load())
 }
@@ -257,7 +257,7 @@ func TestTaxonomyClassifyHTTPInvalidSourceNeverReachesCompute(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	})
 	result, err := client.ClassifyAnswers(context.Background(), input)
-	require.ErrorIs(t, err, ErrTaxonomyClassificationInvalidInput)
+	require.ErrorIs(t, err, ErrTaxonomyComputeInvalidInput)
 	require.Nil(t, result)
 	require.Zero(t, calls.Load())
 }
@@ -298,7 +298,7 @@ func TestTaxonomyClassifyHTTPHonorsCancellationAndSanitizesRemoteFailure(t *test
 
 		select {
 		case err := <-done:
-			require.ErrorIs(t, err, ErrTaxonomyClassificationUnavailable)
+			require.ErrorIs(t, err, ErrTaxonomyComputeUnavailable)
 			require.ErrorIs(t, err, context.Canceled)
 		case <-time.After(5 * time.Second):
 			t.Fatal("caller cancellation did not stop compute request")

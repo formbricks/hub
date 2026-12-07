@@ -125,7 +125,7 @@ func TestTaxonomyClassificationInputLimits(t *testing.T) {
 			tc.at(&input)
 			require.NoError(t, validateClassificationRequest(input))
 			tc.overflow(&input)
-			require.ErrorIs(t, validateClassificationRequest(input), ErrTaxonomyClassificationInputLimit)
+			require.ErrorIs(t, validateClassificationRequest(input), ErrTaxonomyComputeInputLimit)
 		})
 	}
 }
@@ -205,7 +205,7 @@ func TestTaxonomyClassificationRejectsInvalidSnapshots(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			input := classifyClientInput()
 			tc.mutate(&input)
-			require.ErrorIs(t, validateClassificationRequest(input), ErrTaxonomyClassificationInvalidInput)
+			require.ErrorIs(t, validateClassificationRequest(input), ErrTaxonomyComputeInvalidInput)
 		})
 	}
 
@@ -213,17 +213,17 @@ func TestTaxonomyClassificationRejectsInvalidSnapshots(t *testing.T) {
 	input.Topics = classificationChain(models.TaxonomyClassifyDepthLimit)
 	require.NoError(t, validateClassificationRequest(input))
 	input.Topics = classificationChain(models.TaxonomyClassifyDepthLimit + 1)
-	require.ErrorIs(t, validateClassificationRequest(input), ErrTaxonomyClassificationInvalidInput)
+	require.ErrorIs(t, validateClassificationRequest(input), ErrTaxonomyComputeInvalidInput)
 }
 
 func TestTaxonomyClassificationWriterByteBoundary(t *testing.T) {
-	var body classificationBuffer
+	var body computeBuffer
 
 	count, err := body.Write([]byte(strings.Repeat("x", models.TaxonomyClassifyBodyBytes)))
 	require.NoError(t, err)
 	require.Equal(t, models.TaxonomyClassifyBodyBytes, count)
 	count, err = body.Write([]byte("x"))
-	require.ErrorIs(t, err, ErrTaxonomyClassificationInputLimit)
+	require.ErrorIs(t, err, ErrTaxonomyComputeInputLimit)
 	require.Zero(t, count)
 	require.Len(t, body.Bytes(), models.TaxonomyClassifyBodyBytes)
 }
