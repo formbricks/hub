@@ -7,11 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/text/unicode/norm"
 
 	"github.com/formbricks/hub/internal/huberrors"
 	"github.com/formbricks/hub/internal/models"
@@ -147,7 +145,7 @@ func requireDistinctSiblingLabel(
 			return fmt.Errorf("scan sibling topic label: %w", err)
 		}
 
-		if strings.EqualFold(norm.NFC.String(sibling), norm.NFC.String(label)) {
+		if topicLabelKey(sibling) == topicLabelKey(label) {
 			return huberrors.NewConflictError("a topic with this label already exists under the selected parent")
 		}
 	}

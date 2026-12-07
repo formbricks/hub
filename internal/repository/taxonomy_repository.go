@@ -916,6 +916,7 @@ func storeResultAndActivateInTx(
 	if err := lockTaxonomyPublicationScope(ctx, transaction, runID, tenantID); err != nil {
 		return nil, err
 	}
+
 	run, err := queryTaxonomyRun(ctx, transaction, taxonomyRunSelect+`
 		FROM taxonomy_runs
 		WHERE id = $1 AND tenant_id = $2
@@ -1377,6 +1378,7 @@ func (r *TaxonomyRepository) RemoveNode(
 		if _, err := bumpCurationRevision(ctx, dbTx, run); err != nil {
 			return err
 		}
+
 		return insertNodeEvent(ctx, dbTx, run, nodeID, "soft_remove", actorID,
 			map[string]any{"removed_at": nil},
 			map[string]string{"removed_by": actorID})
@@ -1793,7 +1795,7 @@ func scanTaxonomyRuns(rows pgx.Rows) ([]models.TaxonomyRun, error) {
 
 const taxonomyNodeSelect = `
 		SELECT id, run_id, parent_id, cluster_id, node_type, label, original_label,
-			description, level, sort_order, metadata, removed_at, removed_by, created_at, updated_at`
+			description, level, sort_order, metadata, removed_at, removed_by, created_at, updated_at, matching_synonyms`
 
 func queryTaxonomyNode(ctx context.Context, q queryer, sql string, args ...any) (*models.TaxonomyNode, error) {
 	return scanTaxonomyNode(q.QueryRow(ctx, sql, args...))
@@ -1817,6 +1819,7 @@ func scanTaxonomyNode(row scanner) (*models.TaxonomyNode, error) {
 		&node.RemovedBy,
 		&node.CreatedAt,
 		&node.UpdatedAt,
+		&node.MatchingSynonyms,
 	); err != nil {
 		return nil, fmt.Errorf("scan taxonomy node: %w", err)
 	}
@@ -1902,6 +1905,7 @@ func getNodeForUpdate(
 
 		return nil, nil, fmt.Errorf("lock taxonomy edit node: %w", err)
 	}
+
 	return node, run, nil
 }
 

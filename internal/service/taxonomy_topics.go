@@ -12,8 +12,6 @@ import (
 	"github.com/formbricks/hub/internal/models"
 )
 
-const maxTaxonomyTopicLabelRunes = 2048
-
 // MoveTopic moves a whole visible subtree without reclassifying its records.
 func (s *TaxonomyService) MoveTopic(
 	ctx context.Context, topicID uuid.UUID, req models.MoveTaxonomyTopicRequest,
@@ -29,6 +27,26 @@ func (s *TaxonomyService) MoveTopic(
 	result, err := s.repo.MoveTopic(ctx, topicID, req)
 	if err != nil {
 		return nil, fmt.Errorf("move curated topic: %w", err)
+	}
+
+	return result, nil
+}
+
+// MergeTopic keeps the destination ID, combines assignments and preserves the source children.
+func (s *TaxonomyService) MergeTopic(
+	ctx context.Context, topicID uuid.UUID, req models.MergeTaxonomyTopicRequest,
+) (*models.TaxonomyTopicMutationResponse, error) {
+	if err := normalizeCurationCommand(&req.TaxonomyCurationCommand); err != nil {
+		return nil, err
+	}
+
+	if topicID == uuid.Nil || req.TargetID == uuid.Nil || topicID == req.TargetID {
+		return nil, huberrors.NewValidationError("target_id", "distinct nonzero source and destination topic UUIDs are required")
+	}
+
+	result, err := s.repo.MergeTopic(ctx, topicID, req)
+	if err != nil {
+		return nil, fmt.Errorf("merge curated topics: %w", err)
 	}
 
 	return result, nil
@@ -85,7 +103,7 @@ func (s *TaxonomyService) AddTopic(ctx context.Context, req models.AddTaxonomyTo
 
 func normalizeTopicLabel(label string) (string, error) {
 	label = strings.TrimSpace(label)
-	if label == "" || strings.ContainsRune(label, 0) || utf8.RuneCountInString(label) > maxTaxonomyTopicLabelRunes {
+	if label == "" || strings.ContainsRune(label, 0) || utf8.RuneCountInString(label) > models.MaxTaxonomyTopicLabelRunes {
 		return "", huberrors.NewValidationError("label", "label must contain 1 to 2048 characters and no NULL bytes")
 	}
 

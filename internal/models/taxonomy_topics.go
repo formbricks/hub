@@ -4,8 +4,10 @@ import "github.com/google/uuid"
 
 // Processing bounds for the curated tree; generated hierarchy validation remains separate.
 const (
-	MaxCuratedTaxonomyLevels = 4
-	MaxCuratedTaxonomyTopics = 10000
+	MaxCuratedTaxonomyLevels   = 4
+	MaxCuratedTaxonomyTopics   = 10000
+	MaxCuratedTaxonomySynonyms = 10000
+	MaxTaxonomyTopicLabelRunes = 2048
 )
 
 // TaxonomyCurationCommand carries the actor, concurrency token and retry identity of a structural edit.
@@ -29,6 +31,13 @@ type MoveTaxonomyTopicRequest struct {
 	TaxonomyCurationCommand
 
 	ParentID uuid.UUID `json:"parent_id" validate:"required"`
+}
+
+// MergeTaxonomyTopicRequest replaces a source identity with the visible destination.
+type MergeTaxonomyTopicRequest struct {
+	TaxonomyCurationCommand
+
+	TargetID uuid.UUID `json:"target_id" validate:"required"`
 }
 
 // TaxonomyTopicsResponse is the live curated tree, retaining the adopted root and topic IDs.

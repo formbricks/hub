@@ -227,6 +227,7 @@ func BuildEmbeddingInputForKind(
 			return "", false
 		}
 	}
+
 	return BuildEmbeddingInputFromValues(
 		record.FieldLabel, valueText, record.ValueTextTranslated, kind, prefix, inputCap)
 }

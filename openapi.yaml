@@ -2199,6 +2199,76 @@ paths:
                         application/problem+json:
                             schema:
                                 $ref: '#/components/schemas/ErrorModel'
+    /v1/taxonomy/topics/{topic_id}/merge:
+        post:
+            tags:
+                - Taxonomy
+            summary: Merge a curated topic into a survivor
+            description: Keeps the destination topic ID, combines supported assignments without duplicates and preserves children. Source identity redirects to the survivor; its matching vocabulary remains a synonym until the survivor is explicitly renamed. Cycles, child conflicts and excessive depth reject the whole operation. Reuse the mutation ID for a retry.
+            operationId: merge-taxonomy-topic
+            parameters:
+                - name: topic_id
+                  in: path
+                  required: true
+                  description: Visible topic in the tenant's active directory tree.
+                  schema:
+                    type: string
+                    format: uuid
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/MergeTaxonomyTopicInputBody'
+            responses:
+                "200":
+                    description: Surviving topic and resulting curation token.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/TaxonomyTopicMutationOutputBody'
+                "400":
+                    description: Invalid topic or request.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "401":
+                    description: Missing or invalid API key.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "404":
+                    description: Topic is not visible in this tenant live tree.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "409":
+                    description: The curation revision changed.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "413":
+                    description: Request exceeds the body limit.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "503":
+                    description: Taxonomy is unavailable.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "default":
+                    description: Error
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
     /v1/taxonomy/fields:
         get:
             tags:
@@ -4485,6 +4555,13 @@ components:
                     $ref: '#/components/schemas/TaxonomyNodeType'
                 label:
                     type: string
+                matching_synonyms:
+                    type: array
+                    maxItems: 10000
+                    description: Active merged names used for future matching. An explicit rename clears them while retaining edit history.
+                    items:
+                        type: string
+                        maxLength: 2048
                 original_label:
                     type: string
                     description: Label as originally generated, before any rename.
@@ -4800,6 +4877,41 @@ components:
                         $ref: '#/components/schemas/TaxonomyRunData'
             required:
                 - data
+        MergeTaxonomyTopicInputBody:
+            type: object
+            additionalProperties: false
+            properties:
+                tenant_id:
+                    type: string
+                    minLength: 1
+                    maxLength: 255
+                    pattern: '^[^\x00]*$'
+                    description: Tenant that owns the topic.
+                actor_id:
+                    type: string
+                    minLength: 1
+                    maxLength: 255
+                    pattern: '^[^\x00]*$'
+                    description: Application-authorized actor, recorded in the edit history.
+                expected_revision:
+                    type: integer
+                    format: int64
+                    minimum: 1
+                    description: Last curation revision read by the caller.
+                target_id:
+                    type: string
+                    format: uuid
+                    description: Visible destination topic whose stable ID survives.
+                mutation_id:
+                    type: string
+                    format: uuid
+                    description: Reuse this ID only when retrying this same operation.
+            required:
+                - tenant_id
+                - actor_id
+                - expected_revision
+                - target_id
+                - mutation_id
         MoveTaxonomyTopicInputBody:
             type: object
             additionalProperties: false

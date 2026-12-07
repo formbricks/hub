@@ -179,22 +179,23 @@ type TaxonomyCluster struct {
 
 // TaxonomyNode is a generated or edited node in a taxonomy tree.
 type TaxonomyNode struct {
-	ID            uuid.UUID        `json:"id"`
-	RunID         uuid.UUID        `json:"run_id"`
-	ParentID      *uuid.UUID       `json:"parent_id,omitempty"`
-	ClusterID     *uuid.UUID       `json:"cluster_id,omitempty"`
-	NodeType      TaxonomyNodeType `json:"node_type"`
-	Label         string           `json:"label"`
-	OriginalLabel *string          `json:"original_label,omitempty"`
-	Description   *string          `json:"description,omitempty"`
-	Level         int              `json:"level"`
-	SortOrder     int              `json:"sort_order"`
-	Metadata      json.RawMessage  `json:"metadata,omitempty"`
-	RemovedAt     *time.Time       `json:"removed_at,omitempty"`
-	RemovedBy     *string          `json:"removed_by,omitempty"`
-	CreatedAt     time.Time        `json:"created_at"`
-	UpdatedAt     time.Time        `json:"updated_at"`
-	Children      []TaxonomyNode   `json:"children,omitempty"`
+	MatchingSynonyms []string         `json:"matching_synonyms,omitempty"`
+	ID               uuid.UUID        `json:"id"`
+	RunID            uuid.UUID        `json:"run_id"`
+	ParentID         *uuid.UUID       `json:"parent_id,omitempty"`
+	ClusterID        *uuid.UUID       `json:"cluster_id,omitempty"`
+	NodeType         TaxonomyNodeType `json:"node_type"`
+	Label            string           `json:"label"`
+	OriginalLabel    *string          `json:"original_label,omitempty"`
+	Description      *string          `json:"description,omitempty"`
+	Level            int              `json:"level"`
+	SortOrder        int              `json:"sort_order"`
+	Metadata         json.RawMessage  `json:"metadata,omitempty"`
+	RemovedAt        *time.Time       `json:"removed_at,omitempty"`
+	RemovedBy        *string          `json:"removed_by,omitempty"`
+	CreatedAt        time.Time        `json:"created_at"`
+	UpdatedAt        time.Time        `json:"updated_at"`
+	Children         []TaxonomyNode   `json:"children,omitempty"`
 }
 
 // TaxonomyTreeResponse returns a run and its taxonomy tree.

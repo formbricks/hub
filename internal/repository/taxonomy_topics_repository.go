@@ -95,7 +95,7 @@ func (r *TaxonomyRepository) renameTopic(
 		}
 
 		updated, err := queryTaxonomyNode(ctx, transaction, `WITH taxonomy_nodes AS (
-			UPDATE taxonomy_nodes SET label = $2, updated_at = NOW()
+			UPDATE taxonomy_nodes SET label = $2, matching_synonyms = '{}', updated_at = NOW()
 			WHERE id = $1 AND run_id = $3 RETURNING *
 		)`+taxonomyNodeSelect+` FROM taxonomy_nodes`, nodeID, command.label, run.ID)
 		if err != nil {
@@ -108,7 +108,7 @@ func (r *TaxonomyRepository) renameTopic(
 		}
 
 		if err := insertNodeEvent(ctx, transaction, run, nodeID, "rename", command.actorID,
-			map[string]string{"label": node.Label}, map[string]string{"label": command.label}); err != nil {
+			map[string]any{"label": node.Label, "matching_synonyms": node.MatchingSynonyms}, map[string]string{"label": command.label}); err != nil {
 			return err
 		}
 

@@ -889,6 +889,7 @@ func (s *FeedbackRecordsService) embeddingWriteHook(
 					owed.ChangedFields = slices.DeleteFunc(owed.ChangedFields, func(field string) bool { return field == "metadata" })
 				}
 			}
+
 			if len(owed.ChangedFields) == 0 {
 				return nil
 			}

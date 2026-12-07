@@ -8,6 +8,40 @@ import (
 	"github.com/formbricks/hub/internal/models"
 )
 
+// MergeTopic combines assignments and returns the destination identity.
+func (h *TaxonomyHandler) MergeTopic(w http.ResponseWriter, r *http.Request) {
+	if err := validation.RejectUnknownQueryParams(r); err != nil {
+		response.RespondError(w, r, err)
+
+		return
+	}
+
+	if h.service == nil {
+		response.RespondServiceUnavailable(w, r, "Taxonomy is not available.")
+
+		return
+	}
+
+	id, ok := parseUUIDPathValue(w, r, "topic_id")
+	if !ok {
+		return
+	}
+
+	var req models.MergeTaxonomyTopicRequest
+	if !decodeAndValidateJSONBody(w, r, &req, maxSmallJSONBodyBytes) {
+		return
+	}
+
+	result, err := h.service.MergeTopic(r.Context(), id, req)
+	if err != nil {
+		respondTaxonomyError(w, r, err)
+
+		return
+	}
+
+	response.RespondJSON(w, http.StatusOK, result)
+}
+
 // MoveTopic changes a parent while retaining stable topic identity and existing assignments.
 func (h *TaxonomyHandler) MoveTopic(w http.ResponseWriter, r *http.Request) {
 	if err := validation.RejectUnknownQueryParams(r); err != nil {

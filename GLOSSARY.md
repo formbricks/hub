@@ -37,9 +37,13 @@ programming concepts, and no implementation details.
 
 **Taxonomy scope** — The feedback a taxonomy run reads: one field of one source (`field`), or every feedback record of the tenant (`directory`).
 
-**Taxonomy node** — One node of a run's tree: root, branch or leaf. Nodes can be renamed or removed after generation.
+**Taxonomy node** — One node of a run's tree: root, branch or leaf. Curated nodes keep stable IDs when renamed or moved; merging redirects the source ID to the surviving node, while removal hides a subtree. Curated branches may be empty or shorter than generated branches, within four visible levels.
 
 **Taxonomy cluster** — A group of similar feedback records a taxonomy run produced from their embeddings.
+
+**Matching synonym** — A merged topic name retained for future matching alongside the survivor's label. An explicit rename clears active synonyms; past vocabulary remains in edit history for removal exclusions.
+
+**Topic redirect** — The persisted mapping from a merged source topic ID to the surviving topic ID. Chained merges update old mappings directly to the current survivor.
 
 ## Delivery
 
