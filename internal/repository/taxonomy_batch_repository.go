@@ -33,19 +33,15 @@ func (r *TaxonomyJobsRepository) ClaimClassificationBatch(ctx context.Context, t
 			return err
 		}
 
-		token := uuid.New()
+		if job.Phase != "classification" {
+			return huberrors.NewConflictError("topic discovery has not completed")
+		}
 
-		leased, err := transaction.Exec(ctx, `INSERT INTO taxonomy_classification_leases(tenant_id,job_id,token,expires_at)
- VALUES($1,$2,$3,clock_timestamp()+interval '180 seconds') ON CONFLICT(tenant_id) DO UPDATE
- SET job_id=EXCLUDED.job_id,token=EXCLUDED.token,expires_at=EXCLUDED.expires_at
- WHERE taxonomy_classification_leases.expires_at <= clock_timestamp()`, tenantID, jobID, token)
+		token, err := leaseTaxonomyBatch(ctx, transaction, job)
 		if err != nil {
-			return fmt.Errorf("lease classification batch: %w", err)
+			return err
 		}
 
-		if leased.RowsAffected() != 1 {
-			return huberrors.NewConflictError("another taxonomy batch is running for this dataset")
-		}
 		// A crashed provider call consumes an attempt too; repeated crashes cannot loop forever.
 		if _, err := transaction.Exec(ctx, `UPDATE taxonomy_classification_inputs SET state='failed',updated_at=NOW()
  WHERE tenant_id=$1 AND job_id=$2 AND state='pending' AND attempts >= $3`, tenantID, jobID,
@@ -53,23 +49,12 @@ func (r *TaxonomyJobsRepository) ClaimClassificationBatch(ctx context.Context, t
 			return fmt.Errorf("bound interrupted classification attempts: %w", err)
 		}
 
-		request := models.TaxonomyClassifyRequest{
-			TenantID: tenantID, JobID: jobID.String(), TreeID: job.TreeID, TreeRevision: job.TreeRevision,
-			Context: models.TaxonomyClassifyContext{GraphID: job.Context.GraphID, Revision: job.Context.Revision},
-			Topics:  []models.TaxonomyClassifyTopic{}, Records: []models.TaxonomyClassifyRecord{},
-		}
-		if job.Context.Revision > 0 {
-			if err := transaction.QueryRow(ctx, `SELECT context_document::text FROM taxonomy_classification_jobs
- WHERE tenant_id=$1 AND id=$2`, tenantID, jobID).Scan(&request.Context.Document); err != nil {
-				return fmt.Errorf("read frozen classification context: %w", err)
-			}
-		}
-
-		if err := readClassificationTopics(ctx, transaction, run.ID, job.TreeID, &request); err != nil {
+		request, _, err := readTaxonomyJobVocabulary(ctx, transaction, job, run)
+		if err != nil || request == nil {
 			return err
 		}
 
-		if err := readClassificationInputs(ctx, transaction, job, &request); err != nil {
+		if err := readTaxonomyBatchInputs(ctx, transaction, job, request); err != nil {
 			return err
 		}
 
@@ -98,7 +83,7 @@ func (r *TaxonomyJobsRepository) ClaimClassificationBatch(ctx context.Context, t
 			return fmt.Errorf("start classification batch: %w", err)
 		}
 
-		batch = &models.TaxonomyClassificationBatch{Token: token, Request: request}
+		batch = &models.TaxonomyClassificationBatch{Token: token, Request: *request}
 
 		return nil
 	})
@@ -150,6 +135,9 @@ func classificationSnapshotCurrent(ctx context.Context, transaction tenantWriteT
  SELECT 1 FROM taxonomy_nodes WHERE id=$4 AND run_id=$2 AND node_type='root' AND removed_at IS NULL)
  AND COALESCE((SELECT configuration_revision FROM taxonomy_applied_contexts WHERE tenant_id=$1),0)=$5
  AND taxonomy_classification_tree_hash($2)=(SELECT tree_hash FROM taxonomy_classification_jobs WHERE tenant_id=$1 AND id=$6)
+ AND NOT EXISTS(SELECT 1 FROM taxonomy_discovery_candidates WHERE job_id=$6 AND tenant_id=$1 AND discarded)
+ AND (SELECT discovery_tree_hash IS NULL OR discovery_tree_hash=taxonomy_discovery_tree_hash($6)
+ FROM taxonomy_classification_jobs WHERE id=$6 AND tenant_id=$1)
  FROM taxonomy_runs WHERE tenant_id=$1 AND id=$2`, job.TenantID, run.ID, job.TreeRevision, job.TreeID,
 		job.Context.ConfigurationRevision, job.ID).Scan(&current)
 	if err != nil {
@@ -190,16 +178,37 @@ func readClassificationTopics(ctx context.Context, transaction tenantWriteTx, ru
 	return nil
 }
 
-func readClassificationInputs(ctx context.Context, transaction tenantWriteTx, job *models.TaxonomyJob,
+func readTaxonomyBatchInputs(ctx context.Context, transaction tenantWriteTx, job *models.TaxonomyJob,
 	request *models.TaxonomyClassifyRequest,
 ) error {
-	rows, err := transaction.Query(ctx, `SELECT fr.id,COALESCE(taxonomy_original_answer_text(fr),''),input.source_hash,
+	// Select only bounded metadata before expanding original-text/hash expressions. The materialized
+	// barrier also keeps PostgreSQL from planning expensive expression work for the whole history.
+	const (
+		projection = `SELECT fr.id,COALESCE(taxonomy_original_answer_text(fr),''),input.source_hash,
  COALESCE(fr.field_label,''),fr.value_text_translated,input.input_hash=taxonomy_classification_input_hash(fr)
- AND `+taxonomyEligibleOriginalTextSQL+` IS NOT NULL
- FROM taxonomy_classification_inputs input JOIN feedback_records fr
- ON fr.id=input.feedback_record_id AND fr.tenant_id=input.tenant_id
- WHERE input.tenant_id=$1 AND input.job_id=$2 AND input.state='pending' AND input.attempts<$3
- ORDER BY fr.id LIMIT $4 FOR SHARE OF fr`, job.TenantID, job.ID, models.TaxonomyJobMaxAttempts,
+ AND ` + taxonomyEligibleOriginalTextSQL + ` IS NOT NULL
+ FROM selected JOIN taxonomy_classification_inputs input ON input.feedback_record_id=selected.feedback_record_id
+ AND input.tenant_id=$1 AND input.job_id=$2
+ JOIN feedback_records fr ON fr.id=input.feedback_record_id AND fr.tenant_id=input.tenant_id
+ ORDER BY fr.id FOR SHARE OF fr`
+		classificationQuery = `WITH selected AS MATERIALIZED (
+ SELECT feedback_record_id FROM taxonomy_classification_inputs
+ WHERE tenant_id=$1 AND job_id=$2 AND state='pending' AND attempts<$3
+ ORDER BY feedback_record_id LIMIT $4
+ ) ` + projection
+		discoveryQuery = `WITH selected AS MATERIALIZED (
+ SELECT feedback_record_id FROM taxonomy_discovery_inputs
+ WHERE tenant_id=$1 AND job_id=$2 AND state='pending' AND attempts<$3
+ ORDER BY position LIMIT $4
+ ) ` + projection
+	)
+
+	query := classificationQuery
+	if job.Phase == "discovery" {
+		query = discoveryQuery
+	}
+
+	rows, err := transaction.Query(ctx, query, job.TenantID, job.ID, models.TaxonomyJobMaxAttempts,
 		models.TaxonomyClassifyRecordLimit)
 	if err != nil {
 		return fmt.Errorf("read original classification inputs: %w", err)

@@ -25,7 +25,7 @@ func publishClassificationAssignments(ctx context.Context, transaction tenantWri
  FROM taxonomy_classification_inputs input CROSS JOIN LATERAL jsonb_array_elements(input.result->'assignments') assignment
  JOIN taxonomy_nodes node ON node.id=(assignment->>'topic_id')::uuid AND node.run_id=$3 AND node.removed_at IS NULL
  WHERE input.tenant_id=$1 AND input.job_id=$2 AND input.state='completed' ON CONFLICT DO NOTHING`,
-		job.TenantID, job.ID, run.ID, job.TreeRevision, job.Context.GraphID, job.Context.Revision); err != nil {
+		job.TenantID, job.ID, run.ID, run.CurationRevision, job.Context.GraphID, job.Context.Revision); err != nil {
 		return fmt.Errorf("publish verified taxonomy assignments: %w", err)
 	}
 

@@ -61,6 +61,22 @@ func TestTaxonomyRefreshPublishesOnlyAfterAllBatches(t *testing.T) {
 	compute := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		assert.Equal(t, "Bearer compute-test-token", request.Header.Get("Authorization"))
 
+		if request.URL.Path == "/v1/discover" {
+			var input models.TaxonomyDiscoverRequest
+			if !assert.NoError(t, json.NewDecoder(request.Body).Decode(&input)) {
+				return
+			}
+
+			assert.NoError(t, json.NewEncoder(writer).Encode(models.TaxonomyDiscoverResponse{
+				TenantID: tenant, JobID: input.JobID, TreeID: input.TreeID, TreeRevision: input.TreeRevision,
+				Context: models.TaxonomyClassifyAppliedContext{GraphID: input.Context.GraphID, Revision: input.Context.Revision},
+				Status:  models.TaxonomyClassifyCompleted, RecordsExamined: len(input.Records),
+				Candidates: []models.TaxonomyDiscoveryCandidate{}, Provider: "test-provider", Model: "test-model", Usage: map[string]int64{},
+			}))
+
+			return
+		}
+
 		var input models.TaxonomyClassifyRequest
 		if !assert.NoError(t, json.NewDecoder(request.Body).Decode(&input)) {
 			return
@@ -96,6 +112,25 @@ func TestTaxonomyRefreshPublishesOnlyAfterAllBatches(t *testing.T) {
 
 	worker := service.NewTaxonomyClassificationJobs(jobs, client)
 	finished, err := worker.ProcessBatch(ctx, tenant, job.ID)
+	require.NoError(t, err)
+	require.False(t, finished)
+
+	discoveryProgress, err := jobs.GetJob(ctx, tenant, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, "discovery", discoveryProgress.Phase)
+	require.EqualValues(t, 32, discoveryProgress.DiscoveryCompletedCount)
+	require.Zero(t, discoveryProgress.CompletedCount)
+
+	finished, err = worker.ProcessBatch(ctx, tenant, job.ID)
+	require.NoError(t, err)
+	require.False(t, finished)
+
+	discoveryProgress, err = jobs.GetJob(ctx, tenant, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, "classification", discoveryProgress.Phase)
+	require.EqualValues(t, 33, discoveryProgress.DiscoveryCompletedCount)
+
+	finished, err = worker.ProcessBatch(ctx, tenant, job.ID)
 	require.NoError(t, err)
 	require.False(t, finished, "33 originals require more than one bounded batch")
 

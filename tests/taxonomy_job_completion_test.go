@@ -14,6 +14,7 @@ import (
 
 func TestTaxonomyRefreshFailedFinalBatchRetainsPublishedAssignments(t *testing.T) {
 	fixture := newClassificationJobFixtureWithRecords(t, "failed-last-batch", 33)
+	finishDiscoveryWithoutAdditions(t, fixture)
 	_, err := fixture.harness.db.Exec(t.Context(), `INSERT INTO taxonomy_topic_assignments
  (run_id,tenant_id,feedback_record_id,topic_id,provenance,source_hash)
  SELECT $1::uuid,$2::varchar(255),$3::uuid,$4::uuid,'legacy',encode(sha256(convert_to(taxonomy_original_answer_text(fr),'UTF8')),'hex')

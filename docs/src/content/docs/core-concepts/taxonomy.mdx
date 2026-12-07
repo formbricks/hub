@@ -193,9 +193,9 @@ document is limited to 262,144 UTF-8 bytes, and the raw delivery body to 1 MiB.
 Unknown fields, duplicate JSON members and malformed Unicode are refused. Graph,
 workspace and credential identities cannot be imported inside the document.
 
-## Refresh classifications
+## Refresh topics and classifications
 
-`POST /v1/taxonomy/refresh` queues classification against the live curated tree.
+`POST /v1/taxonomy/refresh` queues topic discovery followed by classification against the live curated tree.
 Use the root node's ID as `tree_id`, its current curation revision, the acting
 user's ID and a new UUID `mutation_id`:
 
@@ -209,8 +209,10 @@ user's ID and a new UUID `mutation_id`:
 }
 ```
 
-The `202` response contains the job ID, state, frozen eligible record count,
-exclusion count and applied context identity. Poll
+The `202` response contains the job ID, state, `phase` (`discovery` or `classification`),
+frozen eligible record count, exclusion count and applied context identity. Discovery
+reports `discovery_record_count`, `discovery_completed_count` and `discovery_candidate_count` separately
+from full-history classification progress. Poll
 `GET /v1/taxonomy/jobs/{job_id}?tenant_id=dataset-id` for progress. Neither endpoint
 returns original answer text or business documents. A known job ID from another
 dataset receives `404`.
@@ -221,6 +223,20 @@ the same live snapshot coalesces into the open job. Every coalesced caller keeps
 its receipt after the job finishes. Each job accepts 10,000 distinct request IDs;
 retries with an existing receipt remain accepted at that limit.
 
+Discovery freezes at most 10,000 originals, interleaving recent feedback, successfully
+unmatched answers and a rotating diverse sample. Already-classified answers remain
+eligible for discovering secondary themes. Fewer than three eligible originals skip
+discovery because an automatic addition needs at least three distinct original supporters.
+The sample limit never limits classification: it still covers the entire frozen history.
+
+Discovery proposes additions without changing live labels or structure. Each proposal
+must have verifiable original evidence and pass a separate novelty and placement check
+against the complete live, staged and retired vocabulary. Uncertain overlaps are withheld.
+Later batches see earlier staged proposals, including their stable identities and parents.
+Only evidence positions, source hashes and source references are persisted; no copied
+answer text is stored in discovery evidence. Erasure removes dependent support and
+invalidates a proposal if fewer than three supporters remain.
+
 Workers checkpoint at most 32 originals per batch and release their fenced
 180-second dataset lease between batches. A restarted worker resumes saved
 progress. Originals get at most five attempts, including calls interrupted by a
@@ -228,8 +244,8 @@ worker crash. The worker checks source hashes, question and translation inputs,
 the tree revision and vocabulary fingerprint, and the complete applied context
 before publication. Changes make the job `stale`.
 
-New links become visible in one transaction only after every remaining input
-completes. Existing links stay in place. Failed, incomplete or unsupported jobs
+New topics and links become visible in one transaction only after every remaining input
+completes. All additions in a Refresh advance the curation revision once. Existing links stay in place. Failed, incomplete or unsupported jobs
 retain the published result and report their state; they never turn a provider
 failure into a successful unmatched answer. Erased originals cannot be restored
 by a late result and are included in the exclusion total.

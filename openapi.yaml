@@ -2013,6 +2013,7 @@ paths:
         get:
             tags: [Taxonomy]
             summary: Read durable taxonomy processing progress
+            description: Returns the frozen discovery and full-history classification progress for one dataset job, including terminal failure and stale states. Original answers and business documents are never included.
             operationId: get-taxonomy-job
             parameters:
                 - $ref: '#/components/parameters/FeedbackRecordsTenantId'
@@ -3721,6 +3722,10 @@ components:
                 tenant_id: {type: string}
                 kind: {type: string, enum: [incoming, refresh, weekly]}
                 state: {type: string, enum: [queued, running, completed, failed, stale, incomplete, unsupported]}
+                phase: {type: string, enum: [discovery, classification]}
+                discovery_record_count: {type: integer, format: int64, minimum: 0, maximum: 10000}
+                discovery_completed_count: {type: integer, format: int64, minimum: 0, maximum: 10000}
+                discovery_candidate_count: {type: integer, format: int64, minimum: 0}
                 tree_id: {type: string, format: uuid}
                 tree_revision: {type: integer, format: int64, minimum: 1}
                 context:
@@ -3739,7 +3744,7 @@ components:
                 cutoff: {type: string, format: date-time}
                 created_at: {type: string, format: date-time}
                 updated_at: {type: string, format: date-time}
-            required: [id, tenant_id, kind, state, tree_id, tree_revision, context, record_count, completed_count, failed_count, excluded_count, reason, cutoff, created_at, updated_at]
+            required: [id, tenant_id, kind, state, phase, discovery_record_count, discovery_completed_count, discovery_candidate_count, tree_id, tree_revision, context, record_count, completed_count, failed_count, excluded_count, reason, cutoff, created_at, updated_at]
         TaxonomyJobOutputBody:
             type: object
             additionalProperties: false

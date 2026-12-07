@@ -83,6 +83,11 @@ func finishClassificationInputs(ctx context.Context, transaction tenantWriteTx, 
 		return true, setClassificationJobTerminal(ctx, transaction, job, state, reason)
 	}
 
+	published, err := publishDiscoveryCandidates(ctx, transaction, job, run)
+	if err != nil || !published {
+		return !published, err
+	}
+
 	if err := publishClassificationAssignments(ctx, transaction, job, run); err != nil {
 		return false, err
 	}

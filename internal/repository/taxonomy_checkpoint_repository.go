@@ -7,7 +7,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/formbricks/hub/internal/huberrors"
 	"github.com/formbricks/hub/internal/models"
 )
 
@@ -34,15 +33,8 @@ func (r *TaxonomyJobsRepository) CheckpointClassificationBatch(ctx context.Conte
 			return nil
 		}
 
-		var validLease bool
-		if err := transaction.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM taxonomy_classification_leases
- WHERE tenant_id=$1 AND job_id=$2 AND token=$3 AND expires_at>clock_timestamp())`, job.TenantID, job.ID,
-			batch.Token).Scan(&validLease); err != nil {
-			return fmt.Errorf("check classification lease: %w", err)
-		}
-
-		if !validLease {
-			return huberrors.NewConflictError("the classification batch lease expired or was replaced")
+		if err := requireTaxonomyBatchLease(ctx, transaction, job, batch.Token); err != nil {
+			return err
 		}
 
 		current, err := classificationSnapshotCurrent(ctx, transaction, job, run)
@@ -83,9 +75,8 @@ func (r *TaxonomyJobsRepository) CheckpointClassificationBatch(ctx context.Conte
 			}
 		}
 
-		if _, err := transaction.Exec(ctx, `DELETE FROM taxonomy_classification_leases
- WHERE tenant_id=$1 AND job_id=$2 AND token=$3`, job.TenantID, job.ID, batch.Token); err != nil {
-			return fmt.Errorf("release classification batch: %w", err)
+		if err := releaseTaxonomyBatch(ctx, transaction, job, batch.Token); err != nil {
+			return err
 		}
 
 		finished, err = finishClassificationInputs(ctx, transaction, job, run)

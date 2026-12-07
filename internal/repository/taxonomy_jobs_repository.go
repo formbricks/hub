@@ -23,7 +23,8 @@ func NewTaxonomyJobsRepository(db *pgxpool.Pool) *TaxonomyJobsRepository {
 	return &TaxonomyJobsRepository{db: db}
 }
 
-const classificationJobSelect = `SELECT id,tenant_id,kind,state,tree_id,tree_revision,
+const classificationJobSelect = `SELECT id,tenant_id,kind,state,phase,
+ discovery_record_count,discovery_completed_count,discovery_candidate_count,tree_id,tree_revision,
  graph_id,graph_revision,configuration_revision,record_count,completed_count,failed_count,excluded_count,
  reason,cutoff,created_at,updated_at FROM taxonomy_classification_jobs`
 
@@ -31,7 +32,8 @@ func scanClassificationJob(row pgx.Row) (*models.TaxonomyJob, error) {
 	var result models.TaxonomyJob
 
 	j := &result
-	if err := row.Scan(&j.ID, &j.TenantID, &j.Kind, &j.State, &j.TreeID, &j.TreeRevision,
+	if err := row.Scan(&j.ID, &j.TenantID, &j.Kind, &j.State, &j.Phase,
+		&j.DiscoveryRecordCount, &j.DiscoveryCompletedCount, &j.DiscoveryCandidateCount, &j.TreeID, &j.TreeRevision,
 		&j.Context.GraphID, &j.Context.Revision, &j.Context.ConfigurationRevision,
 		&j.RecordCount, &j.CompletedCount, &j.FailedCount, &j.ExcludedCount, &j.Reason,
 		&j.Cutoff, &j.CreatedAt, &j.UpdatedAt); err != nil {
@@ -166,6 +168,10 @@ func (r *TaxonomyJobsRepository) CreateRefresh(ctx context.Context, req models.C
 		if _, err := transaction.Exec(ctx, `UPDATE taxonomy_classification_jobs SET record_count=$3,excluded_count=$4,cutoff=clock_timestamp()
    WHERE id=$1 AND tenant_id=$2`, id, req.TenantID, included, excluded); err != nil {
 			return fmt.Errorf("save Refresh cutoff: %w", err)
+		}
+
+		if err := freezeTaxonomyDiscoverySample(ctx, transaction, req.TenantID, id, run.ID, included); err != nil {
+			return err
 		}
 
 		saved, err := scanClassificationJob(transaction.QueryRow(ctx, classificationJobSelect+` WHERE tenant_id=$1 AND id=$2`, req.TenantID, id))

@@ -52,6 +52,7 @@ func TestTaxonomyRefreshRechecksEarlierCompletedBatchAtPublication(t *testing.T)
 	for _, change := range []string{"question", "erasure"} {
 		t.Run(change, func(t *testing.T) {
 			fixture := newClassificationJobFixtureWithRecords(t, "earlier-"+change, 33)
+			finishDiscoveryWithoutAdditions(t, fixture)
 			client, dispatched := observedClassificationClient(t, fixture)
 			worker := service.NewTaxonomyClassificationJobs(fixture.jobs, client)
 			finished, err := worker.ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
