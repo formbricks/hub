@@ -23,6 +23,13 @@ type internalTaxonomyRoute struct {
 
 var publicTaxonomyRoutes = []publicTaxonomyRoute{
 	{
+		method:           http.MethodGet,
+		path:             "/v1/feedback-records/{id}/taxonomy/assignments",
+		operationID:      "get-feedback-record-topic-assignments",
+		responseStatuses: []string{"200", "400", "401", "404", "default"},
+		handler:          (*handlers.TaxonomyHandler).GetFeedbackRecordTopicAssignments,
+	},
+	{
 		method:           http.MethodPost,
 		path:             "/v1/taxonomy/topics/{topic_id}/move",
 		operationID:      "move-taxonomy-topic",

@@ -128,3 +128,27 @@ func (h *TaxonomyHandler) RenameTopic(w http.ResponseWriter, r *http.Request) {
 
 	response.RespondJSON(w, http.StatusOK, result)
 }
+
+// GetFeedbackRecordTopicAssignments returns all direct matches and their inferred current paths.
+func (h *TaxonomyHandler) GetFeedbackRecordTopicAssignments(w http.ResponseWriter, r *http.Request) {
+	recordID, ok := parseUUIDPathValue(w, r, "id")
+	if !ok {
+		return
+	}
+
+	filters := models.FeedbackRecordTaxonomyFilters{}
+	if err := validation.ValidateAndDecodeQueryParams(r, &filters); err != nil {
+		response.RespondError(w, r, err)
+
+		return
+	}
+
+	result, err := h.service.GetFeedbackRecordTopicAssignments(r.Context(), recordID, filters.TenantID)
+	if err != nil {
+		respondTaxonomyError(w, r, err)
+
+		return
+	}
+
+	response.RespondJSON(w, http.StatusOK, result)
+}

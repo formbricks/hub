@@ -139,3 +139,20 @@ func (s *TaxonomyService) GetTopics(ctx context.Context, tenantID string) (*mode
 
 	return result, nil
 }
+
+// GetFeedbackRecordTopicAssignments returns every live direct match with current ancestor paths.
+func (s *TaxonomyService) GetFeedbackRecordTopicAssignments(
+	ctx context.Context, recordID uuid.UUID, tenantID string,
+) (*models.FeedbackRecordTopicAssignmentsResponse, error) {
+	tenantID, err := normalizeRequiredTenantIDValue(tenantID)
+	if err != nil {
+		return nil, err
+	}
+
+	result, err := s.repo.GetFeedbackRecordTopicAssignments(ctx, recordID, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("get plural topic assignments: %w", err)
+	}
+
+	return result, nil
+}

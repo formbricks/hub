@@ -831,3 +831,9 @@ func validTaxonomyServiceResult(feedbackRecordID uuid.UUID) models.TaxonomyRunRe
 		},
 	}
 }
+
+func (m *mockTaxonomyRepo) GetFeedbackRecordTopicAssignments(
+	context.Context, uuid.UUID, string,
+) (*models.FeedbackRecordTopicAssignmentsResponse, error) {
+	return nil, nil
+}

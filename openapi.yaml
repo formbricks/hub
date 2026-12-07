@@ -1886,6 +1886,64 @@ paths:
                         application/problem+json:
                             schema:
                                 $ref: '#/components/schemas/ErrorModel'
+    /v1/feedback-records/{id}/taxonomy/assignments:
+        get:
+            tags:
+                - Taxonomy
+            summary: List all direct topic assignments for an original answer
+            description: |
+                Returns every visible direct assignment, current ancestor paths and evidence provenance in one
+                coherent live-tree snapshot. Ancestors are inferred. Pending, failed, unsupported and excluded
+                processing are distinct from a successful unmatched answer. Counts use distinct original answers.
+            operationId: get-feedback-record-topic-assignments
+            parameters:
+                - name: id
+                  in: path
+                  required: true
+                  description: Feedback record ID.
+                  schema:
+                    type: string
+                    format: uuid
+                - name: tenant_id
+                  in: query
+                  required: true
+                  description: Tenant that owns the feedback record.
+                  schema:
+                    type: string
+                    minLength: 1
+                    maxLength: 255
+                    pattern: '^[^\x00]*$'
+            responses:
+                "200":
+                    description: The record's assignment in the active directory taxonomy.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/FeedbackRecordTopicAssignmentsOutputBody'
+                "400":
+                    description: Bad Request (invalid record ID or missing/invalid tenant_id)
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "401":
+                    description: Unauthorized (missing or invalid API key)
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "404":
+                    description: Not Found – the record does not exist for this tenant.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                default:
+                    description: Error
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
     /v1/taxonomy/topics:
         post:
             tags:
@@ -4945,6 +5003,74 @@ components:
                 - status
                 - run_id
                 - path
+        FeedbackRecordTopicAssignment:
+            type: object
+            additionalProperties: false
+            properties:
+                topic_id:
+                    type: string
+                    format: uuid
+                path:
+                    type: array
+                    items:
+                        $ref: '#/components/schemas/FeedbackRecordTaxonomyPathNode'
+                provenance:
+                    type: string
+                    enum: [legacy, verified]
+                evidence:
+                    type: array
+                    description: Unicode code-point offsets in original text; no copied answer content.
+                    items:
+                        type: object
+                        additionalProperties: false
+                        properties:
+                            start:
+                                type: integer
+                                minimum: 0
+                            end:
+                                type: integer
+                                minimum: 1
+                        required: [start, end]
+                source_hash:
+                    type: string
+                    description: SHA-256 of the original answer UTF-8 bytes.
+                matched_tree_revision:
+                    type: [integer, 'null']
+                    format: int64
+                graph_id:
+                    type: [string, 'null']
+                context_revision:
+                    type: [integer, 'null']
+                    format: int64
+                provider:
+                    type: [string, 'null']
+                model:
+                    type: [string, 'null']
+            required: [topic_id, path, provenance, evidence, source_hash, matched_tree_revision, graph_id, context_revision, provider, model]
+        FeedbackRecordTopicAssignmentsOutputBody:
+            type: object
+            additionalProperties: false
+            properties:
+                status:
+                    type: string
+                    enum: [classified, unmatched, pending, failed, unsupported, excluded, no_active_taxonomy]
+                run_id:
+                    type: [string, 'null']
+                    format: uuid
+                tree_revision:
+                    type: [integer, 'null']
+                    format: int64
+                processing_state:
+                    type: [string, 'null']
+                    enum: [completed, pending, failed, unsupported, excluded, null]
+                reason:
+                    type: [string, 'null']
+                assignments:
+                    type: array
+                    description: Stable topic ID order; all supported direct assignments, with inferred current ancestor paths.
+                    items:
+                        $ref: '#/components/schemas/FeedbackRecordTopicAssignment'
+            required: [status, run_id, tree_revision, processing_state, reason, assignments]
         RenameTaxonomyNodeInputBody:
             type: object
             additionalProperties: false

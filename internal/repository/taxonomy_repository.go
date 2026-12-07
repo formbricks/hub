@@ -636,40 +636,21 @@ func (r *TaxonomyRepository) GetFeedbackRecordTaxonomy(
 	)
 
 	err := r.db.QueryRow(ctx, `
-		WITH RECURSIVE owned_record AS (
-			SELECT id, tenant_id FROM feedback_records WHERE id = $1 AND tenant_id = $2
-		), active_run AS (
-			SELECT ar.run_id
-			FROM taxonomy_active_runs ar
-			INNER JOIN owned_record fr ON fr.tenant_id = ar.tenant_id
-			WHERE ar.scope_type = 'directory'
-			  AND ar.source_type = '' AND ar.source_id = '' AND ar.field_id = ''
-		), lineage AS (
-			SELECT node.id, node.parent_id, node.label, node.level, node.node_type, node.run_id
-			FROM active_run ar
-			INNER JOIN taxonomy_cluster_memberships membership
-			  ON membership.run_id = ar.run_id
-			 AND membership.tenant_id = $2 AND membership.feedback_record_id = $1
-			INNER JOIN taxonomy_nodes node
-			  ON node.run_id = ar.run_id AND node.cluster_id = membership.cluster_id
-			WHERE node.node_type = 'leaf' AND node.removed_at IS NULL
-			UNION ALL
-			SELECT parent.id, parent.parent_id, parent.label, parent.level, parent.node_type, parent.run_id
-			FROM lineage child
-			INNER JOIN taxonomy_nodes parent
-			  ON parent.id = child.parent_id AND parent.run_id = child.run_id
-			WHERE parent.removed_at IS NULL
-		)
-		SELECT ar.run_id, COALESCE((
-			SELECT jsonb_agg(jsonb_build_object(
-				'id', id, 'label', label, 'level', level, 'node_type', node_type
-			) ORDER BY level)
-			FROM lineage
-			WHERE node_type <> 'root'
-			  AND EXISTS (SELECT 1 FROM lineage WHERE node_type = 'root')
-		), '[]'::jsonb)
-		FROM owned_record fr
-		LEFT JOIN active_run ar ON TRUE`, recordID, tenantID).Scan(&runID, &pathJSON)
+        WITH owned_record AS (
+            SELECT id, tenant_id FROM feedback_records WHERE id = $1 AND tenant_id = $2
+        ), active_run AS (
+            SELECT active.run_id FROM taxonomy_active_runs active
+            JOIN owned_record fr ON fr.tenant_id = active.tenant_id
+            WHERE active.scope_type = 'directory'
+              AND active.source_type = '' AND active.source_id = '' AND active.field_id = ''
+        )
+        SELECT active.run_id, COALESCE(assignment.path, '[]'::jsonb)
+        FROM owned_record fr LEFT JOIN active_run active ON true
+        LEFT JOIN taxonomy_current_record_topics selected ON selected.tenant_id = fr.tenant_id
+          AND selected.feedback_record_id = fr.id AND selected.run_id = active.run_id
+        LEFT JOIN taxonomy_visible_assignments assignment ON assignment.run_id = active.run_id
+          AND assignment.tenant_id = fr.tenant_id AND assignment.feedback_record_id = fr.id
+          AND assignment.topic_id = selected.leaf_node_id`, recordID, tenantID).Scan(&runID, &pathJSON)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, huberrors.NewNotFoundError("feedback_record", "feedback record not found")
@@ -1285,15 +1266,14 @@ func (r *TaxonomyRepository) GetTree(
 }
 
 // CountNodeRecords returns the feedback-record count for every visible node in a taxonomy run.
-// Each count is a subtree total: the number of DISTINCT feedback records assigned (through cluster
-// membership) to the node or any of its visible descendants. So a branch reports the count across
+// Each count is a subtree total: the number of DISTINCT original feedback records directly assigned
+// to the node or any of its visible descendants. So a branch reports the count across
 // all of its subtopics and the root reports the run total. The run must belong to the tenant,
 // otherwise a not-found error is returned.
 //
 // The count is derived from a single recursive descendant-closure query with COUNT(DISTINCT ...),
-// which stays correct even if the same cluster is referenced by more than one node — a record is
-// never double counted within a subtree. Records attach only through live cluster memberships, and
-// a membership is removed by cascade when its feedback record is deleted, so counts track live data.
+// which deduplicates sibling/direct/legacy links before counting. Assignments cascade on source
+// deletion; the shared visible-assignment view excludes stale or ineligible originals.
 func (r *TaxonomyRepository) CountNodeRecords(
 	ctx context.Context,
 	runID uuid.UUID,
@@ -1305,26 +1285,22 @@ func (r *TaxonomyRepository) CountNodeRecords(
 
 	rows, err := r.db.Query(ctx, `
 		WITH RECURSIVE visible_nodes AS (
-			SELECT id, parent_id, cluster_id
-			FROM taxonomy_nodes
-			WHERE run_id = $1 AND removed_at IS NULL
-		),
-		subtree AS (
-			-- Every visible node is an ancestor of itself, so it appears with a count of its own.
-			SELECT id AS ancestor_id, id AS descendant_id, cluster_id
-			FROM visible_nodes
-			UNION ALL
-			SELECT ancestor.ancestor_id, child.id, child.cluster_id
-			FROM subtree ancestor
-			INNER JOIN visible_nodes child ON child.parent_id = ancestor.descendant_id
-		)
-		SELECT subtree.ancestor_id, COUNT(DISTINCT tcm.feedback_record_id)
-		FROM subtree
-		LEFT JOIN taxonomy_cluster_memberships tcm
-			ON tcm.run_id = $1
-			AND tcm.tenant_id = $2
-			AND tcm.cluster_id = subtree.cluster_id
-		GROUP BY subtree.ancestor_id`,
+            SELECT id, parent_id FROM taxonomy_nodes
+            WHERE run_id = $1 AND node_type = 'root' AND removed_at IS NULL
+            UNION ALL
+            SELECT child.id, child.parent_id FROM taxonomy_nodes child
+            JOIN visible_nodes parent ON parent.id = child.parent_id
+            WHERE child.run_id = $1 AND child.removed_at IS NULL
+        ), subtree AS (
+            SELECT id AS ancestor_id, id AS descendant_id FROM visible_nodes
+            UNION ALL
+            SELECT ancestor.ancestor_id, child.id FROM subtree ancestor
+            JOIN visible_nodes child ON child.parent_id = ancestor.descendant_id
+        )
+        SELECT subtree.ancestor_id, COUNT(DISTINCT assignment.feedback_record_id)
+        FROM subtree LEFT JOIN taxonomy_visible_assignments assignment
+          ON assignment.run_id = $1 AND assignment.tenant_id = $2 AND assignment.topic_id = subtree.descendant_id
+        GROUP BY subtree.ancestor_id`,
 		runID, tenantID,
 	)
 	if err != nil {
@@ -1378,6 +1354,10 @@ func (r *TaxonomyRepository) RemoveNode(
 	err := withTenantWritePoolTx(ctx, r.db, []string{tenantID}, func(dbTx tenantWriteTx) error {
 		_, run, err := getNodeForUpdate(ctx, dbTx, nodeID, tenantID)
 		if err != nil {
+			return err
+		}
+
+		if err := invalidateRemovedTopicProcessing(ctx, dbTx, run, nodeID); err != nil {
 			return err
 		}
 
@@ -1462,11 +1442,12 @@ func (r *TaxonomyRepository) ListNodeRecords(
 			fr.value_text_translated, fr.translation_lang_key,
 			fr.sentiment, fr.sentiment_score,
 			fr.emotions
-		FROM visible_nodes vn
-		INNER JOIN taxonomy_runs tr ON tr.id = vn.run_id
-		INNER JOIN taxonomy_cluster_memberships tcm ON tcm.run_id = vn.run_id AND tcm.cluster_id = vn.cluster_id
-		INNER JOIN feedback_records fr ON fr.id = tcm.feedback_record_id AND fr.tenant_id = tcm.tenant_id
-		WHERE tr.tenant_id = $2
+        FROM feedback_records fr
+        WHERE fr.tenant_id = $2 AND EXISTS (
+            SELECT 1 FROM taxonomy_visible_assignments assignment
+            JOIN visible_nodes vn ON vn.run_id = assignment.run_id AND vn.id = assignment.topic_id
+            WHERE assignment.tenant_id = fr.tenant_id AND assignment.feedback_record_id = fr.id
+        )
 		ORDER BY fr.collected_at DESC, fr.id ASC
 		LIMIT $3`,
 		nodeID, tenantID, limit,

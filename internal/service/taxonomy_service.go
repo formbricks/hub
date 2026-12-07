@@ -85,6 +85,9 @@ type TaxonomyRepository interface { //nolint:interfacebloat // taxonomy service 
 	) (*models.TaxonomyRun, error)
 	GetTree(ctx context.Context, runID uuid.UUID, tenantID string) (*models.TaxonomyTreeResponse, error)
 	GetFeedbackRecordTaxonomy(ctx context.Context, recordID uuid.UUID, tenantID string) (*models.FeedbackRecordTaxonomyResponse, error)
+	GetFeedbackRecordTopicAssignments(
+		ctx context.Context, recordID uuid.UUID, tenantID string,
+	) (*models.FeedbackRecordTopicAssignmentsResponse, error)
 	RenameNode(ctx context.Context, nodeID uuid.UUID, tenantID, actorID, label string) (*models.TaxonomyNode, error)
 	RemoveNode(ctx context.Context, nodeID uuid.UUID, tenantID, actorID string) (*models.TaxonomyNode, error)
 	ListNodeRecords(ctx context.Context, nodeID uuid.UUID, tenantID string, limit int) ([]models.FeedbackRecord, int, error)
