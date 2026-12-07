@@ -59,6 +59,16 @@ func (r *TaxonomyRepository) ApplyContext(
 	var result *models.TaxonomyAppliedContext
 
 	err = withTenantWritePoolTx(ctx, r.db, []string{input.TenantID}, func(transaction tenantWriteTx) error {
+		var erased bool
+		if err := transaction.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM taxonomy_context_erasure_fences WHERE tenant_id=$1)`,
+			input.TenantID).Scan(&erased); err != nil {
+			return fmt.Errorf("read context erasure fence: %w", err)
+		}
+
+		if erased {
+			return huberrors.NewConflictError("this dataset context namespace was deprovisioned")
+		}
+
 		scope := models.TaxonomyScope{TenantID: input.TenantID, ScopeType: models.TaxonomyScopeTypeDirectory}
 		if _, lockErr := transaction.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`,
 			taxonomyScopeLockKey(scope)); lockErr != nil {

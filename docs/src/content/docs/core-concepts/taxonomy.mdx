@@ -181,6 +181,9 @@ also match. Each valid update replaces the entire snapshot atomically.
 hash and its update time. Before the first successful delivery it returns empty
 context with `graph_id: null`, configuration revision `0` and graph revision `0`.
 An invalid or failed delivery leaves the previous complete snapshot available.
+Tenant deprovisioning erases its applied context and permanently retires that context namespace;
+late deliveries, including higher revisions that were still in flight, receive `409`. Use a new
+dataset/tenant identity for a new context lifetime. A feedback-only purge retains context configuration.
 Delivering context does not edit topic names, paths or existing assignments.
 
 The version-one document accepts at most 100 sections, 100 items per section and
