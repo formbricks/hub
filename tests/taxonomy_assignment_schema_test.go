@@ -62,7 +62,7 @@ func TestTaxonomyAssignmentSchemaRejectsCrossScopeAndInventedLegacyEvidence(t *t
 		t.Run(fmt.Sprintf("verified missing field %d", index), func(t *testing.T) {
 			args := []any{
 				live.runID, tenantID, ownRecord, live.topicID, "verified", hash,
-				`[{"start":0,"end":5}]`, int64(1), "applied-graph", int64(0), "synthetic-provider", "synthetic-model",
+				`[{"start":0,"end":5}]`, int64(1), "applied-graph", int64(1), "synthetic-provider", "synthetic-model",
 			}
 			args[index] = nil
 			_, err := db.Exec(ctx, query, args...)
