@@ -30,7 +30,7 @@ type classificationWireRecord struct {
 	Assignments     *[]classificationWireAssignment `json:"assignments"`
 	Provider        *string                         `json:"provider"`
 	Model           *string                         `json:"model"`
-	Usage           *map[string]int64               `json:"usage"`
+	Usage           *map[string]*int64              `json:"usage"`
 	ChunksCompleted *int                            `json:"chunks_completed"`
 	ChunksTotal     *int                            `json:"chunks_total"`
 }
@@ -136,10 +136,13 @@ func validateClassificationRecord(wire classificationWireRecord,
 		return nil, ErrTaxonomyClassificationInvalidResponse
 	}
 
+	usage := make(map[string]int64, len(*wire.Usage))
 	for key, count := range *wire.Usage {
-		if !classificationUsageKeyValid(key) || count < 0 || count > models.TaxonomyClassifyUsageMaxCount {
+		if !classificationUsageKeyValid(key) || count == nil || *count < 0 || *count > models.TaxonomyClassifyUsageMaxCount {
 			return nil, ErrTaxonomyClassificationInvalidResponse
 		}
+
+		usage[key] = *count
 	}
 
 	assignments, err := validateClassificationEvidence(*wire.Assignments, source.Text, topics)
@@ -152,7 +155,7 @@ func validateClassificationRecord(wire classificationWireRecord,
 		Assignments:     assignments,
 		Provider:        *wire.Provider,
 		Model:           *wire.Model,
-		Usage:           *wire.Usage,
+		Usage:           usage,
 		ChunksCompleted: wire.ChunksCompleted,
 		ChunksTotal:     wire.ChunksTotal,
 	}, nil

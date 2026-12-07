@@ -147,6 +147,9 @@ func TestTaxonomyClassifyHTTPRejectsUntrustedResponsesAtomically(t *testing.T) {
 		{"missing usage", func(response map[string]any) {
 			delete(classifyReplyRecord(response), "usage")
 		}},
+		{"null usage counter", func(response map[string]any) {
+			classifyReplyRecord(response)["usage"] = map[string]any{"input_tokens": nil}
+		}},
 		{"usage key content", func(response map[string]any) {
 			classifyReplyRecord(response)["usage"] = map[string]any{"customer@example.com": 1}
 		}},
@@ -201,6 +204,9 @@ func TestTaxonomyClassifyHTTPAcceptsMetadataAndUsageBoundaries(t *testing.T) {
 		usage[fmt.Sprintf("key_%060d", index)] = models.TaxonomyClassifyUsageMaxCount
 	}
 
+	zeroKey := fmt.Sprintf("key_%060d", 0)
+	usage[zeroKey] = int64(0)
+
 	record["usage"] = usage
 	client := newClassifyHTTPClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		assert.NoError(t, json.NewEncoder(w).Encode(reply))
@@ -208,6 +214,7 @@ func TestTaxonomyClassifyHTTPAcceptsMetadataAndUsageBoundaries(t *testing.T) {
 	result, err := client.ClassifyAnswers(context.Background(), input)
 	require.NoError(t, err)
 	require.Len(t, result.Records[0].Usage, models.TaxonomyClassifyUsageDimensions)
+	require.Zero(t, result.Records[0].Usage[zeroKey])
 }
 
 func TestTaxonomyClassifyHTTPRejectsDuplicateRecordsWithTheCorrectCardinality(t *testing.T) {
