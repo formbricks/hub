@@ -24,6 +24,7 @@ type TaxonomyClassificationDispatcher struct {
 type TaxonomyDispatchRepository interface {
 	ListRunnableClassificationJobs(ctx context.Context) ([]models.TaxonomyRunnableJob, error)
 	ListIncomingClassificationTenants(ctx context.Context) ([]string, error)
+	FindRunnableIncomingClassificationJob(ctx context.Context, tenantID string) (*models.TaxonomyRunnableJob, error)
 	PrepareIncomingJob(ctx context.Context, tenantID string) (*models.TaxonomyJob, error)
 	DeferIncomingClassification(ctx context.Context, tenantID string, expectedRunID uuid.UUID) (time.Time, error)
 }
@@ -52,30 +53,7 @@ func (d *TaxonomyClassificationDispatcher) Sweep(ctx context.Context) (int, erro
 	}
 
 	for _, tenantID := range tenants {
-		if _, err := d.repository.PrepareIncomingJob(ctx, tenantID); err != nil {
-			if errors.Is(err, huberrors.ErrTenantWriteConflict) || errors.Is(err, huberrors.ErrConflict) {
-				continue
-			}
-
-			var snapshot *huberrors.TaxonomyAdmissionError
-			if !errors.As(err, &snapshot) {
-				slog.ErrorContext(ctx, "taxonomy incoming admission failed before a snapshot was observed",
-					"tenant_id", tenantID, "category", "admission_unavailable")
-
-				continue
-			}
-
-			next, retryErr := d.repository.DeferIncomingClassification(ctx, tenantID, snapshot.RunID)
-			if retryErr != nil {
-				slog.ErrorContext(ctx, "taxonomy incoming admission retry could not be saved",
-					"tenant_id", tenantID, "run_id", snapshot.RunID, "category", "retry_state_unavailable")
-			} else if !next.IsZero() {
-				slog.WarnContext(ctx, "taxonomy incoming admission deferred",
-					"tenant_id", tenantID, "run_id", snapshot.RunID, "category", "snapshot_unavailable", "next_attempt_at", next)
-			}
-			// One dataset's failure must not block other admissions or recovery of committed jobs.
-			continue
-		}
+		d.prepareIncoming(ctx, tenantID)
 	}
 
 	jobs, err := d.repository.ListRunnableClassificationJobs(ctx)
@@ -83,6 +61,63 @@ func (d *TaxonomyClassificationDispatcher) Sweep(ctx context.Context) (int, erro
 		return 0, fmt.Errorf("read durable taxonomy work: %w", err)
 	}
 
+	return d.enqueue(ctx, jobs)
+}
+
+// DispatchTenant admits and schedules the next finite incoming batch after a dataset job finishes.
+// The periodic sweep remains the crash-recovery path; this callback never scans another tenant.
+func (d *TaxonomyClassificationDispatcher) DispatchTenant(ctx context.Context, tenantID string) (int, error) {
+	if d.repository == nil || d.inserter == nil {
+		return 0, ErrTaxonomyServiceNotConfigured
+	}
+
+	tenant, err := normalizeRequiredTenantIDValue(tenantID)
+	if err != nil {
+		return 0, err
+	}
+
+	d.prepareIncoming(ctx, tenant)
+
+	job, err := d.repository.FindRunnableIncomingClassificationJob(ctx, tenant)
+	if errors.Is(err, huberrors.ErrNotFound) {
+		return 0, nil
+	}
+
+	if err != nil {
+		return 0, fmt.Errorf("recover dataset incoming scheduling: %w", err)
+	}
+
+	return d.enqueue(ctx, []models.TaxonomyRunnableJob{*job})
+}
+
+func (d *TaxonomyClassificationDispatcher) prepareIncoming(ctx context.Context, tenantID string) {
+	if _, err := d.repository.PrepareIncomingJob(ctx, tenantID); err != nil {
+		if errors.Is(err, huberrors.ErrTenantWriteConflict) || errors.Is(err, huberrors.ErrConflict) {
+			return
+		}
+
+		var snapshot *huberrors.TaxonomyAdmissionError
+		if !errors.As(err, &snapshot) {
+			slog.ErrorContext(ctx, "taxonomy incoming admission failed before a snapshot was observed",
+				"tenant_id", tenantID, "category", "admission_unavailable")
+
+			return
+		}
+
+		next, retryErr := d.repository.DeferIncomingClassification(ctx, tenantID, snapshot.RunID)
+		if retryErr != nil {
+			slog.ErrorContext(ctx, "taxonomy incoming admission retry could not be saved",
+				"tenant_id", tenantID, "run_id", snapshot.RunID, "category", "retry_state_unavailable")
+		} else if !next.IsZero() {
+			slog.WarnContext(ctx, "taxonomy incoming admission deferred",
+				"tenant_id", tenantID, "run_id", snapshot.RunID, "category", "snapshot_unavailable", "next_attempt_at", next)
+		}
+		// One dataset's failure must not block other admissions or recovery of committed jobs.
+		return
+	}
+}
+
+func (d *TaxonomyClassificationDispatcher) enqueue(ctx context.Context, jobs []models.TaxonomyRunnableJob) (int, error) {
 	if len(jobs) == 0 {
 		return 0, nil
 	}

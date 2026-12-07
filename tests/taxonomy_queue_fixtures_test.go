@@ -70,12 +70,16 @@ func newTaxonomyWorkerQueue(t *testing.T, fixture classificationJobFixture, clie
 	t.Helper()
 
 	bundle := river.NewWorkers()
-	river.AddWorker(bundle, workers.NewTaxonomyClassificationWorker(service.NewTaxonomyClassificationJobs(fixture.jobs, client)))
+	dispatcher := service.NewTaxonomyClassificationDispatcher(fixture.jobs, nil)
+	river.AddWorker(bundle, workers.NewTaxonomyClassificationWorker(service.NewTaxonomyClassificationJobs(fixture.jobs, client), dispatcher))
 
-	return newTaxonomyQueue(t, fixture, &river.Config{
+	queue := newTaxonomyQueue(t, fixture, &river.Config{
 		Workers: bundle, Queues: map[string]river.QueueConfig{service.TaxonomyClassificationQueueName: {MaxWorkers: 1}},
 		FetchPollInterval: 100 * time.Millisecond,
 	})
+	dispatcher.SetInserter(queue)
+
+	return queue
 }
 
 func startTaxonomyQueue(t *testing.T, queue *river.Client[pgx.Tx]) {

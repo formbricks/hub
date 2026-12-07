@@ -267,6 +267,10 @@ Source writes record one durable, content-free receipt per original in the same
 transaction. A rollback leaves no work. Question or translation changes update the
 receipt, while unrelated enrichment writes do not cause recursive processing.
 The worker's recovery sweep freezes at most 32 pending source versions per dataset.
+After a dataset job finishes, its worker admits and schedules the next finite incoming
+batch for that dataset immediately. It does not scan other datasets or wait for the next
+minute-based sweep. A committed admission survives a queue-write failure; completion
+retries and the periodic recovery sweep both recover it without reclassifying finished work.
 Later arrivals remain pending for the next job. A completed Refresh also consumes
 only the source versions it covered, preventing duplicate automatic work.
 

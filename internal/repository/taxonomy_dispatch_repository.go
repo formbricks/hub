@@ -2,8 +2,12 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/formbricks/hub/internal/huberrors"
 	"github.com/formbricks/hub/internal/models"
 )
 
@@ -71,4 +75,25 @@ func (r *TaxonomyJobsRepository) ListIncomingClassificationTenants(ctx context.C
 	}
 
 	return tenants, nil
+}
+
+// FindRunnableIncomingClassificationJob recovers a committed admission after an enqueue failure.
+// At most one incoming job is open per dataset, enforced under the dataset publication lock.
+func (r *TaxonomyJobsRepository) FindRunnableIncomingClassificationJob(ctx context.Context,
+	tenantID string,
+) (*models.TaxonomyRunnableJob, error) {
+	var job models.TaxonomyRunnableJob
+
+	err := r.db.QueryRow(ctx, `SELECT tenant_id,id FROM taxonomy_classification_jobs
+ WHERE tenant_id=$1 AND kind='incoming' AND state IN ('queued','running') ORDER BY updated_at,id LIMIT 1`, tenantID).
+		Scan(&job.TenantID, &job.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, huberrors.ErrNotFound
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("read dataset pending incoming classification: %w", err)
+	}
+
+	return &job, nil
 }

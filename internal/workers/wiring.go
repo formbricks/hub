@@ -120,7 +120,7 @@ func NewRiverWorkersAndQueues(
 	}
 
 	if deps.TaxonomyBatchProcessor != nil && deps.TaxonomyJobDispatcher != nil {
-		river.AddWorker(workers, NewTaxonomyClassificationWorker(deps.TaxonomyBatchProcessor))
+		river.AddWorker(workers, NewTaxonomyClassificationWorker(deps.TaxonomyBatchProcessor, deps.TaxonomyJobDispatcher))
 		river.AddWorker(workers, NewTaxonomyDispatchWorker(deps.TaxonomyJobDispatcher))
 
 		queues[service.TaxonomyClassificationQueueName] = river.QueueConfig{MaxWorkers: max(1, cfg.Taxonomy.ClassificationConcurrency)}

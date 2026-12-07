@@ -51,6 +51,8 @@ func (stubTaxonomyBatchProcessor) ProcessBatch(context.Context, string, uuid.UUI
 
 type stubTaxonomyJobDispatcher struct{}
 
+func (stubTaxonomyJobDispatcher) DispatchTenant(context.Context, string) (int, error) { return 0, nil }
+
 func (stubTaxonomyJobDispatcher) Sweep(context.Context) (int, error) { return 0, nil }
 
 // kindProbe re-registers a job kind to observe whether it is already registered.

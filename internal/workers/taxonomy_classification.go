@@ -27,12 +27,13 @@ type TaxonomyBatchProcessor interface {
 type TaxonomyClassificationWorker struct {
 	river.WorkerDefaults[service.TaxonomyClassificationArgs]
 
-	processor TaxonomyBatchProcessor
+	processor  TaxonomyBatchProcessor
+	dispatcher TaxonomyTenantDispatcher
 }
 
 // NewTaxonomyClassificationWorker registers the durable batch boundary.
-func NewTaxonomyClassificationWorker(processor TaxonomyBatchProcessor) *TaxonomyClassificationWorker {
-	return &TaxonomyClassificationWorker{processor: processor}
+func NewTaxonomyClassificationWorker(processor TaxonomyBatchProcessor, dispatcher TaxonomyTenantDispatcher) *TaxonomyClassificationWorker {
+	return &TaxonomyClassificationWorker{processor: processor, dispatcher: dispatcher}
 }
 
 // Timeout exceeds the compute deadline but remains inside the batch lease.
@@ -58,11 +59,21 @@ func (w *TaxonomyClassificationWorker) Work(ctx context.Context, job *river.Job[
 		return river.JobSnooze(time.Second) //nolint:wrapcheck // River consumes the snooze sentinel directly.
 	}
 
+	if _, err := w.dispatcher.DispatchTenant(ctx, job.Args.TenantID); err != nil {
+		return fmt.Errorf("continue dataset incoming work: %w", err)
+	}
+
 	return nil
+}
+
+// TaxonomyTenantDispatcher schedules only a receiving dataset after completed work.
+type TaxonomyTenantDispatcher interface {
+	DispatchTenant(ctx context.Context, tenantID string) (int, error)
 }
 
 // TaxonomyJobDispatcher scans durable job identities, never original answers or business documents.
 type TaxonomyJobDispatcher interface {
+	TaxonomyTenantDispatcher
 	Sweep(ctx context.Context) (int, error)
 }
 
