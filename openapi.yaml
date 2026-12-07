@@ -1944,6 +1944,99 @@ paths:
                         application/problem+json:
                             schema:
                                 $ref: '#/components/schemas/ErrorModel'
+    /v1/taxonomy/context:
+        get:
+            tags: [Taxonomy]
+            summary: Read the last completely applied business context
+            description: Returns one complete tenant configuration. Before any successful delivery, graph identity is null and the context is empty. A newer desired revision does not block classification.
+            operationId: get-taxonomy-context
+            parameters:
+                - $ref: '#/components/parameters/FeedbackRecordsTenantId'
+            responses:
+                "200":
+                    description: The complete applied snapshot, or explicit empty context.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/TaxonomyAppliedContext'
+                "400":
+                    description: Invalid or oversized context document.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "401":
+                    description: Missing or invalid API key.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "409":
+                    description: The configuration revision is stale or was reused with different content.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "413":
+                    description: The request exceeds the context transport byte limit.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "default":
+                    description: Unexpected error.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+        put:
+            tags: [Taxonomy]
+            summary: Apply one complete versioned business context
+            description: Trusted Formbricks delivery. A monotonically increasing dataset configuration revision orders graph edits and reassignment. Equal revisions replay only the identical graph, graph revision and content. Invalid or stale requests leave the last complete configuration unchanged. The raw transport is limited to 1 MiB and the canonical context document to 262144 UTF-8 bytes.
+            operationId: put-taxonomy-context
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/ApplyTaxonomyContextInputBody'
+            responses:
+                "200":
+                    description: The atomically applied complete snapshot.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/TaxonomyAppliedContext'
+                "400":
+                    description: Invalid or oversized context document.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "401":
+                    description: Missing or invalid API key.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "409":
+                    description: The configuration revision is stale or was reused with different content.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "413":
+                    description: The request exceeds the context transport byte limit.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "default":
+                    description: Unexpected error.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
     /v1/taxonomy/topics:
         post:
             tags:
@@ -3441,6 +3534,63 @@ components:
                 description: Filter by collected_at <= until (ISO 8601 format). Must be between 1970-01-01 and 2080-12-31.
                 example: "2024-12-31T23:59:59Z"
     schemas:
+        KnowledgeGraphContextItem:
+            type: object
+            additionalProperties: false
+            required: [id, name, description]
+            properties:
+                id: {type: string, minLength: 1, maxLength: 100}
+                name: {type: string, minLength: 1, maxLength: 200}
+                description: {type: string, maxLength: 8000}
+        KnowledgeGraphContextSection:
+            type: object
+            additionalProperties: false
+            required: [id, name, description, items]
+            properties:
+                id: {type: string, minLength: 1, maxLength: 100}
+                name: {type: string, minLength: 1, maxLength: 200}
+                description: {type: string, maxLength: 8000}
+                items:
+                    type: array
+                    maxItems: 100
+                    items:
+                        $ref: '#/components/schemas/KnowledgeGraphContextItem'
+        KnowledgeGraphContextDocument:
+            type: object
+            additionalProperties: false
+            description: Complete version-one context content, with unique content IDs and at most 2000 total items. Contains no graph, workspace or credential identity.
+            required: [schemaVersion, sections]
+            properties:
+                schemaVersion: {type: integer, const: 1}
+                sections:
+                    type: array
+                    maxItems: 100
+                    items:
+                        $ref: '#/components/schemas/KnowledgeGraphContextSection'
+        ApplyTaxonomyContextInputBody:
+            type: object
+            additionalProperties: false
+            required: [tenant_id, configuration_revision, graph_id, graph_revision, document]
+            properties:
+                tenant_id: {type: string, minLength: 1, maxLength: 255}
+                configuration_revision: {type: integer, minimum: 1, maximum: 2147483647}
+                graph_id: {type: string, minLength: 1, maxLength: 255}
+                graph_revision: {type: integer, minimum: 1, maximum: 2147483647}
+                document:
+                    $ref: '#/components/schemas/KnowledgeGraphContextDocument'
+        TaxonomyAppliedContext:
+            type: object
+            additionalProperties: false
+            required: [tenant_id, configuration_revision, graph_id, graph_revision, document, content_hash, updated_at]
+            properties:
+                tenant_id: {type: string}
+                configuration_revision: {type: integer, minimum: 0}
+                graph_id: {type: [string, 'null']}
+                graph_revision: {type: integer, minimum: 0}
+                document:
+                    $ref: '#/components/schemas/KnowledgeGraphContextDocument'
+                content_hash: {type: string, pattern: '^[a-f0-9]{64}$'}
+                updated_at: {type: [string, 'null'], format: date-time}
         DeleteFeedbackRecordsByUserOutputBody:
             type: object
             additionalProperties: false

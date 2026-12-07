@@ -138,6 +138,58 @@ GROUP BY assignment.topic_id
 ORDER BY records DESC;
 ```
 
+## Applied business context
+
+Formbricks delivers each Feedback Dataset's business context with
+`PUT /v1/taxonomy/context`. Hub stores one complete snapshot for the dataset's
+tenant. A delivery contains both a monotonically increasing dataset configuration
+revision and the selected graph's own revision:
+
+```json
+{
+  "tenant_id": "dataset-id",
+  "configuration_revision": 12,
+  "graph_id": "graph-id",
+  "graph_revision": 3,
+  "document": {
+    "schemaVersion": 1,
+    "sections": [
+      {
+        "id": "products",
+        "name": "Products",
+        "description": "Business terminology",
+        "items": [
+          {
+            "id": "accounts",
+            "name": "Accounts",
+            "description": "The customer sign-in area"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+The configuration revision orders graph changes and reassignment together. An
+older configuration receives `409`. Retrying the same configuration succeeds
+only when its graph, graph revision and content match the saved snapshot. When
+the graph ID and graph revision match the current snapshot, their content must
+also match. Each valid update replaces the entire snapshot atomically.
+
+`GET /v1/taxonomy/context?tenant_id=dataset-id` returns that snapshot, its content
+hash and its update time. Before the first successful delivery it returns empty
+context with `graph_id: null`, configuration revision `0` and graph revision `0`.
+An invalid or failed delivery leaves the previous complete snapshot available.
+Delivering context does not edit topic names, paths or existing assignments.
+
+The version-one document accepts at most 100 sections, 100 items per section and
+2,000 items overall. Content IDs are unique across the document and have at most
+100 UTF-16 code units; names have at most 200 and descriptions 8,000. The canonical
+document is limited to 262,144 UTF-8 bytes, and the raw delivery body to 1 MiB.
+Unknown fields, duplicate JSON members and malformed Unicode are refused. Graph,
+workspace and credential identities cannot be imported inside the document.
+
 ## Enabling
 
 Taxonomy is available where the **deployment has both embeddings and the taxonomy service configured**:
