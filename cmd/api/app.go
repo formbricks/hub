@@ -116,6 +116,47 @@ func setupEmbeddingSearchHandler(
 	metrics *observability.Metrics,
 	meterProvider *sdkmetric.MeterProvider,
 ) (*handlers.SearchHandler, error) {
+	embeddingClient, err := setupAPIEmbeddingClient(ctx, cfg, embeddingProviderName, embeddingModel, meterProvider)
+	if err != nil {
+		return nil, err
+	}
+
+	queryCache, err := lru.New[string, []float32](searchQueryCacheSize)
+	if err != nil {
+		return nil, fmt.Errorf("create search query cache: %w", err)
+	}
+
+	var cacheMetrics observability.CacheMetrics
+	if metrics != nil {
+		cacheMetrics = metrics.Cache
+	}
+
+	searchService := service.NewSearchService(service.SearchServiceParams{
+		EmbeddingClient: embeddingClient,
+		EmbeddingsRepo:  embeddingsRepo,
+		Model:           embeddingModel,
+		QueryCache:      queryCache,
+		CacheMetrics:    cacheMetrics,
+		Logger:          slog.Default(),
+	})
+
+	// Surface HNSW iterative-scan degradation (pgvector < 0.8 fallback) as a gauge so capped recall
+	// is alertable, not just a one-time log line. No-op meter when metrics are disabled.
+	var meter metric.Meter
+	if meterProvider != nil {
+		meter = meterProvider.Meter("hub")
+	}
+
+	if err := observability.RegisterHNSWIterativeScanGauge(meter, embeddingsRepo.IterativeScanDegraded); err != nil {
+		return nil, fmt.Errorf("register hnsw iterative scan gauge: %w", err)
+	}
+
+	return handlers.NewSearchHandler(searchService), nil
+}
+
+func setupAPIEmbeddingClient(ctx context.Context, cfg *config.Config, embeddingProviderName, embeddingModel string,
+	meterProvider *sdkmetric.MeterProvider,
+) (service.EmbeddingClient, error) {
 	// The API works no enrichment jobs, but it does embed SEARCH QUERIES, and those are real
 	// provider calls with real cost. Recording them here means the token metric covers everything
 	// the deployment actually spends rather than only the worker's share.
@@ -150,37 +191,7 @@ func setupEmbeddingSearchHandler(
 		return nil, fmt.Errorf("create embedding client: %w", err)
 	}
 
-	queryCache, err := lru.New[string, []float32](searchQueryCacheSize)
-	if err != nil {
-		return nil, fmt.Errorf("create search query cache: %w", err)
-	}
-
-	var cacheMetrics observability.CacheMetrics
-	if metrics != nil {
-		cacheMetrics = metrics.Cache
-	}
-
-	searchService := service.NewSearchService(service.SearchServiceParams{
-		EmbeddingClient: embeddingClient,
-		EmbeddingsRepo:  embeddingsRepo,
-		Model:           embeddingModel,
-		QueryCache:      queryCache,
-		CacheMetrics:    cacheMetrics,
-		Logger:          slog.Default(),
-	})
-
-	// Surface HNSW iterative-scan degradation (pgvector < 0.8 fallback) as a gauge so capped recall
-	// is alertable, not just a one-time log line. No-op meter when metrics are disabled.
-	var meter metric.Meter
-	if meterProvider != nil {
-		meter = meterProvider.Meter("hub")
-	}
-
-	if err := observability.RegisterHNSWIterativeScanGauge(meter, embeddingsRepo.IterativeScanDegraded); err != nil {
-		return nil, fmt.Errorf("register hnsw iterative scan gauge: %w", err)
-	}
-
-	return handlers.NewSearchHandler(searchService), nil
+	return embeddingClient, nil
 }
 
 // setupMetrics creates meter provider and hub metrics when metrics are enabled.
@@ -501,7 +512,23 @@ func NewApp(cfg *config.Config, db *pgxpool.Pool) (*App, error) {
 		Jobs: service.NewTaxonomyJobsService(repository.NewTaxonomyJobsRepository(db), taxonomyStarter != nil),
 	})
 	feedbackRecordsHandler := handlers.NewFeedbackRecordsHandler(feedbackRecordsService, taxonomyService)
-	taxonomyInternalHandler := handlers.NewTaxonomyInternalHandler(handlers.TaxonomyInternalHandlerDependencies{Service: taxonomyService})
+
+	var taxonomyEmbeddings handlers.TaxonomyEmbeddingService
+
+	if embeddingProviderName != "" {
+		retrievalClient, retrievalErr := setupAPIEmbeddingClient(context.Background(), cfg, embeddingProviderName, embeddingModel, meterProvider)
+		if retrievalErr != nil {
+			cleanupNewAppStartupFailure(context.Background(), messageManager, riverClient, tracerProvider, meterProvider)
+
+			return nil, fmt.Errorf("configure taxonomy retrieval: %w", retrievalErr)
+		}
+
+		taxonomyEmbeddings = service.NewTaxonomyEmbeddingService(repository.NewTaxonomyJobsRepository(db), retrievalClient, embeddingModel)
+	}
+
+	taxonomyInternalHandler := handlers.NewTaxonomyInternalHandler(handlers.TaxonomyInternalHandlerDependencies{
+		Service: taxonomyService, Embeddings: taxonomyEmbeddings,
+	})
 
 	enrichmentStatusService := service.NewEnrichmentStatusService(service.NewEnrichmentStatusServiceParams{
 		Repo:                  repository.NewEnrichmentStatusRepository(db),

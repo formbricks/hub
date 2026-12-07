@@ -100,11 +100,16 @@ type taxonomyTestServer struct {
 }
 
 type taxonomyAPIServerConfig struct {
-	embeddingModel string
-	starterEnabled bool
+	embeddingModel  string
+	starterEnabled  bool
+	embeddingClient service.EmbeddingClient
 }
 
 type taxonomyAPIServerOption func(*taxonomyAPIServerConfig)
+
+func withTaxonomyEmbeddingClient(client service.EmbeddingClient) taxonomyAPIServerOption {
+	return func(config *taxonomyAPIServerConfig) { config.embeddingClient = client }
+}
 
 func withTaxonomyEmbeddingModel(model string) taxonomyAPIServerOption {
 	return func(config *taxonomyAPIServerConfig) {
@@ -169,7 +174,12 @@ func setupTaxonomyAPIServer(t *testing.T, options ...taxonomyAPIServerOption) *t
 		Service: taxonomyService, RecordTaxonomy: taxonomyService,
 		Jobs: service.NewTaxonomyJobsService(repository.NewTaxonomyJobsRepository(db), serverConfig.starterEnabled),
 	})
-	taxonomyInternalHandler := handlers.NewTaxonomyInternalHandler(handlers.TaxonomyInternalHandlerDependencies{Service: taxonomyService})
+	taxonomyInternalHandler := handlers.NewTaxonomyInternalHandler(handlers.TaxonomyInternalHandlerDependencies{
+		Service: taxonomyService,
+		Embeddings: service.NewTaxonomyEmbeddingService(
+			repository.NewTaxonomyJobsRepository(db), serverConfig.embeddingClient, serverConfig.embeddingModel,
+		),
+	})
 
 	// Public taxonomy routes (Hub API key auth), using the same registry as cmd/api/app.go.
 	protected := http.NewServeMux()

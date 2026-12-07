@@ -30,10 +30,10 @@ func newClassificationJobFixture(t *testing.T, name string) classificationJobFix
 	return newClassificationJobFixtureWithRecords(t, name, 1)
 }
 
-func newLiveClassificationFixture(t *testing.T, name string) classificationJobFixture {
+func newLiveClassificationFixture(t *testing.T, name string, options ...taxonomyAPIServerOption) classificationJobFixture {
 	t.Helper()
 	ctx := t.Context()
-	harness := setupTaxonomyAPIServer(t)
+	harness := setupTaxonomyAPIServer(t, options...)
 	tenant := uniqueDirectoryTaxonomyScope(name).TenantID
 	cleanupTaxonomyTenant(ctx, t, harness.db, tenant)
 	tree := seedDirectoryTree(ctx, t, harness.db, tenant, "directory", "Product", "Access")

@@ -168,6 +168,10 @@ var publicTaxonomyRoutes = []publicTaxonomyRoute{
 
 var internalTaxonomyRoutes = []internalTaxonomyRoute{
 	{
+		method: http.MethodPost, path: "/internal/v1/taxonomy/classification-embeddings",
+		handler: (*handlers.TaxonomyInternalHandler).ClassificationEmbeddings,
+	},
+	{
 		method:  http.MethodGet,
 		path:    "/internal/v1/taxonomy/auth-check",
 		handler: (*handlers.TaxonomyInternalHandler).AuthCheck,

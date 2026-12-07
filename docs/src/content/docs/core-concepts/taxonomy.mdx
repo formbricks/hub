@@ -235,6 +235,20 @@ Run `hub-worker` with `TAXONOMY_SERVICE_URL` and `TAXONOMY_SERVICE_TOKEN` config
 A recovery sweep runs on startup and every minute, so an API restart cannot lose
 accepted work. `TAXONOMY_CLASSIFICATION_CONCURRENCY` defaults to `4` across datasets.
 
+## Large-tree retrieval
+
+When the compact tree exceeds the classifier's context window, the taxonomy service
+embeds redacted topic vocabulary and original-text chunks through Hub's internal
+`POST /internal/v1/taxonomy/classification-embeddings` endpoint. It uses the same
+deployment embedding provider/model and usage recorder as search. Requests require the
+internal service token and an existing running dataset/job/tree snapshot; public API
+keys cannot use this endpoint. There is no database transaction around provider work.
+
+Each request accepts at most 64 texts of 40,000 UTF-8 bytes, or one query text, with
+a 3 MiB body limit. The model and complete vector roster are returned together. The
+classifier retrieves candidates with their ancestors, then validates language-model
+evidence against the original text. Retrieval failure remains a processing failure.
+
 ## Automatic incoming classification
 
 Automatic work requires an explicitly enabled dataset setting and an existing
