@@ -2,5 +2,10 @@
 # exactly 4.2.0, which is vulnerable to GHSA advisories fixed in 4.3.2 (ENG-7156). Upstream has not
 # re-released, so force the patched 4.x here, as docs/pnpm-workspace.yaml does for form-data.
 # The generator only parses this repo's own openapi.yaml.
+
+# CVE-2026-137199 / GHSA-ghv9-86vm-4v8m: @hey-api/shared (via the SDK generator) pins cross-spawn
+# 7.0.6, which is vulnerable to the Windows command-injection advisories, including 137197/137198.
+# The generator runs on Linux/macOS, but pin the patched 7.1.2 to clear Dependabot alert #45.
 overrides:
+  cross-spawn: 7.1.2
   js-yaml: ^4.3.2
