@@ -23,6 +23,10 @@ type internalTaxonomyRoute struct {
 
 var publicTaxonomyRoutes = []publicTaxonomyRoute{
 	{
+		method: http.MethodGet, path: "/v1/taxonomy/weekly-additions", operationID: "get-taxonomy-weekly-additions",
+		responseStatuses: []string{"200", "400", "401", "409", "503", "default"}, handler: (*handlers.TaxonomyHandler).GetWeeklyAdditions,
+	},
+	{
 		method: http.MethodPost, path: "/v1/taxonomy/refresh", operationID: "refresh-taxonomy",
 		responseStatuses: []string{"202", "400", "401", "404", "409", "413", "503", "default"}, handler: (*handlers.TaxonomyHandler).Refresh,
 	},

@@ -259,6 +259,18 @@ func setClassificationJobTerminal(ctx context.Context, transaction tenantWriteTx
 	}
 
 	job.State = state
+	if state == "stale" && job.Kind == "weekly" {
+		// An invalidated snapshot did no complete weekly work. Retry after a bounded cooldown;
+		// a pause needs no cooldown because admission remains disabled until re-enabled.
+		if _, err := transaction.Exec(ctx, `UPDATE taxonomy_weekly_schedules schedule
+ SET next_due_at=clock_timestamp()+CASE WHEN $3='automation_paused' THEN interval '0 seconds'
+ ELSE interval '1 minute' END,attempts=0 FROM taxonomy_classification_jobs stale
+ WHERE stale.tenant_id=$1 AND stale.id=$2 AND schedule.tenant_id=stale.tenant_id
+ AND schedule.run_id=stale.run_id`, job.TenantID, job.ID, reason); err != nil {
+			return fmt.Errorf("retain stale weekly due interval: %w", err)
+		}
+	}
+
 	if _, err := transaction.Exec(ctx, `DELETE FROM taxonomy_classification_leases WHERE tenant_id=$1 AND job_id=$2`,
 		job.TenantID, job.ID); err != nil {
 		return fmt.Errorf("release taxonomy job lease: %w", err)

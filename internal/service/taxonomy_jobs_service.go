@@ -16,6 +16,7 @@ import (
 type TaxonomyJobsRepository interface {
 	CreateRefresh(ctx context.Context, request models.CreateTaxonomyRefreshRequest) (*models.TaxonomyJob, error)
 	GetJob(ctx context.Context, tenantID string, jobID uuid.UUID) (*models.TaxonomyJob, error)
+	GetWeeklyAdditions(ctx context.Context, query models.TaxonomyWeeklyAdditionsQuery) (*models.TaxonomyWeeklyAdditions, error)
 }
 
 // TaxonomyJobsService validates durable work without probing provider availability.
@@ -76,4 +77,30 @@ func (s *TaxonomyJobsService) GetJob(ctx context.Context, tenantID string, id uu
 	}
 
 	return job, nil
+}
+
+// GetWeeklyAdditions requires dataset scope even when continuing a known publication.
+func (s *TaxonomyJobsService) GetWeeklyAdditions(ctx context.Context,
+	query models.TaxonomyWeeklyAdditionsQuery,
+) (*models.TaxonomyWeeklyAdditions, error) {
+	tenant, err := normalizeRequiredTenantIDValue(query.TenantID)
+	if err != nil {
+		return nil, err
+	}
+
+	query.TenantID = tenant
+	if query.Limit < 1 || query.Limit > 100 || (query.After != uuid.Nil && query.JobID == uuid.Nil) {
+		return nil, huberrors.NewValidationError("weekly_additions", "use a page size from 1 to 100 and the publication ID when continuing")
+	}
+
+	if s.repo == nil {
+		return nil, ErrTaxonomyServiceNotConfigured
+	}
+
+	result, err := s.repo.GetWeeklyAdditions(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("read weekly topic additions: %w", err)
+	}
+
+	return result, nil
 }

@@ -16,6 +16,7 @@ import (
 type TaxonomyJobService interface {
 	CreateRefresh(ctx context.Context, request models.CreateTaxonomyRefreshRequest) (*models.TaxonomyJob, error)
 	GetJob(ctx context.Context, tenantID string, jobID uuid.UUID) (*models.TaxonomyJob, error)
+	GetWeeklyAdditions(ctx context.Context, query models.TaxonomyWeeklyAdditionsQuery) (*models.TaxonomyWeeklyAdditions, error)
 }
 
 // Refresh accepts bounded, retry-safe work while the published tree remains available.

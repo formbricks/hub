@@ -1,0 +1,72 @@
+package repository
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/google/uuid"
+
+	"github.com/formbricks/hub/internal/models"
+)
+
+type taxonomyHistoryJobInput struct {
+	treeID  uuid.UUID
+	kind    string
+	actorID string
+	applied *models.TaxonomyAppliedContext
+}
+
+// The caller holds the dataset publication lock. This snapshot remains private until atomic publication.
+func createTaxonomyHistoryJob(ctx context.Context, transaction tenantWriteTx, run *models.TaxonomyRun,
+	input taxonomyHistoryJobInput,
+) (*models.TaxonomyJob, error) {
+	document, _, err := input.applied.Document.CanonicalContent()
+	if err != nil {
+		return nil, errStoredTaxonomyContextInvalid
+	}
+
+	id := uuid.New()
+	if _, err := transaction.Exec(ctx, `INSERT INTO taxonomy_classification_jobs
+   (id,tenant_id,run_id,tree_id,tree_revision,tree_hash,kind,actor_id,
+    configuration_revision,graph_id,graph_revision,context_document)
+   VALUES($1,$2,$3,$4,$5,taxonomy_classification_tree_hash($3),$11,$6,$7,$8,$9,$10::jsonb)`,
+		id, run.TenantID, run.ID, input.treeID, run.CurationRevision, input.actorID,
+		input.applied.ConfigurationRevision, input.applied.GraphID, input.applied.GraphRevision, document, input.kind); err != nil {
+		return nil, fmt.Errorf("create durable history job: %w", err)
+	}
+
+	var included, excluded int64
+	// One SQL snapshot counts original answers and exclusions, with source locks held only until commit.
+	// No provider work runs here, and no raw answer text is copied to staging.
+	err = transaction.QueryRow(ctx, `WITH inputs AS MATERIALIZED (
+   SELECT fr.id,`+taxonomyEligibleOriginalTextSQL+` IS NOT NULL AS eligible,
+    CASE WHEN `+taxonomyEligibleOriginalTextSQL+` IS NOT NULL
+     THEN encode(sha256(convert_to(`+taxonomyOriginalAnswerTextSQL+`,'UTF8')),'hex') END AS source_hash,
+    CASE WHEN `+taxonomyEligibleOriginalTextSQL+` IS NOT NULL THEN taxonomy_classification_input_hash(fr) END AS input_hash,
+    (SELECT change.version FROM taxonomy_classification_changes change
+     WHERE change.tenant_id=fr.tenant_id AND change.feedback_record_id=fr.id) AS change_version
+   FROM feedback_records fr WHERE fr.tenant_id=$2 FOR SHARE
+  ), frozen AS (
+   INSERT INTO taxonomy_classification_inputs(job_id,tenant_id,feedback_record_id,source_hash,input_hash,change_version)
+   SELECT $1,$2,id,source_hash,input_hash,change_version FROM inputs WHERE eligible RETURNING feedback_record_id
+  ) SELECT (SELECT count(*) FROM frozen),(SELECT count(*) FROM inputs WHERE NOT eligible)`, id, run.TenantID).Scan(&included, &excluded)
+	if err != nil {
+		return nil, fmt.Errorf("freeze taxonomy history: %w", err)
+	}
+
+	if _, err := transaction.Exec(ctx, `UPDATE taxonomy_classification_jobs SET record_count=$3,excluded_count=$4,cutoff=clock_timestamp()
+   WHERE id=$1 AND tenant_id=$2`, id, run.TenantID, included, excluded); err != nil {
+		return nil, fmt.Errorf("save taxonomy history cutoff: %w", err)
+	}
+
+	if err := freezeTaxonomyDiscoverySample(ctx, transaction, run.TenantID, id, run.ID, included); err != nil {
+		return nil, err
+	}
+
+	saved, err := scanClassificationJob(transaction.QueryRow(ctx, classificationJobSelect+` WHERE tenant_id=$1 AND id=$2`, run.TenantID, id))
+	if err != nil {
+		return nil, fmt.Errorf("read created history job: %w", err)
+	}
+
+	return saved, nil
+}

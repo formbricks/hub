@@ -24,9 +24,12 @@ type TaxonomyClassificationDispatcher struct {
 type TaxonomyDispatchRepository interface {
 	ListRunnableClassificationJobs(ctx context.Context) ([]models.TaxonomyRunnableJob, error)
 	ListIncomingClassificationTenants(ctx context.Context) ([]string, error)
+	ListDueWeeklyClassificationTenants(ctx context.Context) ([]string, error)
 	FindRunnableIncomingClassificationJob(ctx context.Context, tenantID string) (*models.TaxonomyRunnableJob, error)
 	PrepareIncomingJob(ctx context.Context, tenantID string) (*models.TaxonomyJob, error)
+	PrepareWeeklyJob(ctx context.Context, tenantID string) (*models.TaxonomyJob, error)
 	DeferIncomingClassification(ctx context.Context, tenantID string, expectedRunID uuid.UUID) (time.Time, error)
+	DeferWeeklyClassification(ctx context.Context, tenantID string, expectedRunID uuid.UUID) (time.Time, error)
 }
 
 // NewTaxonomyClassificationDispatcher creates the worker's level-triggered scheduling boundary.
@@ -54,6 +57,15 @@ func (d *TaxonomyClassificationDispatcher) Sweep(ctx context.Context) (int, erro
 
 	for _, tenantID := range tenants {
 		d.prepareIncoming(ctx, tenantID)
+	}
+
+	weekly, err := d.repository.ListDueWeeklyClassificationTenants(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("read weekly taxonomy candidates: %w", err)
+	}
+
+	for _, tenantID := range weekly {
+		d.prepareWeekly(ctx, tenantID)
 	}
 
 	jobs, err := d.repository.ListRunnableClassificationJobs(ctx)
@@ -90,27 +102,47 @@ func (d *TaxonomyClassificationDispatcher) DispatchTenant(ctx context.Context, t
 	return d.enqueue(ctx, []models.TaxonomyRunnableJob{*job})
 }
 
+type taxonomyAutomaticAdmission struct {
+	kind       string
+	prepare    func(context.Context, string) (*models.TaxonomyJob, error)
+	deferRetry func(context.Context, string, uuid.UUID) (time.Time, error)
+}
+
 func (d *TaxonomyClassificationDispatcher) prepareIncoming(ctx context.Context, tenantID string) {
-	if _, err := d.repository.PrepareIncomingJob(ctx, tenantID); err != nil {
+	d.prepareAutomatic(ctx, tenantID, taxonomyAutomaticAdmission{
+		kind: "incoming", prepare: d.repository.PrepareIncomingJob, deferRetry: d.repository.DeferIncomingClassification,
+	})
+}
+
+func (d *TaxonomyClassificationDispatcher) prepareWeekly(ctx context.Context, tenantID string) {
+	d.prepareAutomatic(ctx, tenantID, taxonomyAutomaticAdmission{
+		kind: "weekly", prepare: d.repository.PrepareWeeklyJob, deferRetry: d.repository.DeferWeeklyClassification,
+	})
+}
+
+func (d *TaxonomyClassificationDispatcher) prepareAutomatic(ctx context.Context, tenantID string,
+	admission taxonomyAutomaticAdmission,
+) {
+	if _, err := admission.prepare(ctx, tenantID); err != nil {
 		if errors.Is(err, huberrors.ErrTenantWriteConflict) || errors.Is(err, huberrors.ErrConflict) {
 			return
 		}
 
 		var snapshot *huberrors.TaxonomyAdmissionError
 		if !errors.As(err, &snapshot) {
-			slog.ErrorContext(ctx, "taxonomy incoming admission failed before a snapshot was observed",
-				"tenant_id", tenantID, "category", "admission_unavailable")
+			slog.ErrorContext(ctx, "taxonomy automatic admission failed before a snapshot was observed",
+				"tenant_id", tenantID, "kind", admission.kind, "category", "admission_unavailable")
 
 			return
 		}
 
-		next, retryErr := d.repository.DeferIncomingClassification(ctx, tenantID, snapshot.RunID)
+		next, retryErr := admission.deferRetry(ctx, tenantID, snapshot.RunID)
 		if retryErr != nil {
-			slog.ErrorContext(ctx, "taxonomy incoming admission retry could not be saved",
-				"tenant_id", tenantID, "run_id", snapshot.RunID, "category", "retry_state_unavailable")
+			slog.ErrorContext(ctx, "taxonomy automatic admission retry could not be saved",
+				"tenant_id", tenantID, "kind", admission.kind, "run_id", snapshot.RunID, "category", "retry_state_unavailable")
 		} else if !next.IsZero() {
-			slog.WarnContext(ctx, "taxonomy incoming admission deferred",
-				"tenant_id", tenantID, "run_id", snapshot.RunID, "category", "snapshot_unavailable", "next_attempt_at", next)
+			slog.WarnContext(ctx, "taxonomy automatic admission deferred",
+				"tenant_id", tenantID, "kind", admission.kind, "run_id", snapshot.RunID, "category", "snapshot_unavailable", "next_attempt_at", next)
 		}
 		// One dataset's failure must not block other admissions or recovery of committed jobs.
 		return

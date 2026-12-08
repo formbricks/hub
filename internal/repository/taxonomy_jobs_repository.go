@@ -127,61 +127,14 @@ func (r *TaxonomyJobsRepository) CreateRefresh(ctx context.Context, req models.C
 			return fmt.Errorf("read active Refresh: %w", readErr)
 		}
 
-		document, _, err := applied.Document.CanonicalContent()
+		result, err = createTaxonomyHistoryJob(ctx, transaction, run, taxonomyHistoryJobInput{
+			treeID: rootID, kind: "refresh", actorID: req.ActorID, applied: applied,
+		})
 		if err != nil {
-			return errStoredTaxonomyContextInvalid
-		}
-
-		id := uuid.New()
-		if _, err := transaction.Exec(ctx, `INSERT INTO taxonomy_classification_jobs
-   (id,tenant_id,run_id,tree_id,tree_revision,tree_hash,kind,actor_id,
-    configuration_revision,graph_id,graph_revision,context_document)
-   VALUES($1,$2,$3,$4,$5,taxonomy_classification_tree_hash($3),'refresh',$6,$7,$8,$9,$10::jsonb)`,
-			id, req.TenantID, run.ID, rootID, run.CurationRevision, req.ActorID,
-			applied.ConfigurationRevision, applied.GraphID, applied.GraphRevision, document); err != nil {
-			return fmt.Errorf("create durable Refresh: %w", err)
-		}
-
-		if err := recordClassificationJobRequest(ctx, transaction, req.TenantID, req.MutationID, id, requestHash); err != nil {
 			return err
 		}
 
-		var included, excluded int64
-		// One SQL snapshot counts original answers and exclusions, with source locks held only until commit.
-		// No provider work runs here, and no raw answer text is copied to staging.
-		err = transaction.QueryRow(ctx, `WITH inputs AS MATERIALIZED (
-   SELECT fr.id,`+taxonomyEligibleOriginalTextSQL+` IS NOT NULL AS eligible,
-    CASE WHEN `+taxonomyEligibleOriginalTextSQL+` IS NOT NULL
-     THEN encode(sha256(convert_to(`+taxonomyOriginalAnswerTextSQL+`,'UTF8')),'hex') END AS source_hash,
-    CASE WHEN `+taxonomyEligibleOriginalTextSQL+` IS NOT NULL THEN taxonomy_classification_input_hash(fr) END AS input_hash,
-    (SELECT change.version FROM taxonomy_classification_changes change
-     WHERE change.tenant_id=fr.tenant_id AND change.feedback_record_id=fr.id) AS change_version
-   FROM feedback_records fr WHERE fr.tenant_id=$2 FOR SHARE
-  ), frozen AS (
-   INSERT INTO taxonomy_classification_inputs(job_id,tenant_id,feedback_record_id,source_hash,input_hash,change_version)
-   SELECT $1,$2,id,source_hash,input_hash,change_version FROM inputs WHERE eligible RETURNING feedback_record_id
-  ) SELECT (SELECT count(*) FROM frozen),(SELECT count(*) FROM inputs WHERE NOT eligible)`, id, req.TenantID).Scan(&included, &excluded)
-		if err != nil {
-			return fmt.Errorf("freeze Refresh history: %w", err)
-		}
-
-		if _, err := transaction.Exec(ctx, `UPDATE taxonomy_classification_jobs SET record_count=$3,excluded_count=$4,cutoff=clock_timestamp()
-   WHERE id=$1 AND tenant_id=$2`, id, req.TenantID, included, excluded); err != nil {
-			return fmt.Errorf("save Refresh cutoff: %w", err)
-		}
-
-		if err := freezeTaxonomyDiscoverySample(ctx, transaction, req.TenantID, id, run.ID, included); err != nil {
-			return err
-		}
-
-		saved, err := scanClassificationJob(transaction.QueryRow(ctx, classificationJobSelect+` WHERE tenant_id=$1 AND id=$2`, req.TenantID, id))
-		if err != nil {
-			return fmt.Errorf("read created Refresh: %w", err)
-		}
-
-		result = saved
-
-		return nil
+		return recordClassificationJobRequest(ctx, transaction, req.TenantID, req.MutationID, result.ID, requestHash)
 	})
 	if err != nil {
 		return nil, err

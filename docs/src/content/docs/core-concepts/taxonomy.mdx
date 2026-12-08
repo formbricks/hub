@@ -312,6 +312,34 @@ The retry state is durable, contains identities and a safe failure category only
 and is cleared after successful admission or erasure of its tree/configuration.
 Logs include the dataset and next retry time without source or provider error text.
 
+## Weekly topic additions
+
+The same automation switch enables weekly discovery for a live directory tree.
+The first update is due seven days after activation. The minute-based recovery
+sweep admits one finite discovery and full-history classification snapshot, then
+records its next due time seven days later. Concurrent schedulers cannot admit
+the same interval. An open Refresh or weekly job defers admission; incoming
+classification can continue between its batches.
+
+Weekly work uses the last complete applied business context, including empty
+context before the first successful delivery. A failed context delivery does not
+pause classification. Like Refresh, discovery preserves curation and existing
+assignments, checks retired meanings, and publishes supported topics and links
+together. A changed snapshot becomes stale and retries after one minute. Pausing
+before completion retains the due interval for re-enabling. Exhausted provider
+retries retain the published result and visible failure state; manual Refresh
+remains available.
+
+`GET /v1/taxonomy/weekly-additions?tenant_id=dataset-id` supplies the on-page notice.
+It returns `job_id`, `tree_id`, `completed_at`, `topics` (current visible IDs and
+names) and `next_after`. Pending, failed and stale work is excluded. Removed
+topics disappear and a replacement tree does not inherit an old notice. The
+default page size is 20, with `limit` from 1 to 100. Continue with both the
+returned `job_id` and `next_after` as `after`; `409` means reload the first page.
+No completed weekly job returns null publication metadata and an empty list.
+The response never includes answer text, proposal evidence or private staging.
+External notifications are not sent.
+
 ## Enabling
 
 Taxonomy is available where the **deployment has both embeddings and the taxonomy service configured**:

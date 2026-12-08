@@ -1944,6 +1944,61 @@ paths:
                         application/problem+json:
                             schema:
                                 $ref: '#/components/schemas/ErrorModel'
+    /v1/taxonomy/weekly-additions:
+        get:
+            tags: [Taxonomy]
+            summary: List published weekly topic additions
+            description: |
+                Returns current visible topic names from the latest completed weekly job on the live directory tree.
+                Pending, failed and stale work never appears. Original answers and discovery support are excluded.
+                Continue using both job_id and next_after as after; a newer publication or replacement tree returns 409.
+                An empty dataset or one with no completed weekly job returns null publication metadata and an empty topics array.
+            operationId: get-taxonomy-weekly-additions
+            parameters:
+                - $ref: '#/components/parameters/FeedbackRecordsTenantId'
+                - name: job_id
+                  in: query
+                  description: Publication identity from the first page; required when after is supplied.
+                  schema: {type: string, format: uuid}
+                - name: after
+                  in: query
+                  description: The preceding page's next_after value.
+                  schema: {type: string, format: uuid}
+                - name: limit
+                  in: query
+                  schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+            responses:
+                "200":
+                    description: A bounded page of published topic names.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/TaxonomyWeeklyAdditionsOutputBody'
+                "400":
+                    description: Missing tenant, invalid paging fields or an unknown query parameter.
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "401":
+                    description: Missing or invalid API key.
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "409":
+                    description: The weekly publication changed; reload the first page.
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "503":
+                    description: Taxonomy reads are not configured.
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                default:
+                    description: Unexpected error.
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
     /v1/taxonomy/refresh:
         post:
             tags: [Taxonomy]
@@ -3745,6 +3800,31 @@ components:
                 created_at: {type: string, format: date-time}
                 updated_at: {type: string, format: date-time}
             required: [id, tenant_id, kind, state, phase, discovery_record_count, discovery_completed_count, discovery_candidate_count, tree_id, tree_revision, context, record_count, completed_count, failed_count, excluded_count, reason, cutoff, created_at, updated_at]
+        TaxonomyWeeklyAdditions:
+            type: object
+            additionalProperties: false
+            properties:
+                job_id: {type: [string, 'null'], format: uuid}
+                tree_id: {type: [string, 'null'], format: uuid}
+                completed_at: {type: [string, 'null'], format: date-time}
+                topics:
+                    type: array
+                    maxItems: 100
+                    items:
+                        type: object
+                        additionalProperties: false
+                        properties:
+                            id: {type: string, format: uuid}
+                            label: {type: string}
+                        required: [id, label]
+                next_after: {type: [string, 'null'], format: uuid}
+            required: [job_id, tree_id, completed_at, topics, next_after]
+        TaxonomyWeeklyAdditionsOutputBody:
+            type: object
+            additionalProperties: false
+            properties:
+                data: {$ref: '#/components/schemas/TaxonomyWeeklyAdditions'}
+            required: [data]
         TaxonomyJobOutputBody:
             type: object
             additionalProperties: false
