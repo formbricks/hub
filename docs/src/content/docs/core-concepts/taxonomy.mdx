@@ -1,28 +1,37 @@
 ---
 title: Taxonomy
-description: Hub can organize open-text feedback into a hierarchy of topics and subtopics by clustering semantically similar records, so you can browse and quantify what people are talking about without manual tagging.
+description: Generate, curate and classify eligible original feedback into a shared hierarchy of topics and subtopics.
 ---
 
 import { Aside } from "@astrojs/starlight/components";
 
-A **taxonomy** turns a pile of open-text feedback into a browsable tree of topics and subtopics. Hub embeds each record that carries text, hands the vectors to a clustering service, and stores the result as a tree of **nodes** you can read, edit, and count against — so you can see _what_ people are talking about, and _how much_, without tagging anything by hand.
-
-Taxonomies are generated on demand as **runs**. A run reads a defined slice of feedback, produces a tree, and — once it succeeds — becomes the **active** tree for that slice until a newer run replaces it.
+A **taxonomy** organizes eligible original feedback into a shared hierarchy of topics and subtopics.
+An answer can match several supported topics. Renames change future matching vocabulary while retaining
+established assignments; Refresh adds supported assignments and topics without replacing the live tree.
 
 <Aside type="note">
-  Taxonomy is additive and asynchronous. Generating a taxonomy never changes the
-  underlying [feedback records](/core-concepts/data-model), and a run is
-  computed in the background — you create it, then poll its status until it
-  succeeds.
+  Taxonomy runs asynchronously and never edits the underlying feedback records. Original written
+  answers are the evidence; translated text and embeddings can help retrieval but do not replace them.
 </Aside>
 
 ## How it works
 
-1. **Embeddings first.** Taxonomy uses its own embeddings, made with the same provider as [semantic search](/guides/hub-self-hosted-embeddings) but from the record's translation where it has one, and stored under their own model key (`taxonomy:<EMBEDDING_MODEL>:translated-v1` unless `TAXONOMY_EMBEDDING_MODEL` sets another). Search vectors do not count. Only eligible respondent-written answers participate: open text, authoritative Other write-ins, and imported/API fields explicitly mapped as text. Canned choice, matrix and ranking labels and ambiguous historical write-ins are excluded. Ranking Other uses its stored free text. So a deployment must have embeddings configured, and the records must already have taxonomy embeddings. When the worker has `EMBEDDING_RECONCILE_ENABLED=true`, an embedding provider and `TAXONOMY_SERVICE_URL`, a periodic sweep re-queues any of these records whose embedding is missing, or was computed from text (or a translation) the record no longer has. That includes ones whose attempts ran out on a transient provider error, once `EMBEDDING_RECONCILE_RETRY_AFTER_SECONDS` has passed. Records the provider rejected outright are not retried until the record is written again. See [Embedding repair](/reference/environment-variables#embedding-repair).
-2. **Clustering.** When you start a run, Hub sends the in-scope records and their embeddings to the standalone taxonomy service, which groups semantically similar feedback into clusters.
-3. **Tree.** Hub stores the returned clusters as a tree of nodes — a root, intermediate **topics**, and leaf **subtopics** — and marks the run active for its scope.
+1. **Freeze eligible originals.** Directory generation requires 200 eligible original answers: open text,
+   authoritative Other write-ins and imported/API fields explicitly mapped as text. Canned choice,
+   matrix and ranking labels, and ambiguous historical write-ins, are excluded. Ranking Other uses
+   its stored free text. Counts and admission do not depend on embedding readiness.
+2. **Discover and classify.** Hub queues bounded discovery against a private empty vocabulary, then
+   classifies all frozen originals. The discovery sample is capped at 10,000 originals; classification
+   covers the frozen membership. The last complete applied business context is frozen with the job;
+   a failed context delivery does not block generation.
+3. **Publish together.** The private tree stays unavailable through tree, topic and assignment reads
+   until every remaining input completes. Nodes, assignments, successful status and routing become
+   visible in one transaction. Failures remain visible in job/run progress and never publish an empty
+   fallback. A replacement worker can resume the same durable job after a restart.
 
-The compute happens off the ingestion path in a separate service, so creating feedback is never slowed down by taxonomy.
+Legacy field-scoped generation continues to use taxonomy embeddings and its existing clustering flow.
+Those embeddings have their own model key (`taxonomy:<EMBEDDING_MODEL>:translated-v1` by default);
+search vectors do not count toward legacy readiness. See [Embedding repair](/reference/environment-variables#embedding-repair).
 
 ## Runs and their lifecycle
 
@@ -36,9 +45,9 @@ A run is created for a [scope](#scope) with `POST /v1/taxonomy/runs` and moves t
 | `failed`    | The run ended with an error (with a machine-readable failure code). |
 | `canceled`  | Reserved for future user/operator cancellation.                     |
 
-Allowed transitions are `pending → running | failed | canceled` and `running → succeeded | failed | canceled`; terminal states are never overwritten. Not having enough input, or the service being unavailable, surface as a `failed` run with a failure code rather than a separate status.
+Allowed transitions are `pending → running | failed | canceled` and `running → succeeded | failed | canceled`; terminal states are never overwritten. Admission rejects insufficient input or missing service configuration before creating a run. A processing failure records a failed run and a safe failure code.
 
-Initial generation requires at least 200 eligible original answers as well as the configured embedding-readiness threshold (see [Enabling](#enabling)); below either threshold the request is rejected. Counts refer to original answers, not embeddings or assignment links. Poll `GET /v1/taxonomy/runs/{run_id}` for status, and list history with `GET /v1/taxonomy/runs`.
+Directory initial generation requires at least 200 eligible original answers, independently of embeddings. The run params include `classification_job_id`; poll `GET /v1/taxonomy/jobs/{job_id}?tenant_id=TENANT_ID` for phase, coverage and failure details. Counts refer to original answers, not chunks or assignment links. Poll `GET /v1/taxonomy/runs/{run_id}` for run status, and list history with `GET /v1/taxonomy/runs`. Concurrent duplicate admission returns the same frozen run. A below-threshold request rolls back the private run and job.
 
 ## Scope
 
@@ -47,7 +56,7 @@ A run covers one **scope** — the slice of feedback it reads:
 - **`field`** — the feedback for a single `field_id` (for example, one survey question), optionally narrowed by `source_type` / `source_id`.
 - **`directory`** — all open-text feedback for the tenant, across sources and fields.
 
-Each scope has at most one **active** taxonomy at a time. Fetch it with `GET /v1/taxonomy/runs/active/tree`; a fresh successful run for the same scope replaces the previous active tree. Use `GET /v1/taxonomy/fields` to discover which fields have enough embedded feedback to be worth a run.
+Each scope has at most one **active** taxonomy at a time. Fetch it with `GET /v1/taxonomy/runs/active/tree`. Directory initial generation rejects an existing live tree; replacements belong to the application's Start over lifecycle. Legacy field generation retains its existing replacement behavior. `GET /v1/taxonomy/fields` reports eligible-original and embedding counts even when embeddings are disabled.
 
 ## The tree
 
@@ -342,13 +351,19 @@ External notifications are not sent.
 
 ## Enabling
 
-Taxonomy is available where the **deployment has both embeddings and the taxonomy service configured**:
+Directory generation and durable classification require `TAXONOMY_SERVICE_URL` and
+`TAXONOMY_SERVICE_TOKEN` on the API and worker. The worker recovery sweep discovers admitted jobs
+on startup and every minute; admission does not rely on an in-memory API callback.
 
-- Embeddings must be on — set `EMBEDDING_PROVIDER` + `EMBEDDING_MODEL` (see [Environment Variables](/reference/environment-variables#embeddings)); records are embedded before they can be clustered.
-- The clustering service must be reachable — set `TAXONOMY_SERVICE_URL`, `TAXONOMY_SERVICE_TOKEN`, and `HUB_INTERNAL_API_TOKEN` (see [Environment Variables](/reference/environment-variables#taxonomy)).
-- `TAXONOMY_MIN_EMBEDDED_RECORDS` (default `20`) sets the embedding-readiness threshold. It does not relax the 200 eligible-original-answer gate.
+Legacy field generation additionally needs `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL` and
+`HUB_INTERNAL_API_TOKEN`. `TAXONOMY_MIN_EMBEDDED_RECORDS` (default `20`) applies to that legacy
+embedding-readiness check; it does not relax the 200-original threshold or gate directory generation.
+See [Environment Variables](/reference/environment-variables#taxonomy).
 
-With the service unconfigured, or embeddings off, the taxonomy endpoints report that the feature is unavailable.
+Legacy input, result, failure and heartbeat callbacks reject durable generation runs with `409`.
+Their progress belongs to the classification job's leases, checkpoints and bounded retries; the
+legacy stale-run reaper does not expire them. Migration 045 must be applied before admitting initial
+jobs. Downgrade refuses while initial jobs remain, so drain them before reverting the migration.
 
 ## Next Steps
 

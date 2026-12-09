@@ -23,7 +23,7 @@ func NewTaxonomyJobsRepository(db *pgxpool.Pool) *TaxonomyJobsRepository {
 	return &TaxonomyJobsRepository{db: db}
 }
 
-const classificationJobSelect = `SELECT id,tenant_id,kind,state,phase,
+const classificationJobSelect = `SELECT id,tenant_id,run_id,kind,state,phase,
  discovery_record_count,discovery_completed_count,discovery_candidate_count,tree_id,tree_revision,
  graph_id,graph_revision,configuration_revision,record_count,completed_count,failed_count,excluded_count,
  reason,cutoff,created_at,updated_at FROM taxonomy_classification_jobs`
@@ -32,7 +32,7 @@ func scanClassificationJob(row pgx.Row) (*models.TaxonomyJob, error) {
 	var result models.TaxonomyJob
 
 	j := &result
-	if err := row.Scan(&j.ID, &j.TenantID, &j.Kind, &j.State, &j.Phase,
+	if err := row.Scan(&j.ID, &j.TenantID, &j.RunID, &j.Kind, &j.State, &j.Phase,
 		&j.DiscoveryRecordCount, &j.DiscoveryCompletedCount, &j.DiscoveryCandidateCount, &j.TreeID, &j.TreeRevision,
 		&j.Context.GraphID, &j.Context.Revision, &j.Context.ConfigurationRevision,
 		&j.RecordCount, &j.CompletedCount, &j.FailedCount, &j.ExcludedCount, &j.Reason,

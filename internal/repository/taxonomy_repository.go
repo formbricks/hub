@@ -430,6 +430,7 @@ func (r *TaxonomyRepository) FailRunIfStale(
 			  AND tenant_id = $2
 			  AND status IN ('pending', 'running')
 			  AND updated_at < $5
+			  AND COALESCE(params->>'generation_mode','') = ''
 			RETURNING finished_at`,
 			runID, tenantID, message, nullableFailureCode(errorCode), cutoff,
 		).Scan(&terminalTime)
@@ -498,7 +499,8 @@ func (r *TaxonomyRepository) FailStuckRuns(
 		SELECT id, tenant_id, scope_type, source_type, source_id, field_id, started_at, created_at
 		FROM taxonomy_runs
 		WHERE status IN ('pending', 'running')
-		  AND updated_at < $1`,
+		  AND updated_at < $1
+		  AND COALESCE(params->>'generation_mode','') = ''`,
 		cutoff,
 	)
 	if err != nil {
@@ -571,6 +573,10 @@ func (r *TaxonomyRepository) GetRunForInternalService(
 		}
 
 		return nil, fmt.Errorf("get taxonomy run: %w", err)
+	}
+
+	if jsonutil.ObjectString(run.Params, "generation_mode") != "" {
+		return nil, huberrors.NewConflictError("this run is owned by durable topic processing; use its job progress")
 	}
 
 	return run, nil
@@ -931,6 +937,10 @@ func storeResultAndActivateInTx(
 		return nil, fmt.Errorf("lock taxonomy run: %w", err)
 	}
 
+	if jsonutil.ObjectString(run.Params, "generation_mode") != "" {
+		return nil, huberrors.NewConflictError("this run is owned by durable topic processing; use its job progress")
+	}
+
 	if run.Status == models.TaxonomyRunStatusSucceeded && taxonomyResultDigestsMatch(run.Metrics, req.Metrics) {
 		return run, nil
 	}
@@ -1254,6 +1264,15 @@ func (r *TaxonomyRepository) GetTree(
 	run, err := r.GetRunForTenant(ctx, runID, tenantID)
 	if err != nil {
 		return nil, err
+	}
+
+	private, err := isPrivateTaxonomyGeneration(run)
+	if err != nil {
+		return nil, err
+	}
+
+	if private {
+		return nil, huberrors.NewNotFoundError("taxonomy_tree", "taxonomy tree not found")
 	}
 
 	nodes, err := r.listVisibleNodes(ctx, runID)

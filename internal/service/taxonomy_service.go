@@ -41,8 +41,6 @@ const (
 	percentageScale                  = 100.0
 )
 
-const directoryTaxonomyFieldLabel = "All feedback"
-
 // TaxonomyRepository persists taxonomy run state and generated artifacts.
 type TaxonomyRepository interface { //nolint:interfacebloat // taxonomy service coordinates one cohesive repository boundary.
 	GetAppliedContext(ctx context.Context, tenantID string) (*models.TaxonomyAppliedContext, error)
@@ -106,6 +104,7 @@ type TaxonomyRunStarter interface {
 // TaxonomyService coordinates taxonomy run lifecycle and edits.
 type TaxonomyService struct {
 	repo                  TaxonomyRepository
+	generationJobs        TaxonomyGenerationJobs
 	starter               TaxonomyRunStarter
 	embeddingModel        string
 	minimumEmbeddingCount int
@@ -116,6 +115,7 @@ type TaxonomyService struct {
 // NewTaxonomyServiceParams configures a TaxonomyService.
 type NewTaxonomyServiceParams struct {
 	Repo                  TaxonomyRepository
+	GenerationJobs        TaxonomyGenerationJobs
 	Starter               TaxonomyRunStarter
 	EmbeddingModel        string
 	MinimumEmbeddingCount int
@@ -138,6 +138,7 @@ func NewTaxonomyService(params NewTaxonomyServiceParams) *TaxonomyService {
 
 	return &TaxonomyService{
 		repo:                  params.Repo,
+		generationJobs:        params.GenerationJobs,
 		starter:               params.Starter,
 		embeddingModel:        strings.TrimSpace(params.EmbeddingModel),
 		minimumEmbeddingCount: minimumEmbeddingCount,
@@ -151,10 +152,6 @@ func (s *TaxonomyService) ListFieldOptions(
 	ctx context.Context,
 	tenantID string,
 ) (*models.TaxonomyFieldsResponse, error) {
-	if s.embeddingModel == "" {
-		return nil, ErrTaxonomyEmbeddingsNotConfigured
-	}
-
 	normalizedTenantID, err := normalizeRequiredTenantIDValue(tenantID)
 	if err != nil {
 		return nil, err
@@ -173,10 +170,6 @@ func (s *TaxonomyService) StartManualRun(
 	ctx context.Context,
 	req models.CreateTaxonomyRunRequest,
 ) (*models.CreateTaxonomyRunResponse, error) {
-	if s.embeddingModel == "" {
-		return nil, ErrTaxonomyEmbeddingsNotConfigured
-	}
-
 	if s.starter == nil {
 		return nil, ErrTaxonomyServiceNotConfigured
 	}
@@ -184,6 +177,14 @@ func (s *TaxonomyService) StartManualRun(
 	scope, err := normalizeTaxonomyScope(req.TaxonomyScope)
 	if err != nil {
 		return nil, err
+	}
+
+	if scope.ScopeType == models.TaxonomyScopeTypeDirectory {
+		return s.startInitialGeneration(ctx, scope, req.ActorID, req.FieldLabel)
+	}
+
+	if s.embeddingModel == "" {
+		return nil, ErrTaxonomyEmbeddingsNotConfigured
 	}
 
 	recordCount, embeddingCount, discoveredFieldLabel, err := s.repo.CountScopeInput(ctx, scope, s.embeddingModel)
@@ -226,11 +227,6 @@ func (s *TaxonomyService) StartManualRun(
 	if fieldLabel != nil {
 		trimmed := strings.TrimSpace(*fieldLabel)
 		fieldLabel = &trimmed
-	}
-
-	if (fieldLabel == nil || *fieldLabel == "") && scope.ScopeType == models.TaxonomyScopeTypeDirectory {
-		label := directoryTaxonomyFieldLabel
-		fieldLabel = &label
 	}
 
 	if fieldLabel == nil {

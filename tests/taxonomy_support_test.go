@@ -165,6 +165,7 @@ func setupTaxonomyAPIServer(t *testing.T, options ...taxonomyAPIServerOption) *t
 
 	taxonomyService := service.NewTaxonomyService(service.NewTaxonomyServiceParams{
 		Repo:                  repo,
+		GenerationJobs:        repository.NewTaxonomyJobsRepository(db),
 		Starter:               runStarter,
 		EmbeddingModel:        serverConfig.embeddingModel,
 		MinimumEmbeddingCount: taxonomyMinEmbeddedRecords,

@@ -653,10 +653,10 @@ func TestTaxonomyAPI_CreateRun(t *testing.T) {
 	})
 }
 
-// TestTaxonomyAPI_ServiceAvailability locks in the documented 503 contracts when Hub
-// embeddings or the external taxonomy compute service are not configured.
+// TestTaxonomyAPI_ServiceAvailability keeps counts independent of embedding configuration,
+// while legacy embedding input and external compute retain their availability guards.
 func TestTaxonomyAPI_ServiceAvailability(t *testing.T) {
-	t.Run("missing embedding model rejects public and internal input endpoints", func(t *testing.T) {
+	t.Run("missing embedding model permits counts but rejects legacy internal input", func(t *testing.T) {
 		harness := setupTaxonomyAPIServer(t, withTaxonomyEmbeddingModel(""))
 		ctx := context.Background()
 		scope := uniqueTaxonomyScope("tax-api-unconfigured-embeddings")
@@ -667,8 +667,10 @@ func TestTaxonomyAPI_ServiceAvailability(t *testing.T) {
 			"/v1/taxonomy/fields",
 			url.Values{"tenant_id": {scope.TenantID}},
 		)
-		requestTaxonomyProblem(ctx, t, http.MethodGet, fieldsURL, harness.apiKey, nil,
-			http.StatusServiceUnavailable, response.CodeServiceUnavailable, response.ProblemTypeServiceUnavailable)
+
+		var fields models.TaxonomyFieldsResponse
+		requestTaxonomyJSON(ctx, t, http.MethodGet, fieldsURL, harness.apiKey, nil, http.StatusOK, &fields)
+		require.Empty(t, fields.Data)
 
 		inputURL := harness.server.URL + "/internal/v1/taxonomy/runs/" + runID.String() + "/input"
 		requestTaxonomyProblem(ctx, t, http.MethodGet, inputURL, harness.internalToken, nil,

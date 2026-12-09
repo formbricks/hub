@@ -97,7 +97,23 @@ func (r *TaxonomyJobsRepository) ClaimClassificationBatch(ctx context.Context, t
 func lockClassificationJob(ctx context.Context, transaction tenantWriteTx, tenantID string,
 	jobID uuid.UUID,
 ) (*models.TaxonomyJob, *models.TaxonomyRun, error) {
-	run, err := lockActiveCuratedRun(ctx, transaction, tenantID)
+	observed, err := scanClassificationJob(transaction.QueryRow(ctx, classificationJobSelect+`
+ WHERE tenant_id=$1 AND id=$2`, tenantID, jobID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, huberrors.NewNotFoundError("taxonomy_job", "taxonomy job not found")
+	}
+
+	if err != nil {
+		return nil, nil, fmt.Errorf("read taxonomy job receiving run: %w", err)
+	}
+
+	var run *models.TaxonomyRun
+	if observed.Kind == "initial" {
+		run, err = lockInitialGenerationRun(ctx, transaction, observed)
+	} else {
+		run, err = lockActiveCuratedRun(ctx, transaction, tenantID)
+	}
+
 	if err != nil {
 		return nil, nil, err
 	}
@@ -138,8 +154,11 @@ func classificationSnapshotCurrent(ctx context.Context, transaction tenantWriteT
  AND NOT EXISTS(SELECT 1 FROM taxonomy_discovery_candidates WHERE job_id=$6 AND tenant_id=$1 AND discarded)
  AND (SELECT discovery_tree_hash IS NULL OR discovery_tree_hash=taxonomy_discovery_tree_hash($6)
  FROM taxonomy_classification_jobs WHERE id=$6 AND tenant_id=$1)
+ AND ($7::text<>'initial' OR (status='running' AND params->>'generation_mode'='initial'
+ AND NOT params ? 'generation_published_at' AND NOT EXISTS(SELECT 1 FROM taxonomy_active_runs active
+ WHERE active.tenant_id=$1 AND active.scope_type='directory' AND active.source_type='' AND active.source_id='' AND active.field_id='')))
  FROM taxonomy_runs WHERE tenant_id=$1 AND id=$2`, job.TenantID, run.ID, job.TreeRevision, job.TreeID,
-		job.Context.ConfigurationRevision, job.ID).Scan(&current)
+		job.Context.ConfigurationRevision, job.ID, job.Kind).Scan(&current)
 	if err != nil {
 		return false, fmt.Errorf("check classification snapshot: %w", err)
 	}
@@ -248,6 +267,10 @@ func setClassificationJobTerminal(ctx context.Context, transaction tenantWriteTx
 	if _, err := transaction.Exec(ctx, `UPDATE taxonomy_classification_jobs SET state=$3,reason=NULLIF($4,''),updated_at=NOW()
  WHERE tenant_id=$1 AND id=$2`, job.TenantID, job.ID, state, reason); err != nil {
 		return fmt.Errorf("finish taxonomy job: %w", err)
+	}
+
+	if err := finishInitialGenerationFailure(ctx, transaction, job, state); err != nil {
+		return err
 	}
 
 	if state == "stale" && job.Kind == "incoming" {

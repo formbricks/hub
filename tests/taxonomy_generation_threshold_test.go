@@ -12,6 +12,7 @@ import (
 	"github.com/formbricks/hub/internal/api/middleware"
 	"github.com/formbricks/hub/internal/api/routes"
 	"github.com/formbricks/hub/internal/models"
+	"github.com/formbricks/hub/internal/repository"
 	"github.com/formbricks/hub/internal/service"
 )
 
@@ -25,6 +26,7 @@ func TestGenerationRequiresTwoHundredEligibleOriginalAnswers(t *testing.T) {
 	svc := service.NewTaxonomyService(service.NewTaxonomyServiceParams{
 		Repo: harness.repo, Starter: harness.starter, EmbeddingModel: taxonomyEmbeddingModel,
 		MinimumEmbeddingCount: 2,
+		GenerationJobs:        repository.NewTaxonomyJobsRepository(harness.db),
 	})
 	mux := http.NewServeMux()
 	routes.RegisterPublicTaxonomy(mux, handlers.NewTaxonomyHandler(handlers.TaxonomyHandlerDependencies{Service: svc, RecordTaxonomy: svc}))
@@ -40,11 +42,16 @@ func TestGenerationRequiresTwoHundredEligibleOriginalAnswers(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, below.StatusCode, "199 originals cannot generate")
 	require.Empty(t, harness.starter.startedRunIDs())
 
+	var rejectedHistory models.ListTaxonomyRunsResponse
+	requestTaxonomyJSON(ctx, t, http.MethodGet, server.URL+"/v1/taxonomy/runs?tenant_id="+scope.TenantID,
+		harness.apiKey, nil, http.StatusOK, &rejectedHistory)
+	require.Empty(t, rejectedHistory.Data, "a below-threshold request must roll back its private run and job")
+
 	seedEmbeddedFeedback(ctx, t, harness, scope, 1)
 
 	atBoundary := doTaxonomyRequest(ctx, t, http.MethodPost, server.URL+"/v1/taxonomy/runs", harness.apiKey, request)
 	defer func() { require.NoError(t, atBoundary.Body.Close()) }()
 
 	require.Equal(t, http.StatusAccepted, atBoundary.StatusCode)
-	require.Len(t, harness.starter.startedRunIDs(), 1)
+	require.Empty(t, harness.starter.startedRunIDs(), "directory generation now uses the durable job queue")
 }

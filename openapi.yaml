@@ -2621,7 +2621,7 @@ paths:
                 Returns the feedback fields that can be used to generate a taxonomy for a tenant, along with the
                 number of eligible original answers and embedded answers available per field scope (source_type, source_id,
                 field_id). A field with no attributed source is exposed under the canonical "no source" bucket
-                (empty source_id). Requires Hub embeddings to be configured; otherwise the endpoint returns 503.
+                (empty source_id). Counts remain available when embeddings are not configured; embedding_count is then zero.
             operationId: list-taxonomy-fields
             parameters:
                 - name: tenant_id
@@ -2655,8 +2655,7 @@ paths:
                                 $ref: '#/components/schemas/ErrorModel'
                 "503":
                     description: |
-                        Service Unavailable – Hub embeddings are not configured, so taxonomy is unavailable
-                        (code `service_unavailable`). Retry once embeddings are enabled.
+                        Service Unavailable – the taxonomy service is not available on this deployment (code `service_unavailable`).
                     content:
                         application/problem+json:
                             schema:
@@ -2760,17 +2759,18 @@ paths:
                 - Taxonomy
             summary: Start a taxonomy run
             description: |
-                Starts a manual taxonomy generation run for a field or directory scope. Hub validates that the
-                scope has at least 200 eligible original answers and enough embedded answers (otherwise returns 400 with an
-                "insufficient data" validation error), creates the run, and hands it to the taxonomy compute
-                service. Omit scope_type for the existing field scope behavior; use scope_type=directory with
-                tenant_id only to generate one taxonomy over all text feedback in the directory.
+                Starts a manual taxonomy generation run with at least 200 eligible original answers.
+                With scope_type=directory and tenant_id only, Hub freezes eligible originals and the last
+                complete applied business context, then queues bounded discovery and classification against
+                a private empty target. Embedding readiness does not gate directory admission. The live tree,
+                nodes and all frozen assignments publish atomically only after successful completion.
+                A live directory tree returns 409; use the application's Start over lifecycle for replacements.
 
-                Idempotent per scope: if a run is already pending or running for the same scope, the existing run
-                is returned with `in_progress: true` (HTTP 200) instead of starting a new one; a newly created run
-                returns HTTP 202 with `in_progress: false`. While a tenant data purge runs for the same tenant_id,
-                the request is rejected with HTTP 409 (code `tenant_write_conflict`) and may be retried. Requires
-                Hub embeddings and the taxonomy service to be configured; otherwise returns 503.
+                Omit scope_type for legacy field generation, which also requires the configured embedded-answer
+                threshold and coverage. Both modes require a configured taxonomy service. A duplicate pending
+                or running request returns the existing run with in_progress=true (200); a new durable run
+                returns in_progress=false (202). Run params include classification_job_id for directory job
+                progress. Same-tenant purge rejects admission with 409 (tenant_write_conflict); retry later.
             operationId: create-taxonomy-run
             requestBody:
                 required: true
@@ -2810,7 +2810,7 @@ paths:
                 "400":
                     description: |
                             Bad Request – invalid scope, or insufficient input (no text feedback for the scope, or
-                            fewer embedded records than the configured minimum).
+                            fewer than 200 eligible originals; legacy field generation also checks embedding readiness).
                     content:
                         application/problem+json:
                             schema:
@@ -2829,16 +2829,16 @@ paths:
                                 $ref: '#/components/schemas/ErrorModel'
                 "409":
                     description: |
-                        Conflict – a tenant data purge for the same tenant_id is in progress
-                        (code `tenant_write_conflict`). No run was created; retry later.
+                        Conflict – a live directory tree already exists, or a tenant data purge is in progress
+                        (code `tenant_write_conflict` for purge). No replacement run was created.
                     content:
                         application/problem+json:
                             schema:
                                 $ref: '#/components/schemas/ErrorModel'
                 "503":
                     description: |
-                        Service Unavailable – Hub embeddings or the taxonomy compute service are not configured
-                        or did not accept the run (code `service_unavailable`). Retry later.
+                        Service Unavailable – the taxonomy compute service is not configured, or legacy field
+                        generation lacks embeddings (code `service_unavailable`). Retry later.
                     content:
                         application/problem+json:
                             schema:
@@ -3775,7 +3775,8 @@ components:
             properties:
                 id: {type: string, format: uuid}
                 tenant_id: {type: string}
-                kind: {type: string, enum: [incoming, refresh, weekly]}
+                run_id: {type: string, format: uuid}
+                kind: {type: string, enum: [incoming, refresh, weekly, initial]}
                 state: {type: string, enum: [queued, running, completed, failed, stale, incomplete, unsupported]}
                 phase: {type: string, enum: [discovery, classification]}
                 discovery_record_count: {type: integer, format: int64, minimum: 0, maximum: 10000}
@@ -3799,7 +3800,7 @@ components:
                 cutoff: {type: string, format: date-time}
                 created_at: {type: string, format: date-time}
                 updated_at: {type: string, format: date-time}
-            required: [id, tenant_id, kind, state, phase, discovery_record_count, discovery_completed_count, discovery_candidate_count, tree_id, tree_revision, context, record_count, completed_count, failed_count, excluded_count, reason, cutoff, created_at, updated_at]
+            required: [id, tenant_id, run_id, kind, state, phase, discovery_record_count, discovery_completed_count, discovery_candidate_count, tree_id, tree_revision, context, record_count, completed_count, failed_count, excluded_count, reason, cutoff, created_at, updated_at]
         TaxonomyWeeklyAdditions:
             type: object
             additionalProperties: false

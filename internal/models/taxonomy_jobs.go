@@ -33,6 +33,7 @@ type TaxonomyJobContext struct {
 type TaxonomyJob struct {
 	ID                      uuid.UUID          `json:"id"`
 	TenantID                string             `json:"tenant_id"`
+	RunID                   uuid.UUID          `json:"run_id"`
 	Kind                    string             `json:"kind"`
 	State                   string             `json:"state"`
 	Phase                   string             `json:"phase"`
