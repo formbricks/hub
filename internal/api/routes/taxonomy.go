@@ -23,6 +23,11 @@ type internalTaxonomyRoute struct {
 
 var publicTaxonomyRoutes = []publicTaxonomyRoute{
 	{
+		method: http.MethodGet, path: "/v1/taxonomy/drafts", operationID: "get-current-taxonomy-draft",
+		responseStatuses: []string{"200", "400", "401", "404", "503", "default"},
+		handler:          (*handlers.TaxonomyHandler).GetCurrentDraftReview,
+	},
+	{
 		method: http.MethodPost, path: "/v1/taxonomy/drafts", operationID: "create-taxonomy-draft",
 		responseStatuses: []string{"202", "400", "401", "404", "409", "413", "503", "default"}, handler: (*handlers.TaxonomyHandler).CreateDraft,
 	},

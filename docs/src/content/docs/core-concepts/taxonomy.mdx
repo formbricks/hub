@@ -287,6 +287,12 @@ retry the same mutation ID only with identical input.
 }
 ```
 
+`GET /v1/taxonomy/drafts?tenant_id=dataset-id` recovers the latest undecided draft on the current live
+tree after navigation or from another administrator's browser. It includes failed or stale work so
+its status stays visible; applied and discarded drafts are excluded. No current draft returns `404`.
+This read remains available when compute is disabled and uses the same freshness and private-preview
+rules as the explicit draft read.
+
 `GET /v1/taxonomy/drafts/{draft_id}?tenant_id=dataset-id` returns draft metadata, current job progress,
 `requires_rebuild` and a nullable private `tree`. The preview is available when generation is ready;
 ordinary run history, tree, node counts and node-record endpoints hide unpublished draft IDs.

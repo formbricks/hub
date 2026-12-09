@@ -9,7 +9,7 @@ CREATE TABLE taxonomy_drafts (
  tenant_id VARCHAR(255) NOT NULL CHECK (btrim(tenant_id)<>''),
  run_id UUID NOT NULL,
  base_run_id UUID NOT NULL,
- CHECK (run_id<>base_run_id),
+ CONSTRAINT taxonomy_draft_distinct_runs CHECK (run_id<>base_run_id),
  base_tree_id UUID NOT NULL,
  base_revision BIGINT NOT NULL CHECK (base_revision>0),
  base_hash CHAR(64) NOT NULL CHECK (base_hash ~ '^[a-f0-9]{64}$'),
@@ -28,6 +28,9 @@ CREATE TABLE taxonomy_drafts (
 );
 CREATE UNIQUE INDEX taxonomy_one_open_draft ON taxonomy_drafts(tenant_id)
  WHERE state IN ('building','ready','applying');
+
+CREATE INDEX taxonomy_draft_current_review ON taxonomy_drafts(tenant_id,base_run_id,created_at DESC,id DESC)
+ WHERE state NOT IN ('applied','discarded');
 
 CREATE TABLE taxonomy_draft_requests (
  tenant_id VARCHAR(255) NOT NULL,

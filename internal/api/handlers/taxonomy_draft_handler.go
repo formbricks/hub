@@ -14,6 +14,7 @@ import (
 
 // TaxonomyDraftService is trusted application transport, not an end-user permission authority.
 type TaxonomyDraftService interface {
+	GetCurrentDraftReview(ctx context.Context, tenantID string) (*models.TaxonomyDraftReview, error)
 	CreateDraft(ctx context.Context, request models.CreateTaxonomyDraftRequest) (*models.TaxonomyDraft, error)
 	GetDraftReview(ctx context.Context, tenantID string, id uuid.UUID) (*models.TaxonomyDraftReview, error)
 	ApplyDraft(ctx context.Context, id uuid.UUID, request models.TaxonomyDraftActionRequest) (*models.TaxonomyDraft, error)
@@ -137,4 +138,30 @@ func (h *TaxonomyHandler) mutateDraft(w http.ResponseWriter, r *http.Request, ap
 	}
 
 	response.RespondJSON(w, status, draft)
+}
+
+// GetCurrentDraftReview recovers a tenant's current private review for an authorized application administrator.
+func (h *TaxonomyHandler) GetCurrentDraftReview(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+
+	if err := validation.RejectUnknownQueryParams(r, "tenant_id"); err != nil {
+		response.RespondError(w, r, err)
+
+		return
+	}
+
+	if h.drafts == nil {
+		response.RespondServiceUnavailable(w, r, "Draft processing is not configured.")
+
+		return
+	}
+
+	review, err := h.drafts.GetCurrentDraftReview(r.Context(), r.URL.Query().Get("tenant_id"))
+	if err != nil {
+		respondTaxonomyError(w, r, err)
+
+		return
+	}
+
+	response.RespondJSON(w, http.StatusOK, review)
 }

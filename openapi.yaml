@@ -1945,6 +1945,57 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/ErrorModel'
     /v1/taxonomy/drafts:
+        get:
+            tags: [Taxonomy]
+            summary: Recover the current private Start over draft
+            operationId: get-current-taxonomy-draft
+            description: |
+                Trusted application transport for the organization-admin Start over workflow. Formbricks
+                authorizes organization owners/managers and the dataset entitlement before calling Hub;
+                this lifecycle is not exposed through its public API or MCP tools. Hub requires its service API key.
+                Private draft trees remain unavailable through ordinary run, count and node-record reads.
+                Each draft operation accepts at most 10,000 distinct mutation IDs; identical existing retries
+                remain accepted at the limit. Discard has an independent limit so cancellation remains available.
+                Recovers the latest undecided draft on the current live tree, including failed/stale work.
+                Applied and discarded drafts are excluded. No current or foreign-tenant draft returns 404. requires_rebuild hides previews invalidated by
+                live edits, successfully applied context changes or erased supporting originals. A failed
+                context delivery and later arrivals alone do not invalidate a draft.
+            parameters:
+                - name: tenant_id
+                  in: query
+                  required: true
+                  schema: {type: string, minLength: 1, maxLength: 255}
+            responses:
+                "200":
+                    description: Current draft progress
+                    content:
+                        application/json:
+                            schema: {$ref: '#/components/schemas/TaxonomyDraftReview'}
+                "400":
+                    description: Invalid request
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "401":
+                    description: Invalid service API key
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "404":
+                    description: Draft or reviewed tree not found
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "503":
+                    description: Draft compute is not configured
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "default":
+                    description: Error
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
         post:
             tags: [Taxonomy]
             summary: Build a private Start over draft

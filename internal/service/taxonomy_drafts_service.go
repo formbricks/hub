@@ -12,6 +12,7 @@ import (
 
 // TaxonomyDraftsRepository owns private generation, decisions and atomic routing.
 type TaxonomyDraftsRepository interface {
+	GetCurrentDraftReview(ctx context.Context, tenantID string) (*models.TaxonomyDraftReview, error)
 	CreateDraft(ctx context.Context, input models.CreateTaxonomyDraftInput) (*models.TaxonomyDraft, error)
 	GetDraftReview(ctx context.Context, tenantID string, id uuid.UUID) (*models.TaxonomyDraftReview, error)
 	ApplyDraft(ctx context.Context, id uuid.UUID, request models.TaxonomyDraftActionRequest) (*models.TaxonomyDraft, error)
@@ -130,4 +131,23 @@ func (s *TaxonomyDraftsService) DiscardDraft(
 	}
 
 	return draft, nil
+}
+
+// GetCurrentDraftReview recovers review after navigation without requiring compute or a saved browser ID.
+func (s *TaxonomyDraftsService) GetCurrentDraftReview(ctx context.Context, tenantID string) (*models.TaxonomyDraftReview, error) {
+	if s.repo == nil {
+		return nil, ErrTaxonomyServiceNotConfigured
+	}
+
+	tenant, err := normalizeRequiredTenantIDValue(tenantID)
+	if err != nil {
+		return nil, err
+	}
+
+	review, err := s.repo.GetCurrentDraftReview(ctx, tenant)
+	if err != nil {
+		return nil, fmt.Errorf("read current application draft: %w", err)
+	}
+
+	return review, nil
 }

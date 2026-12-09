@@ -20,14 +20,7 @@ var errDraftRequestNotFound = errors.New("draft request receipt not found")
 func (r *TaxonomyJobsRepository) ApplyDraft(ctx context.Context, draftID uuid.UUID,
 	request models.TaxonomyDraftActionRequest,
 ) (*models.TaxonomyDraft, error) {
-	if err := validateDraftAction(draftID, request); err != nil {
-		return nil, err
-	}
-
-	hash, err := curationRequestHash(struct {
-		DraftID uuid.UUID
-		Request models.TaxonomyDraftActionRequest
-	}{draftID, request})
+	hash, err := draftActionHash(draftID, request)
 	if err != nil {
 		return nil, err
 	}
@@ -35,27 +28,10 @@ func (r *TaxonomyJobsRepository) ApplyDraft(ctx context.Context, draftID uuid.UU
 	var draft *models.TaxonomyDraft
 
 	err = withTenantWritePoolTx(ctx, r.db, []string{request.TenantID}, func(transaction tenantWriteTx) error {
-		if err := lockDraftActionScope(ctx, transaction, request.TenantID); err != nil {
-			return err
-		}
+		var replayed bool
 
-		previous, err := readDraftActionReceipt(ctx, transaction, draftID, request, "apply", hash)
-		if err == nil {
-			draft = previous
-
-			return nil
-		}
-
-		if !errors.Is(err, errDraftRequestNotFound) {
-			return err
-		}
-
-		draft, err = readOwnedDraft(ctx, transaction, request.TenantID, draftID)
-		if err != nil {
-			return err
-		}
-
-		if err := checkDraftReceiptCapacity(ctx, transaction, request.TenantID, draft.ID, "apply"); err != nil {
+		draft, replayed, err = prepareDraftAction(ctx, transaction, draftID, request, "apply", hash)
+		if err != nil || replayed {
 			return err
 		}
 
@@ -241,14 +217,7 @@ func readDraftRoot(ctx context.Context, reader queryer, run *models.TaxonomyRun)
 func (r *TaxonomyJobsRepository) DiscardDraft(ctx context.Context, draftID uuid.UUID,
 	request models.TaxonomyDraftActionRequest,
 ) (*models.TaxonomyDraft, error) {
-	if err := validateDraftAction(draftID, request); err != nil {
-		return nil, err
-	}
-
-	hash, err := curationRequestHash(struct {
-		DraftID uuid.UUID
-		Request models.TaxonomyDraftActionRequest
-	}{draftID, request})
+	hash, err := draftActionHash(draftID, request)
 	if err != nil {
 		return nil, err
 	}
@@ -256,27 +225,10 @@ func (r *TaxonomyJobsRepository) DiscardDraft(ctx context.Context, draftID uuid.
 	var draft *models.TaxonomyDraft
 
 	err = withTenantWritePoolTx(ctx, r.db, []string{request.TenantID}, func(transaction tenantWriteTx) error {
-		if err := lockDraftActionScope(ctx, transaction, request.TenantID); err != nil {
-			return err
-		}
+		var replayed bool
 
-		previous, err := readDraftActionReceipt(ctx, transaction, draftID, request, "discard", hash)
-		if err == nil {
-			draft = previous
-
-			return nil
-		}
-
-		if !errors.Is(err, errDraftRequestNotFound) {
-			return err
-		}
-
-		draft, err = readOwnedDraft(ctx, transaction, request.TenantID, draftID)
-		if err != nil {
-			return err
-		}
-
-		if err := checkDraftReceiptCapacity(ctx, transaction, request.TenantID, draft.ID, "discard"); err != nil {
+		draft, replayed, err = prepareDraftAction(ctx, transaction, draftID, request, "discard", hash)
+		if err != nil || replayed {
 			return err
 		}
 
@@ -344,4 +296,44 @@ func checkDraftReceiptCapacity(ctx context.Context, reader queryer, tenantID str
 	}
 
 	return nil
+}
+
+func draftActionHash(draftID uuid.UUID, request models.TaxonomyDraftActionRequest) (string, error) {
+	if err := validateDraftAction(draftID, request); err != nil {
+		return "", err
+	}
+
+	return curationRequestHash(struct {
+		DraftID uuid.UUID
+		Request models.TaxonomyDraftActionRequest
+	}{draftID, request})
+}
+
+// Every decision resolves identical retries before state checks and capacity limits under the same dataset lock.
+func prepareDraftAction(ctx context.Context, transaction tenantWriteTx, draftID uuid.UUID,
+	request models.TaxonomyDraftActionRequest, operation, hash string,
+) (*models.TaxonomyDraft, bool, error) {
+	if err := lockDraftActionScope(ctx, transaction, request.TenantID); err != nil {
+		return nil, false, err
+	}
+
+	previous, err := readDraftActionReceipt(ctx, transaction, draftID, request, operation, hash)
+	if err == nil {
+		return previous, true, nil
+	}
+
+	if !errors.Is(err, errDraftRequestNotFound) {
+		return nil, false, err
+	}
+
+	draft, err := readOwnedDraft(ctx, transaction, request.TenantID, draftID)
+	if err != nil {
+		return nil, false, err
+	}
+
+	if err := checkDraftReceiptCapacity(ctx, transaction, request.TenantID, draft.ID, operation); err != nil {
+		return nil, false, err
+	}
+
+	return draft, false, nil
 }

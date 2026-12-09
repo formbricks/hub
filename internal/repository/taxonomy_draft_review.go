@@ -31,6 +31,12 @@ func (r *TaxonomyJobsRepository) GetDraftReview(ctx context.Context, tenantID st
 		return nil, fmt.Errorf("read private draft metadata: %w", err)
 	}
 
+	return readDraftReview(ctx, transaction, draft)
+}
+
+func readDraftReview(ctx context.Context, transaction pgx.Tx, draft *models.TaxonomyDraft) (*models.TaxonomyDraftReview, error) {
+	tenantID := draft.TenantID
+
 	job, err := scanClassificationJob(transaction.QueryRow(ctx, classificationJobSelect+` WHERE tenant_id=$1 AND id=$2 AND run_id=$3`,
 		tenantID, draft.JobID, draft.RunID))
 	if err != nil {
@@ -97,4 +103,28 @@ func draftReviewCurrent(ctx context.Context, reader queryer, draft *models.Taxon
 	}
 
 	return current, nil
+}
+
+// GetCurrentDraftReview recovers the latest undecided draft on the current live tree.
+func (r *TaxonomyJobsRepository) GetCurrentDraftReview(ctx context.Context, tenantID string) (*models.TaxonomyDraftReview, error) {
+	transaction, err := r.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, fmt.Errorf("begin current draft review snapshot: %w", err)
+	}
+	defer rollbackQuietly(ctx, transaction, "current draft review rollback failed")
+
+	draft, err := scanTaxonomyDraft(transaction.QueryRow(ctx, taxonomyDraftSelect+`
+ WHERE tenant_id=$1 AND state NOT IN ('applied','discarded') AND base_run_id=(
+  SELECT run_id FROM taxonomy_active_runs WHERE tenant_id=$1 AND scope_type='directory'
+   AND source_type='' AND source_id='' AND field_id='')
+ ORDER BY created_at DESC,id DESC LIMIT 1`, tenantID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, huberrors.NewNotFoundError("taxonomy_draft", "taxonomy draft not found")
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("read current private draft metadata: %w", err)
+	}
+
+	return readDraftReview(ctx, transaction, draft)
 }
