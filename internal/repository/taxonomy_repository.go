@@ -590,7 +590,7 @@ func (r *TaxonomyRepository) GetRunForTenant(
 ) (*models.TaxonomyRun, error) {
 	run, err := queryTaxonomyRun(ctx, r.db, taxonomyRunSelect+`
 		FROM taxonomy_runs
-		WHERE id = $1 AND tenant_id = $2`,
+		WHERE id = $1 AND tenant_id = $2 AND `+taxonomyPublicRunPredicate,
 		runID, tenantID,
 	)
 	if err != nil {
@@ -696,7 +696,7 @@ func (r *TaxonomyRepository) ListRuns(
 		limit = defaultTaxonomyRunsLimit
 	}
 
-	query := taxonomyRunSelect + ` FROM taxonomy_runs WHERE tenant_id = $1`
+	query := taxonomyRunSelect + ` FROM taxonomy_runs WHERE tenant_id = $1` + ` AND ` + taxonomyPublicRunPredicate
 	args := []any{filters.TenantID}
 
 	addFilter := func(column, value string) {
@@ -1642,7 +1642,15 @@ func queryMaterializedRunInputRows(
 }
 
 func (r *TaxonomyRepository) listVisibleNodes(ctx context.Context, runID uuid.UUID) ([]models.TaxonomyNode, error) {
-	rows, err := r.db.Query(ctx, taxonomyNodeSelect+`
+	return listVisibleTaxonomyNodes(ctx, r.db, runID)
+}
+
+type taxonomyNodeReader interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+func listVisibleTaxonomyNodes(ctx context.Context, reader taxonomyNodeReader, runID uuid.UUID) ([]models.TaxonomyNode, error) {
+	rows, err := reader.Query(ctx, taxonomyNodeSelect+`
 		FROM taxonomy_nodes
 		WHERE run_id = $1 AND removed_at IS NULL
 		ORDER BY level, sort_order, id`,
@@ -1838,6 +1846,7 @@ const taxonomyNodeForTenantWhere = `
 		  AND EXISTS (
 		    SELECT 1 FROM taxonomy_runs
 		    WHERE taxonomy_runs.id = taxonomy_nodes.run_id AND taxonomy_runs.tenant_id = $2
+		    AND ` + taxonomyPublicRunPredicate + `
 		  )`
 
 // getNodeForTenant returns a visible taxonomy node addressable by the tenant, or a not-found error.

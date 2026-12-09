@@ -108,9 +108,13 @@ func lockClassificationJob(ctx context.Context, transaction tenantWriteTx, tenan
 	}
 
 	var run *models.TaxonomyRun
-	if observed.Kind == "initial" {
+
+	switch observed.Kind {
+	case "draft", "draft_catchup":
+		run, err = lockDraftGenerationRun(ctx, transaction, observed)
+	case "initial":
 		run, err = lockInitialGenerationRun(ctx, transaction, observed)
-	} else {
+	default:
 		run, err = lockActiveCuratedRun(ctx, transaction, tenantID)
 	}
 
@@ -161,6 +165,13 @@ func classificationSnapshotCurrent(ctx context.Context, transaction tenantWriteT
 		job.Context.ConfigurationRevision, job.ID, job.Kind).Scan(&current)
 	if err != nil {
 		return false, fmt.Errorf("check classification snapshot: %w", err)
+	}
+
+	if current && (job.Kind == "draft" || job.Kind == "draft_catchup") {
+		current, err = draftSnapshotCurrent(ctx, transaction, job, run)
+		if err != nil {
+			return false, err
+		}
 	}
 
 	if !current {
@@ -270,6 +281,10 @@ func setClassificationJobTerminal(ctx context.Context, transaction tenantWriteTx
 	}
 
 	if err := finishInitialGenerationFailure(ctx, transaction, job, state); err != nil {
+		return err
+	}
+
+	if err := finishDraftGenerationFailure(ctx, transaction, job, state); err != nil {
 		return err
 	}
 

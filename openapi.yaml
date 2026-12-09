@@ -1944,6 +1944,262 @@ paths:
                         application/problem+json:
                             schema:
                                 $ref: '#/components/schemas/ErrorModel'
+    /v1/taxonomy/drafts:
+        post:
+            tags: [Taxonomy]
+            summary: Build a private Start over draft
+            operationId: create-taxonomy-draft
+            description: |
+                Trusted application transport for the organization-admin Start over workflow. Formbricks
+                authorizes organization owners/managers and the dataset entitlement before calling Hub;
+                this lifecycle is not exposed through its public API or MCP tools. Hub requires its service API key.
+                Private draft trees remain unavailable through ordinary run, count and node-record reads.
+                Each draft operation accepts at most 10,000 distinct mutation IDs; identical existing retries
+                remain accepted at the limit. Discard has an independent limit so cancellation remains available.
+                Freeze at least 200 eligible originals into a fresh private tree without changing live routing.
+                Duplicate reviewed snapshots coalesce; mutation_id retries retain the same draft and cutoff.
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: {$ref: '#/components/schemas/CreateTaxonomyDraftInputBody'}
+            responses:
+                "202":
+                    description: Current draft progress
+                    content:
+                        application/json:
+                            schema: {$ref: '#/components/schemas/TaxonomyDraft'}
+                "400":
+                    description: Invalid request
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "401":
+                    description: Invalid service API key
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "404":
+                    description: Draft or reviewed tree not found
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "409":
+                    description: Changed snapshot, conflicting decision or tenant purge
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "413":
+                    description: Request body exceeds its bound
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "503":
+                    description: Draft compute is not configured
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "default":
+                    description: Error
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+    /v1/taxonomy/drafts/{draft_id}:
+        get:
+            tags: [Taxonomy]
+            summary: Review private draft progress and tree
+            operationId: get-taxonomy-draft
+            description: |
+                Trusted application transport for the organization-admin Start over workflow. Formbricks
+                authorizes organization owners/managers and the dataset entitlement before calling Hub;
+                this lifecycle is not exposed through its public API or MCP tools. Hub requires its service API key.
+                Private draft trees remain unavailable through ordinary run, count and node-record reads.
+                Each draft operation accepts at most 10,000 distinct mutation IDs; identical existing retries
+                remain accepted at the limit. Discard has an independent limit so cancellation remains available.
+                A missing or foreign-tenant draft returns 404. requires_rebuild hides previews invalidated by
+                live edits, successfully applied context changes or erased supporting originals. A failed
+                context delivery and later arrivals alone do not invalidate a draft.
+            parameters:
+                - name: draft_id
+                  in: path
+                  required: true
+                  schema: {type: string, format: uuid}
+                - name: tenant_id
+                  in: query
+                  required: true
+                  schema: {type: string, minLength: 1, maxLength: 255}
+            responses:
+                "200":
+                    description: Current draft progress
+                    content:
+                        application/json:
+                            schema: {$ref: '#/components/schemas/TaxonomyDraftReview'}
+                "400":
+                    description: Invalid request
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "401":
+                    description: Invalid service API key
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "404":
+                    description: Draft or reviewed tree not found
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "409":
+                    description: Changed snapshot, conflicting decision or tenant purge
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "413":
+                    description: Request body exceeds its bound
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "503":
+                    description: Draft compute is not configured
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "default":
+                    description: Error
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+    /v1/taxonomy/drafts/{draft_id}/apply:
+        post:
+            tags: [Taxonomy]
+            summary: Catch up and atomically apply a draft
+            operationId: apply-taxonomy-draft
+            description: |
+                Trusted application transport for the organization-admin Start over workflow. Formbricks
+                authorizes organization owners/managers and the dataset entitlement before calling Hub;
+                this lifecycle is not exposed through its public API or MCP tools. Hub requires its service API key.
+                Private draft trees remain unavailable through ordinary run, count and node-record reads.
+                Each draft operation accepts at most 10,000 distinct mutation IDs; identical existing retries
+                remain accepted at the limit. Discard has an independent limit so cancellation remains available.
+                Apply validates the reviewed live tree/context, freezes a fresh finite history cutoff and queues
+                classification catch-up. Live reads stay on the old tree until assignments, routing and completed
+                status publish atomically. Later arrivals remain pending for automatic work. Stale drafts return 409.
+            parameters:
+                - name: draft_id
+                  in: path
+                  required: true
+                  schema: {type: string, format: uuid}
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: {$ref: '#/components/schemas/TaxonomyDraftActionInputBody'}
+            responses:
+                "202":
+                    description: Current draft progress
+                    content:
+                        application/json:
+                            schema: {$ref: '#/components/schemas/TaxonomyDraft'}
+                "400":
+                    description: Invalid request
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "401":
+                    description: Invalid service API key
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "404":
+                    description: Draft or reviewed tree not found
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "409":
+                    description: Changed snapshot, conflicting decision or tenant purge
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "413":
+                    description: Request body exceeds its bound
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "503":
+                    description: Draft compute is not configured
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "default":
+                    description: Error
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+    /v1/taxonomy/drafts/{draft_id}/discard:
+        post:
+            tags: [Taxonomy]
+            summary: Discard a private draft
+            operationId: discard-taxonomy-draft
+            description: |
+                Trusted application transport for the organization-admin Start over workflow. Formbricks
+                authorizes organization owners/managers and the dataset entitlement before calling Hub;
+                this lifecycle is not exposed through its public API or MCP tools. Hub requires its service API key.
+                Private draft trees remain unavailable through ordinary run, count and node-record reads.
+                Each draft operation accepts at most 10,000 distinct mutation IDs; identical existing retries
+                remain accepted at the limit. Discard has an independent limit so cancellation remains available.
+                Discard fences unfinished private work and preserves the live tree. An already-applied draft
+                returns 409. Retrying the same decision mutation_id returns current progress without repeating it.
+            parameters:
+                - name: draft_id
+                  in: path
+                  required: true
+                  schema: {type: string, format: uuid}
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: {$ref: '#/components/schemas/TaxonomyDraftActionInputBody'}
+            responses:
+                "200":
+                    description: Current draft progress
+                    content:
+                        application/json:
+                            schema: {$ref: '#/components/schemas/TaxonomyDraft'}
+                "400":
+                    description: Invalid request
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "401":
+                    description: Invalid service API key
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "404":
+                    description: Draft or reviewed tree not found
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "409":
+                    description: Changed snapshot, conflicting decision or tenant purge
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "413":
+                    description: Request body exceeds its bound
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "503":
+                    description: Draft compute is not configured
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
+                "default":
+                    description: Error
+                    content:
+                        application/problem+json:
+                            schema: {$ref: '#/components/schemas/ErrorModel'}
     /v1/taxonomy/weekly-additions:
         get:
             tags: [Taxonomy]
@@ -3769,6 +4025,61 @@ components:
                 expected_revision: {type: integer, format: int64, minimum: 1}
                 mutation_id: {type: string, format: uuid}
             required: [tenant_id, tree_id, actor_id, expected_revision, mutation_id]
+        CreateTaxonomyDraftInputBody:
+            type: object
+            additionalProperties: false
+            properties:
+                tenant_id: {type: string, minLength: 1, maxLength: 255, pattern: '^[^\x00\uFFFD]*$'}
+                tree_id: {type: string, format: uuid}
+                expected_revision: {type: integer, format: int64, minimum: 1}
+                actor_id: {type: string, minLength: 1, maxLength: 255, pattern: '^[^\x00\uFFFD]*$'}
+                mutation_id: {type: string, format: uuid}
+            required: [tenant_id, tree_id, expected_revision, actor_id, mutation_id]
+            example:
+                tenant_id: dataset-id
+                tree_id: 00000000-0000-4000-8000-000000000001
+                expected_revision: 1
+                actor_id: organization-manager-id
+                mutation_id: 00000000-0000-4000-8000-000000000002
+        TaxonomyDraftActionInputBody:
+            type: object
+            additionalProperties: false
+            properties:
+                tenant_id: {type: string, minLength: 1, maxLength: 255, pattern: '^[^\x00\uFFFD]*$'}
+                actor_id: {type: string, minLength: 1, maxLength: 255, pattern: '^[^\x00\uFFFD]*$'}
+                mutation_id: {type: string, format: uuid}
+            required: [tenant_id, actor_id, mutation_id]
+            example:
+                tenant_id: dataset-id
+                actor_id: organization-manager-id
+                mutation_id: 00000000-0000-4000-8000-000000000003
+        TaxonomyDraft:
+            type: object
+            additionalProperties: false
+            properties:
+                id: {type: string, format: uuid}
+                tenant_id: {type: string}
+                run_id: {type: string, format: uuid}
+                base_run_id: {type: string, format: uuid}
+                base_tree_id: {type: string, format: uuid}
+                base_revision: {type: integer, format: int64, minimum: 1}
+                job_id: {type: string, format: uuid}
+                state: {type: string, enum: [building, ready, applying, applied, discarded, failed, stale]}
+                created_at: {type: string, format: date-time}
+                updated_at: {type: string, format: date-time}
+            required: [id, tenant_id, run_id, base_run_id, base_tree_id, base_revision, job_id, state, created_at, updated_at]
+        TaxonomyDraftReview:
+            type: object
+            additionalProperties: false
+            properties:
+                draft: {$ref: '#/components/schemas/TaxonomyDraft'}
+                job: {$ref: '#/components/schemas/TaxonomyJob'}
+                requires_rebuild: {type: boolean}
+                tree:
+                    oneOf:
+                        - {$ref: '#/components/schemas/TaxonomyTreeOutputBody'}
+                        - {type: 'null'}
+            required: [draft, job, requires_rebuild, tree]
         TaxonomyJob:
             type: object
             additionalProperties: false
@@ -3776,7 +4087,7 @@ components:
                 id: {type: string, format: uuid}
                 tenant_id: {type: string}
                 run_id: {type: string, format: uuid}
-                kind: {type: string, enum: [incoming, refresh, weekly, initial]}
+                kind: {type: string, enum: [incoming, refresh, weekly, initial, draft, draft_catchup]}
                 state: {type: string, enum: [queued, running, completed, failed, stale, incomplete, unsupported]}
                 phase: {type: string, enum: [discovery, classification]}
                 discovery_record_count: {type: integer, format: int64, minimum: 0, maximum: 10000}

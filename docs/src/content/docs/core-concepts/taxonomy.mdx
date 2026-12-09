@@ -263,6 +263,61 @@ Run `hub-worker` with `TAXONOMY_SERVICE_URL` and `TAXONOMY_SERVICE_TOKEN` config
 A recovery sweep runs on startup and every minute, so an API restart cannot lose
 accepted work. `TAXONOMY_CLASSIFICATION_CONCURRENCY` defaults to `4` across datasets.
 
+## Start over drafts
+
+Start over is an organization-owner/manager workflow in the Formbricks app. Its lifecycle is not
+available through Formbricks' public API or MCP tools. The Hub operations below are trusted backend
+transport: the app checks the organization role, assigned dataset and Topic labeling entitlement
+before using the service API key.
+
+`POST /v1/taxonomy/drafts` accepts the live root `tree_id`, `expected_revision`, `tenant_id`, acting
+administrator's `actor_id` and a UUID `mutation_id`. It requires 200 eligible original answers,
+independently of embeddings, and freezes a fresh private tree and assignments. It starts with fresh
+curation and exclusions. The existing live tree continues to serve Topics, charts and ordinary API
+reads while generation runs. Concurrent requests for the same reviewed snapshot share one draft;
+retry the same mutation ID only with identical input.
+
+```json
+{
+  "tenant_id": "dataset-id",
+  "tree_id": "00000000-0000-4000-8000-000000000001",
+  "expected_revision": 7,
+  "actor_id": "organization-manager-id",
+  "mutation_id": "00000000-0000-4000-8000-000000000002"
+}
+```
+
+`GET /v1/taxonomy/drafts/{draft_id}?tenant_id=dataset-id` returns draft metadata, current job progress,
+`requires_rebuild` and a nullable private `tree`. The preview is available when generation is ready;
+ordinary run history, tree, node counts and node-record endpoints hide unpublished draft IDs.
+A foreign dataset gets `404`. Live edits, a successfully applied Knowledge Graph change, or erased
+supporting originals hide an invalid ready preview and require a rebuild. Failed context delivery
+alone keeps the last complete context and does not block the draft. Later arrivals alone do not
+invalidate it.
+
+`POST /v1/taxonomy/drafts/{draft_id}/apply` accepts `tenant_id`, `actor_id` and a new `mutation_id`.
+It validates the reviewed live snapshot, then freezes a fresh finite cutoff and queues classification
+catch-up against the draft vocabulary. The response remains `applying`; live routing changes only
+when every remaining input completes. Assignments, routing, the published run marker, draft state
+and final job state commit together. Answers after that cutoff stay pending for automatic processing.
+Live edits or applied-context changes during catch-up make the draft stale and retain the old tree.
+A failed context delivery does not invalidate it. Exhausted provider retries leave the live tree and
+the ready private draft available; an explicit Apply with a new mutation ID can retry catch-up.
+
+`POST /v1/taxonomy/drafts/{draft_id}/discard` accepts the same decision fields. It fences unfinished
+work and leaves the live tree intact, including when a provider result arrives late. An applied draft
+cannot be discarded. The app offers no rollback lifecycle.
+
+Review and Discard remain available if compute is temporarily disabled. Each operation accepts
+10,000 distinct mutation IDs per draft; known identical retries still work at that limit. Discard's
+limit is separate, so exhausting create or Apply request IDs cannot prevent the first Discard.
+Decision receipts retain the actor identity without copying answers or business context.
+
+Migration 046 adds tenant-owned draft metadata and receipts. Downgrade refuses while draft or
+catch-up jobs remain; it never deletes drafts automatically. Tenant purge cascades through both
+private generation and decision metadata. Recovery uses the existing durable worker and fenced
+leases rather than an in-memory app callback.
+
 ## Large-tree retrieval
 
 When the compact tree exceeds the classifier's context window, the taxonomy service

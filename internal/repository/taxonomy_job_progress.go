@@ -88,11 +88,19 @@ func finishClassificationInputs(ctx context.Context, transaction tenantWriteTx, 
 		return !published, err
 	}
 
+	if err := completePrivateDraft(ctx, transaction, job, run); err != nil {
+		return false, err
+	}
+
 	if err := activateInitialGeneration(ctx, transaction, job, run); err != nil {
 		return false, err
 	}
 
 	if err := publishClassificationAssignments(ctx, transaction, job, run); err != nil {
+		return false, err
+	}
+
+	if err := activateAppliedDraft(ctx, transaction, job, run); err != nil {
 		return false, err
 	}
 

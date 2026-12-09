@@ -174,6 +174,9 @@ func setupTaxonomyAPIServer(t *testing.T, options ...taxonomyAPIServerOption) *t
 	taxonomyHandler := handlers.NewTaxonomyHandler(handlers.TaxonomyHandlerDependencies{
 		Service: taxonomyService, RecordTaxonomy: taxonomyService,
 		Jobs: service.NewTaxonomyJobsService(repository.NewTaxonomyJobsRepository(db), serverConfig.starterEnabled),
+		Drafts: service.NewTaxonomyDraftsService(service.NewTaxonomyDraftsServiceParams{
+			Repo: repository.NewTaxonomyJobsRepository(db), Configured: serverConfig.starterEnabled, MinimumAnswerCount: taxonomyMinEmbeddedRecords,
+		}),
 	})
 	taxonomyInternalHandler := handlers.NewTaxonomyInternalHandler(handlers.TaxonomyInternalHandlerDependencies{
 		Service: taxonomyService,

@@ -23,6 +23,23 @@ type internalTaxonomyRoute struct {
 
 var publicTaxonomyRoutes = []publicTaxonomyRoute{
 	{
+		method: http.MethodPost, path: "/v1/taxonomy/drafts", operationID: "create-taxonomy-draft",
+		responseStatuses: []string{"202", "400", "401", "404", "409", "413", "503", "default"}, handler: (*handlers.TaxonomyHandler).CreateDraft,
+	},
+	{
+		method: http.MethodGet, path: "/v1/taxonomy/drafts/{draft_id}", operationID: "get-taxonomy-draft",
+		responseStatuses: []string{"200", "400", "401", "404", "409", "413", "503", "default"},
+		handler:          (*handlers.TaxonomyHandler).GetDraftReview,
+	},
+	{
+		method: http.MethodPost, path: "/v1/taxonomy/drafts/{draft_id}/apply", operationID: "apply-taxonomy-draft",
+		responseStatuses: []string{"202", "400", "401", "404", "409", "413", "503", "default"}, handler: (*handlers.TaxonomyHandler).ApplyDraft,
+	},
+	{
+		method: http.MethodPost, path: "/v1/taxonomy/drafts/{draft_id}/discard", operationID: "discard-taxonomy-draft",
+		responseStatuses: []string{"200", "400", "401", "404", "409", "413", "503", "default"}, handler: (*handlers.TaxonomyHandler).DiscardDraft,
+	},
+	{
 		method: http.MethodGet, path: "/v1/taxonomy/weekly-additions", operationID: "get-taxonomy-weekly-additions",
 		responseStatuses: []string{"200", "400", "401", "409", "503", "default"}, handler: (*handlers.TaxonomyHandler).GetWeeklyAdditions,
 	},

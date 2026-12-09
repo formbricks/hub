@@ -59,8 +59,15 @@ func createTaxonomyHistoryJob(ctx context.Context, transaction tenantWriteTx, ru
 		return nil, fmt.Errorf("save taxonomy history cutoff: %w", err)
 	}
 
-	if err := freezeTaxonomyDiscoverySample(ctx, transaction, run.TenantID, id, run.ID, included); err != nil {
-		return nil, err
+	if input.kind == "draft_catchup" {
+		if _, err := transaction.Exec(ctx, `UPDATE taxonomy_classification_jobs SET phase='classification' WHERE tenant_id=$1 AND id=$2`,
+			run.TenantID, id); err != nil {
+			return nil, fmt.Errorf("start draft catch-up classification: %w", err)
+		}
+	} else {
+		if err := freezeTaxonomyDiscoverySample(ctx, transaction, run.TenantID, id, run.ID, included); err != nil {
+			return nil, err
+		}
 	}
 
 	saved, err := scanClassificationJob(transaction.QueryRow(ctx, classificationJobSelect+` WHERE tenant_id=$1 AND id=$2`, run.TenantID, id))

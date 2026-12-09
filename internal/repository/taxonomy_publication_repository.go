@@ -46,6 +46,11 @@ func publishClassificationAssignments(ctx context.Context, transaction tenantWri
 		return fmt.Errorf("choose stable compatibility topics: %w", err)
 	}
 
+	// Private draft work must not acknowledge originals that still belong to the live tree.
+	if job.Kind == "draft" {
+		return nil
+	}
+
 	// Source rows are already locked. A later source version must survive publication,
 	// even when a Refresh and incoming manifest happened to cover the same answer.
 	if _, err := transaction.Exec(ctx, `DELETE FROM taxonomy_classification_changes change
