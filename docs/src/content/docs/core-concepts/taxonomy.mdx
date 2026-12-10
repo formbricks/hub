@@ -432,12 +432,14 @@ Migration 050 separates each original's last source revision from its pending cl
 Acknowledgement can delete the receipt without changing source identity. A paused Refresh therefore
 survives incoming classification of identical content, while an edit followed by a return to the same
 content still invalidates its frozen snapshot. Source erasure cascades both forms of metadata; neither
-stores a copy of the answer. Older workers can continue acknowledging receipts after this migration.
+stores a copy of the answer. Existing feedback ingestion uses the same database trigger; acknowledging
+a receipt cannot erase the separate source revision.
 
-The migration backfills revisions still present in pending receipts. If a pre-upgrade job's identity
-was already lost through acknowledgement, it can still require fresh work; the migration does not
-invent a historical revision. Review paused jobs when upgrading. Down refuses queued/running work
-and processing-budget pauses before dropping this metadata.
+Durable jobs and pending receipts are new in this coordinated feature release; the supported main
+predecessor has neither. The backfill also supports test or development databases that already contain
+feature jobs. An identity already lost in such a database can still require fresh work; the migration
+does not invent a historical revision. Down refuses queued/running work and processing-budget pauses
+before dropping this metadata.
 
 ## Enabling
 

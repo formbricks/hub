@@ -39,6 +39,11 @@ func TestResumeUsesSourceRevisionIndependentlyOfIncomingAcknowledgement(t *testi
 			}
 			drain()
 
+			var receipts int
+			require.NoError(t, fixture.harness.db.QueryRow(t.Context(), `SELECT count(*)
+ FROM taxonomy_classification_changes WHERE tenant_id=$1`, fixture.tenant).Scan(&receipts))
+			require.Zero(t, receipts, "incoming publication actually deleted every pending receipt before Resume")
+
 			if changed {
 				var before, after string
 				require.NoError(t, fixture.harness.db.QueryRow(t.Context(), `SELECT md5(string_agg(
