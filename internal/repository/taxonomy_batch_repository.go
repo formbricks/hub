@@ -156,18 +156,12 @@ func classificationSnapshotCurrent(ctx context.Context, transaction tenantWriteT
 
 	var current bool
 
-	err := transaction.QueryRow(ctx, `SELECT $3=curation_revision AND EXISTS(
- SELECT 1 FROM taxonomy_nodes WHERE id=$4 AND run_id=$2 AND node_type='root' AND removed_at IS NULL)
- AND COALESCE((SELECT configuration_revision FROM taxonomy_applied_contexts WHERE tenant_id=$1),0)=$5
- AND taxonomy_classification_tree_hash($2)=(SELECT tree_hash FROM taxonomy_classification_jobs WHERE tenant_id=$1 AND id=$6)
- AND NOT EXISTS(SELECT 1 FROM taxonomy_discovery_candidates WHERE job_id=$6 AND tenant_id=$1 AND discarded)
- AND (SELECT discovery_tree_hash IS NULL OR discovery_tree_hash=taxonomy_discovery_tree_hash($6)
- FROM taxonomy_classification_jobs WHERE id=$6 AND tenant_id=$1)
- AND ($7::text<>'initial' OR (status='running' AND params->>'generation_mode'='initial'
+	err := transaction.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM taxonomy_classification_jobs job
+ WHERE job.tenant_id=$1 AND job.id=$3 AND job.run_id=$2 AND `+taxonomyJobMetadataSnapshotUnchanged+`)
+ AND ($4::text<>'initial' OR (status='running' AND params->>'generation_mode'='initial'
  AND NOT params ? 'generation_published_at' AND NOT EXISTS(SELECT 1 FROM taxonomy_active_runs active
  WHERE active.tenant_id=$1 AND active.scope_type='directory' AND active.source_type='' AND active.source_id='' AND active.field_id='')))
- FROM taxonomy_runs WHERE tenant_id=$1 AND id=$2`, job.TenantID, run.ID, job.TreeRevision, job.TreeID,
-		job.Context.ConfigurationRevision, job.ID, job.Kind).Scan(&current)
+ FROM taxonomy_runs WHERE tenant_id=$1 AND id=$2`, job.TenantID, run.ID, job.ID, job.Kind).Scan(&current)
 	if err != nil {
 		return false, fmt.Errorf("check classification snapshot: %w", err)
 	}

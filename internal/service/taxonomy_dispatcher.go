@@ -20,6 +20,8 @@ type TaxonomyClassificationDispatcher struct {
 	inserter   RiverBatchInserter
 }
 
+const taxonomyAdmissionTimeout = 5 * time.Second
+
 // TaxonomyDispatchRepository exposes only bounded scheduling identities to the operator sweep.
 type TaxonomyDispatchRepository interface {
 	ListRunnableClassificationJobs(ctx context.Context) ([]models.TaxonomyRunnableJob, error)
@@ -49,10 +51,20 @@ func (d *TaxonomyClassificationDispatcher) Sweep(ctx context.Context) (int, erro
 	if d.repository == nil || d.inserter == nil {
 		return 0, ErrTaxonomyServiceNotConfigured
 	}
+	// Recover committed work before any admission can wait on a dataset or source lock.
+	jobs, err := d.repository.ListRunnableClassificationJobs(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("read durable taxonomy work: %w", err)
+	}
+
+	recovered, err := d.enqueue(ctx, jobs)
+	if err != nil {
+		return 0, err
+	}
 
 	tenants, err := d.repository.ListIncomingClassificationTenants(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("read incoming taxonomy candidates: %w", err)
+		return recovered, fmt.Errorf("read incoming taxonomy candidates: %w", err)
 	}
 
 	for _, tenantID := range tenants {
@@ -61,19 +73,21 @@ func (d *TaxonomyClassificationDispatcher) Sweep(ctx context.Context) (int, erro
 
 	weekly, err := d.repository.ListDueWeeklyClassificationTenants(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("read weekly taxonomy candidates: %w", err)
+		return recovered, fmt.Errorf("read weekly taxonomy candidates: %w", err)
 	}
 
 	for _, tenantID := range weekly {
 		d.prepareWeekly(ctx, tenantID)
 	}
 
-	jobs, err := d.repository.ListRunnableClassificationJobs(ctx)
+	jobs, err = d.repository.ListRunnableClassificationJobs(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("read durable taxonomy work: %w", err)
+		return recovered, fmt.Errorf("read newly admitted taxonomy work: %w", err)
 	}
 
-	return d.enqueue(ctx, jobs)
+	admitted, err := d.enqueue(ctx, jobs)
+
+	return recovered + admitted, err
 }
 
 // DispatchTenant admits and schedules the next finite incoming batch after a dataset job finishes.
@@ -123,7 +137,12 @@ func (d *TaxonomyClassificationDispatcher) prepareWeekly(ctx context.Context, te
 func (d *TaxonomyClassificationDispatcher) prepareAutomatic(ctx context.Context, tenantID string,
 	admission taxonomyAutomaticAdmission,
 ) {
-	if _, err := admission.prepare(ctx, tenantID); err != nil {
+	admissionCtx, cancel := context.WithTimeout(ctx, taxonomyAdmissionTimeout)
+	_, err := admission.prepare(admissionCtx, tenantID)
+
+	cancel()
+
+	if err != nil {
 		if errors.Is(err, huberrors.ErrTenantWriteConflict) || errors.Is(err, huberrors.ErrConflict) {
 			return
 		}

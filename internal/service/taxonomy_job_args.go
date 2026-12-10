@@ -39,7 +39,7 @@ func (TaxonomyDispatchArgs) Kind() string { return "taxonomy_dispatch" }
 // InsertOpts prevents overlapping periodic sweeps.
 func (TaxonomyDispatchArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{
-		Queue: TaxonomyDispatchQueueName, MaxAttempts: taxonomySchedulingAttempts,
+		Queue: TaxonomyDispatchQueueName, MaxAttempts: 1,
 		UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: InFlightUniqueStates()},
 	}
 }

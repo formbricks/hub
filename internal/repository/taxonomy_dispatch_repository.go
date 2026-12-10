@@ -15,8 +15,11 @@ import (
 // It never returns source text, documents or assignments; each dispatched worker must re-check
 // its receiving tenant through ClaimClassificationBatch before accessing those resources.
 func (r *TaxonomyJobsRepository) ListRunnableClassificationJobs(ctx context.Context) ([]models.TaxonomyRunnableJob, error) {
-	rows, err := r.db.Query(ctx, `SELECT tenant_id,id FROM taxonomy_classification_jobs
- WHERE state IN ('queued','running') ORDER BY updated_at,id LIMIT $1`, models.TaxonomyDispatchLimit)
+	rows, err := r.db.Query(ctx, `SELECT job.tenant_id,job.id FROM taxonomy_classification_jobs job
+ WHERE job.state IN ('queued','running') AND NOT EXISTS(SELECT 1 FROM river_job queued
+ WHERE queued.kind='taxonomy_classification' AND queued.args->>'tenant_id'=job.tenant_id
+ AND queued.args->>'job_id'=job.id::text AND queued.state IN ('available','pending','retryable','running','scheduled'))
+ ORDER BY job.updated_at,job.id LIMIT $1`, models.TaxonomyDispatchLimit)
 	if err != nil {
 		return nil, fmt.Errorf("list pending taxonomy job identities: %w", err)
 	}
@@ -40,7 +43,7 @@ func (r *TaxonomyJobsRepository) ListRunnableClassificationJobs(ctx context.Cont
 	return jobs, nil
 }
 
-// ListIncomingClassificationTenants inventories enabled live datasets with unclaimed source receipts.
+// ListIncomingClassificationTenants includes obsolete paused owners even when every receipt is claimed.
 // Only tenant identities cross this operator boundary; PrepareIncomingJob rechecks policy and scope.
 func (r *TaxonomyJobsRepository) ListIncomingClassificationTenants(ctx context.Context) ([]string, error) {
 	rows, err := r.db.Query(ctx, `SELECT change.tenant_id FROM taxonomy_classification_changes change
@@ -48,7 +51,10 @@ func (r *TaxonomyJobsRepository) ListIncomingClassificationTenants(ctx context.C
  JOIN taxonomy_active_runs active ON active.tenant_id=change.tenant_id AND active.scope_type='directory'
  AND active.source_type='' AND active.source_id='' AND active.field_id=''
  LEFT JOIN taxonomy_classification_admissions retry ON retry.tenant_id=change.tenant_id AND retry.run_id=active.run_id
- WHERE change.claimed_job_id IS NULL AND settings.settings->'taxonomy_automation_enabled'='true'::jsonb
+ WHERE (change.claimed_job_id IS NULL OR EXISTS(SELECT 1 FROM taxonomy_classification_jobs owner
+ WHERE owner.tenant_id=change.tenant_id AND owner.id=change.claimed_job_id AND owner.kind='incoming'
+ AND owner.state='incomplete' AND owner.reason='processing_budget'))
+ AND settings.settings->'taxonomy_automation_enabled'='true'::jsonb
  AND (retry.tenant_id IS NULL OR retry.next_attempt_at<=clock_timestamp())
  AND NOT EXISTS(SELECT 1 FROM taxonomy_classification_jobs job WHERE job.tenant_id=change.tenant_id
  AND job.kind='incoming' AND (job.state IN ('queued','running')

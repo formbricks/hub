@@ -14,9 +14,21 @@ import (
 
 // PrepareIncomingJob freezes pending original changes for one explicitly enabled dataset.
 func (r *TaxonomyJobsRepository) PrepareIncomingJob(ctx context.Context, tenantID string) (*models.TaxonomyJob, error) {
+	for range 2 {
+		job, obsolete, err := r.prepareIncomingJob(ctx, tenantID)
+		if err != nil || !obsolete {
+			return job, err
+		}
+	}
+	// A concurrent replacement that also became obsolete is left to the next bounded sweep.
+	return nil, huberrors.NewConflictError("incoming snapshot changed during replacement admission")
+}
+
+func (r *TaxonomyJobsRepository) prepareIncomingJob(ctx context.Context, tenantID string) (*models.TaxonomyJob, bool, error) {
 	var (
 		result        *models.TaxonomyJob
 		observedRunID uuid.UUID
+		obsolete      bool
 	)
 
 	err := withTenantWritePoolTx(ctx, r.db, []string{tenantID}, func(transaction tenantWriteTx) error {
@@ -41,12 +53,13 @@ func (r *TaxonomyJobsRepository) PrepareIncomingJob(ctx context.Context, tenantI
 		}
 
 		observedRunID = run.ID
-		if err := adoptLegacyTopicExclusions(ctx, transaction, run); err != nil {
-			return err
-		}
 
 		enabled, err = taxonomyAutomationEnabled(ctx, transaction, tenantID)
 		if err != nil || !enabled {
+			return err
+		}
+
+		if err := adoptLegacyTopicExclusions(ctx, transaction, run); err != nil {
 			return err
 		}
 
@@ -70,6 +83,11 @@ func (r *TaxonomyJobsRepository) PrepareIncomingJob(ctx context.Context, tenantI
 			if reviewErr != nil || current {
 				return reviewErr
 			}
+			// Snapshot review can release receipt row locks. Commit that release before
+			// acquiring any replacement source rows, preserving source -> receipt order.
+			obsolete = true
+
+			return nil
 		} else if !errors.Is(readErr, pgx.ErrNoRows) {
 			return fmt.Errorf("read open incoming work: %w", readErr)
 		}
@@ -137,10 +155,10 @@ func (r *TaxonomyJobsRepository) PrepareIncomingJob(ctx context.Context, tenantI
 			err = huberrors.NewTaxonomyAdmissionError(observedRunID, err)
 		}
 
-		return nil, fmt.Errorf("prepare incoming taxonomy work: %w", err)
+		return nil, false, fmt.Errorf("prepare incoming taxonomy work: %w", err)
 	}
 
-	return result, nil
+	return result, obsolete, nil
 }
 
 // Lock order is dataset -> setting -> source -> receipt. A source trigger never takes a dataset lock.
