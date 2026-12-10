@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/formbricks/hub/internal/huberrors"
+	"github.com/formbricks/hub/internal/jobqueue"
 	"github.com/formbricks/hub/internal/models"
 )
 
@@ -15,11 +16,18 @@ import (
 // It never returns source text, documents or assignments; each dispatched worker must re-check
 // its receiving tenant through ClaimClassificationBatch before accessing those resources.
 func (r *TaxonomyJobsRepository) ListRunnableClassificationJobs(ctx context.Context) ([]models.TaxonomyRunnableJob, error) {
+	inFlight := jobqueue.InFlightStates()
+
+	states := make([]string, 0, len(inFlight))
+	for _, state := range inFlight {
+		states = append(states, string(state))
+	}
+
 	rows, err := r.db.Query(ctx, `SELECT job.tenant_id,job.id FROM taxonomy_classification_jobs job
  WHERE job.state IN ('queued','running') AND NOT EXISTS(SELECT 1 FROM river_job queued
  WHERE queued.kind='taxonomy_classification' AND queued.args->>'tenant_id'=job.tenant_id
- AND queued.args->>'job_id'=job.id::text AND queued.state IN ('available','pending','retryable','running','scheduled'))
- ORDER BY job.updated_at,job.id LIMIT $1`, models.TaxonomyDispatchLimit)
+ AND queued.args->>'job_id'=job.id::text AND queued.state=ANY($2::river_job_state[]))
+ ORDER BY job.updated_at,job.id LIMIT $1`, models.TaxonomyDispatchLimit, states)
 	if err != nil {
 		return nil, fmt.Errorf("list pending taxonomy job identities: %w", err)
 	}

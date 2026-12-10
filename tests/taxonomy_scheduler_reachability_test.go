@@ -19,7 +19,10 @@ func TestTaxonomyRunnableInventorySkipsAFullPageAlreadyInRiver(t *testing.T) {
 	db := healthy.harness.db
 	prefix := seedIncomingInventoryDatasets(t, db, models.TaxonomyDispatchLimit)
 	t.Cleanup(func() {
-		_, err := db.Exec(context.Background(), `DELETE FROM river_job
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		_, err := db.Exec(ctx, `DELETE FROM river_job
  WHERE kind='taxonomy_classification' AND args->>'tenant_id' LIKE $1`, prefix+"%")
 		require.NoError(t, err)
 	})

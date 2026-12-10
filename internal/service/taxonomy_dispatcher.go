@@ -20,7 +20,10 @@ type TaxonomyClassificationDispatcher struct {
 	inserter   RiverBatchInserter
 }
 
-const taxonomyAdmissionTimeout = 5 * time.Second
+const (
+	taxonomyAdmissionTimeout     = 5 * time.Second
+	taxonomyRetryDeferralTimeout = time.Second
+)
 
 // TaxonomyDispatchRepository exposes only bounded scheduling identities to the operator sweep.
 type TaxonomyDispatchRepository interface {
@@ -155,7 +158,11 @@ func (d *TaxonomyClassificationDispatcher) prepareAutomatic(ctx context.Context,
 			return
 		}
 
-		next, retryErr := admission.deferRetry(ctx, tenantID, snapshot.RunID)
+		retryCtx, retryCancel := context.WithTimeout(ctx, taxonomyRetryDeferralTimeout)
+		next, retryErr := admission.deferRetry(retryCtx, tenantID, snapshot.RunID)
+
+		retryCancel()
+
 		if retryErr != nil {
 			slog.ErrorContext(ctx, "taxonomy automatic admission retry could not be saved",
 				"tenant_id", tenantID, "kind", admission.kind, "run_id", snapshot.RunID, "category", "retry_state_unavailable")
