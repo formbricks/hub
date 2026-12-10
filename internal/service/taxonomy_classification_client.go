@@ -10,6 +10,9 @@ import (
 func (c *TaxonomyClient) ClassifyAnswers(ctx context.Context,
 	input models.TaxonomyClassifyRequest,
 ) (*models.TaxonomyClassifyResponse, error) {
+	ctx, cancel := context.WithTimeout(ctx, taxonomyComputeTimeout)
+	defer cancel()
+
 	if err := ctx.Err(); err != nil {
 		return nil, computeTransportError(err)
 	}
@@ -23,5 +26,5 @@ func (c *TaxonomyClient) ClassifyAnswers(ctx context.Context,
 		return nil, err
 	}
 
-	return readClassificationResponse(raw, input)
+	return readClassificationResponse(ctx, raw, input)
 }

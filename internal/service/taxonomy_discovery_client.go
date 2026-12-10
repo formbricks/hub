@@ -10,6 +10,9 @@ import (
 func (c *TaxonomyClient) DiscoverTopics(ctx context.Context,
 	input models.TaxonomyDiscoverRequest,
 ) (*models.TaxonomyDiscoverResponse, error) {
+	ctx, cancel := context.WithTimeout(ctx, taxonomyComputeTimeout)
+	defer cancel()
+
 	if err := ctx.Err(); err != nil {
 		return nil, computeTransportError(err)
 	}
@@ -34,5 +37,5 @@ func (c *TaxonomyClient) DiscoverTopics(ctx context.Context,
 		return nil, err
 	}
 
-	return readDiscoveryResponse(raw, input)
+	return readDiscoveryResponse(ctx, raw, input)
 }

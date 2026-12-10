@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"strings"
@@ -43,7 +44,15 @@ type classificationWireResponse struct {
 	Records      *[]classificationWireRecord `json:"records"`
 }
 
-func readClassificationResponse(raw []byte, input models.TaxonomyClassifyRequest) (*models.TaxonomyClassifyResponse, error) {
+func readClassificationResponse(ctx context.Context, raw []byte,
+	input models.TaxonomyClassifyRequest,
+) (*models.TaxonomyClassifyResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, computeTransportError(err)
+	}
+
+	validator := &taxonomyEvidenceValidator{}
+
 	var wire classificationWireResponse
 	if json.Unmarshal(raw, &wire, json.RejectUnknownMembers(true), jsontext.AllowInvalidUTF8(false)) != nil {
 		return nil, ErrTaxonomyComputeInvalidResponse
@@ -96,7 +105,7 @@ func readClassificationResponse(raw []byte, input models.TaxonomyClassifyRequest
 
 		delete(byID, *record.ID)
 
-		result, err := validateClassificationRecord(record, source, topics)
+		result, err := validateClassificationRecord(ctx, record, source, topics, validator)
 		if err != nil {
 			return nil, err
 		}
@@ -111,9 +120,9 @@ func classificationGraphIDsEqual(a, b *string) bool {
 	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
 }
 
-func validateClassificationRecord(wire classificationWireRecord,
+func validateClassificationRecord(ctx context.Context, wire classificationWireRecord,
 	source models.TaxonomyClassifyRecord,
-	topics map[uuid.UUID]*uuid.UUID) (*models.TaxonomyClassifyRecordResult,
+	topics map[uuid.UUID]*uuid.UUID, validator *taxonomyEvidenceValidator) (*models.TaxonomyClassifyRecordResult,
 	error,
 ) {
 	if wire.SourceHash == nil ||
@@ -135,7 +144,7 @@ func validateClassificationRecord(wire classificationWireRecord,
 		return nil, ErrTaxonomyComputeInvalidResponse
 	}
 
-	assignments, err := validateClassificationEvidence(*wire.Assignments, source.Text, topics)
+	assignments, err := validator.validate(ctx, *wire.Assignments, source.Text, topics)
 	if err != nil {
 		return nil, err
 	}
@@ -186,67 +195,4 @@ func classificationUsageKeyValid(value string) bool {
 	}
 
 	return true
-}
-
-func validateClassificationEvidence(wire []classificationWireAssignment,
-	text string,
-	topics map[uuid.UUID]*uuid.UUID) ([]models.TaxonomyClassifyAssignment,
-	error,
-) {
-	if len(wire) > len(topics) {
-		return nil, ErrTaxonomyComputeInvalidResponse
-	}
-
-	runes := []rune(text)
-	seenTopics := make(map[uuid.UUID]struct{}, len(wire))
-
-	result := make([]models.TaxonomyClassifyAssignment, 0, len(wire))
-	for _, assignment := range wire {
-		if assignment.TopicID == nil || assignment.Evidence == nil || len(*assignment.Evidence) == 0 {
-			return nil, ErrTaxonomyComputeInvalidResponse
-		}
-
-		if _, known := topics[*assignment.TopicID]; !known {
-			return nil, ErrTaxonomyComputeInvalidResponse
-		}
-
-		if _, duplicate := seenTopics[*assignment.TopicID]; duplicate {
-			return nil, ErrTaxonomyComputeInvalidResponse
-		}
-
-		seenTopics[*assignment.TopicID] = struct{}{}
-		seenSpans := make(map[[2]int]struct{}, len(*assignment.Evidence))
-
-		evidence := make([]models.TaxonomyAssignmentEvidence, 0, len(*assignment.Evidence))
-		for _, span := range *assignment.Evidence {
-			if span.Start == nil || span.End == nil || *span.Start < 0 || *span.End <= *span.Start || *span.End > len(runes) {
-				return nil, ErrTaxonomyComputeInvalidResponse
-			}
-
-			if strings.TrimSpace(string(runes[*span.Start:*span.End])) == "" {
-				return nil, ErrTaxonomyComputeInvalidResponse
-			}
-
-			key := [2]int{*span.Start, *span.End}
-			if _, duplicate := seenSpans[key]; duplicate {
-				return nil, ErrTaxonomyComputeInvalidResponse
-			}
-
-			seenSpans[key] = struct{}{}
-
-			evidence = append(evidence, models.TaxonomyAssignmentEvidence{Start: *span.Start, End: *span.End})
-		}
-
-		result = append(result, models.TaxonomyClassifyAssignment{TopicID: *assignment.TopicID, Evidence: evidence})
-	}
-
-	for id := range seenTopics {
-		for parent := topics[id]; parent != nil; parent = topics[*parent] {
-			if _, redundant := seenTopics[*parent]; redundant {
-				return nil, ErrTaxonomyComputeInvalidResponse
-			}
-		}
-	}
-
-	return result, nil
 }

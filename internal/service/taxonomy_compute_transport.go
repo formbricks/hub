@@ -69,9 +69,6 @@ func (c *TaxonomyClient) postCompute(ctx context.Context, path string, input any
 		return nil, ErrTaxonomyComputeUnavailable
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, taxonomyComputeTimeout)
-	defer cancel()
-
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body.Bytes()))
 	if err != nil {
 		return nil, ErrTaxonomyComputeUnavailable

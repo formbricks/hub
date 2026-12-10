@@ -1,11 +1,16 @@
 package service
 
-import "github.com/formbricks/hub/internal/models"
+import (
+	"strings"
+
+	"github.com/formbricks/hub/internal/models"
+)
 
 func readComputeProvenance(provider, model *string, wire *map[string]*int64) (map[string]int64, error) {
 	if provider == nil || model == nil || wire == nil ||
 		len(*provider) > models.TaxonomyClassifyMetadataBytes || len(*model) > models.TaxonomyClassifyMetadataBytes ||
-		len(*wire) > models.TaxonomyClassifyUsageDimensions {
+		len(*wire) > models.TaxonomyClassifyUsageDimensions ||
+		strings.ContainsRune(*provider, 0) || strings.ContainsRune(*model, 0) {
 		return nil, ErrTaxonomyComputeInvalidResponse
 	}
 

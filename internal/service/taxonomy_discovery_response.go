@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"strings"
@@ -39,7 +40,15 @@ type discoveryWireResponse struct {
 	Usage              *map[string]*int64             `json:"usage"`
 }
 
-func readDiscoveryResponse(raw []byte, input models.TaxonomyDiscoverRequest) (*models.TaxonomyDiscoverResponse, error) {
+func readDiscoveryResponse(ctx context.Context, raw []byte,
+	input models.TaxonomyDiscoverRequest,
+) (*models.TaxonomyDiscoverResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, computeTransportError(err)
+	}
+
+	validator := &taxonomyEvidenceValidator{}
+
 	var wire discoveryWireResponse
 	if json.Unmarshal(raw, &wire, json.RejectUnknownMembers(true), jsontext.AllowInvalidUTF8(false)) != nil ||
 		wire.TenantID == nil || *wire.TenantID != input.TenantID || wire.JobID == nil || *wire.JobID != input.JobID ||
@@ -72,7 +81,7 @@ func readDiscoveryResponse(raw []byte, input models.TaxonomyDiscoverRequest) (*m
 		return nil, ErrTaxonomyComputeInvalidResponse
 	}
 
-	candidates, err := readDiscoveryCandidates(*wire.Candidates, input)
+	candidates, err := readDiscoveryCandidates(ctx, *wire.Candidates, input, validator)
 	if err != nil {
 		return nil, err
 	}
@@ -90,8 +99,8 @@ func discoveryMeaningKey(label string) string {
 	return strings.Join(strings.Fields(cases.Fold().String(norm.NFKC.String(label))), " ")
 }
 
-func readDiscoveryCandidates(wire []discoveryWireCandidate,
-	input models.TaxonomyDiscoverRequest,
+func readDiscoveryCandidates(ctx context.Context, wire []discoveryWireCandidate,
+	input models.TaxonomyDiscoverRequest, validator *taxonomyEvidenceValidator,
 ) ([]models.TaxonomyDiscoveryCandidate, error) {
 	blocked := make(map[string]struct{})
 	identities := map[uuid.UUID]struct{}{input.TreeID: {}}
@@ -117,6 +126,10 @@ func readDiscoveryCandidates(wire []discoveryWireCandidate,
 
 	result := make([]models.TaxonomyDiscoveryCandidate, 0, len(wire))
 	for _, candidate := range wire {
+		if err := ctx.Err(); err != nil {
+			return nil, computeTransportError(err)
+		}
+
 		if candidate.ID == nil || *candidate.ID == uuid.Nil || len(candidate.ParentID) == 0 || candidate.Label == nil ||
 			candidate.Support == nil || len(*candidate.Support) < models.TaxonomyDiscoveryMinimumSupport ||
 			len(*candidate.Support) > len(records) || strings.ContainsRune(*candidate.Label, 0) {
@@ -139,7 +152,7 @@ func readDiscoveryCandidates(wire []discoveryWireCandidate,
 			return nil, ErrTaxonomyComputeInvalidResponse
 		}
 
-		support, err := readDiscoverySupport(*candidate.ID, *candidate.Support, records)
+		support, err := readDiscoverySupport(ctx, *candidate.ID, *candidate.Support, records, validator)
 		if err != nil {
 			return nil, err
 		}
@@ -158,8 +171,8 @@ func readDiscoveryCandidates(wire []discoveryWireCandidate,
 	return result, nil
 }
 
-func readDiscoverySupport(candidateID uuid.UUID, wire []discoveryWireSupport,
-	records map[uuid.UUID]models.TaxonomyClassifyRecord,
+func readDiscoverySupport(ctx context.Context, candidateID uuid.UUID, wire []discoveryWireSupport,
+	records map[uuid.UUID]models.TaxonomyClassifyRecord, validator *taxonomyEvidenceValidator,
 ) ([]models.TaxonomyDiscoverySupport, error) {
 	result := make([]models.TaxonomyDiscoverySupport, 0, len(wire))
 
@@ -180,7 +193,7 @@ func readDiscoverySupport(candidateID uuid.UUID, wire []discoveryWireSupport,
 
 		seen[source.ID] = struct{}{}
 
-		assignments, err := validateClassificationEvidence([]classificationWireAssignment{
+		assignments, err := validator.validate(ctx, []classificationWireAssignment{
 			{TopicID: &candidateID, Evidence: claim.Evidence},
 		}, source.Text, map[uuid.UUID]*uuid.UUID{candidateID: nil})
 		if err != nil {
