@@ -10,8 +10,9 @@ An answer can match several supported topics. Renames change future matching voc
 established assignments; Refresh adds supported assignments and topics without replacing the live tree.
 
 <Aside type="note">
-  Taxonomy runs asynchronously and never edits the underlying feedback records. Original written
-  answers are the evidence; translated text and embeddings can help retrieval but do not replace them.
+  Taxonomy runs asynchronously and never edits the underlying feedback records.
+  Original written answers are the evidence; translated text and embeddings can
+  help retrieval but do not replace them.
 </Aside>
 
 ## How it works
@@ -346,7 +347,7 @@ Automatic work requires an explicitly enabled dataset setting and an existing
 live tree. Enable it with `PATCH /v1/tenants/{tenant_id}/settings`:
 
 ```json
-{"taxonomy_automation_enabled": true}
+{ "taxonomy_automation_enabled": true }
 ```
 
 The default is disabled. Setting it to `false` or `null` pauses automatic work
@@ -411,6 +412,12 @@ returned `job_id` and `next_after` as `after`; `409` means reload the first page
 No completed weekly job returns null publication metadata and an empty list.
 The response never includes answer text, proposal evidence or private staging.
 External notifications are not sent.
+
+## Processing limits and Resume
+
+[Processing windows](/guides/taxonomy-processing) bound compute admissions and active time. Unfinished
+work pauses visibly without partial publication. Explicit, actor-bound Resume retains completed
+checkpoints and the frozen cutoff; recovery and automation do not silently grant another allowance.
 
 ## Enabling
 

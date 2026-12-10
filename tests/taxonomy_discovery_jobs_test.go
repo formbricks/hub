@@ -26,7 +26,7 @@ func TestTaxonomyRefreshFreezesDiscoveryAlongsideItsCompleteHistory(t *testing.T
 		insertScopeFeedbackRecord(ctx, t, harness.db, scope)
 	}
 
-	jobs := repository.NewTaxonomyJobsRepository(harness.db)
+	jobs := repository.NewTaxonomyJobsRepository(harness.db, models.DefaultTaxonomyProcessingLimits())
 	request := models.CreateTaxonomyRefreshRequest{
 		TenantID: tenant, ActorID: "fixture-manager", ExpectedRevision: 1, MutationID: uuid.New(), TreeID: tree.rootID,
 	}
@@ -63,7 +63,7 @@ func TestTaxonomyRefreshStagesDiscoveredTopicsThenPublishesTheirHistoricalAssign
 		records = append(records, insertScopeFeedbackRecord(ctx, t, harness.db, scope))
 	}
 
-	jobs := repository.NewTaxonomyJobsRepository(harness.db)
+	jobs := repository.NewTaxonomyJobsRepository(harness.db, models.DefaultTaxonomyProcessingLimits())
 	job, err := jobs.CreateRefresh(ctx, models.CreateTaxonomyRefreshRequest{
 		TenantID: tenant, ActorID: "fixture-manager", ExpectedRevision: 1, MutationID: uuid.New(), TreeID: tree.rootID,
 	})

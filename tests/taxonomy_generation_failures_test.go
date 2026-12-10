@@ -24,7 +24,7 @@ func TestInitialGenerationFailureIsBoundedVisibleAndNeverPublishesAnEmptyFallbac
 		})
 	}
 
-	jobs := repository.NewTaxonomyJobsRepository(harness.db)
+	jobs := repository.NewTaxonomyJobsRepository(harness.db, models.DefaultTaxonomyProcessingLimits())
 	// The production 200-answer boundary is covered independently; this isolates failure recovery.
 	job, created, err := jobs.CreateInitialGeneration(t.Context(), models.InitialTaxonomyGenerationInput{
 		TenantID: scope.TenantID, ActorID: "fixture-owner", MinimumAnswerCount: 3,

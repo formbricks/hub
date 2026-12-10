@@ -1,0 +1,85 @@
+---
+title: Taxonomy processing windows
+description: Bound discovery and classification work and explicitly resume unfinished frozen inputs.
+---
+
+Taxonomy jobs preserve completed discovery and classification checkpoints. A deployment processing
+window limits compute admissions and active compute time. Reaching either limit pauses unfinished
+work with `state: incomplete` and `reason: processing_budget`; the last published tree stays available.
+An exactly completed job can publish at its limit. Empty finalization, including erased remaining
+inputs, consumes no compute allowance. Provider failures remain failures rather than unmatched answers.
+
+## Configure API and worker together
+
+Set the same values on **hub-api and hub-worker**, or use the shared Helm `config.data` entries:
+
+| Variable                                 | Default | Supported range |
+| ---------------------------------------- | ------- | --------------- |
+| `TAXONOMY_PROCESSING_MAX_BATCHES`        | `1000`  | `1`–`100000`    |
+| `TAXONOMY_PROCESSING_MAX_ACTIVE_SECONDS` | `1800`  | `1`–`86400`     |
+
+Unset values use defaults. Explicit zero, negative or excessive values fail startup. Admission freezes
+the limits on each job; changing deployment settings does not change its current window. These
+settings cover initial generation, Refresh, incoming and weekly work, and private Start over/catch-up.
+
+One admission is one nonempty external discovery or classification HTTP batch, including interrupted
+attempts. It is reserved before calling compute. Inputs remain bounded to 32 original answers per
+batch, with provider/chunk limits enforced independently. A batch admitted before the time limit can
+finish and checkpoint afterward, so active time may exceed the allowance by one bounded in-flight
+batch. The fenced lease lasts 180 seconds. Normal completion charges elapsed admission-to-checkpoint
+time, rounded up to milliseconds and capped at 180 seconds. Recovery of an expired admitted lease
+conservatively charges 180 seconds; token fencing prevents double charging. Unadmitted leases cost zero.
+
+These counters measure compute admissions and time, not provider tokens, currency or a throughput
+guarantee. Measure actual usage, model quality and latency with the intended provider and workload.
+
+## Read progress and resume
+
+`GET /v1/taxonomy/jobs/{job_id}?tenant_id=DATASET_ID` returns the frozen cutoff, phase, original-answer
+coverage and `budget`: current limits, current/lifetime admitted batches and active milliseconds, and
+`resume_count`. Discovery coverage and classification coverage are separate; neither counts topic links.
+
+After reviewing processing-budget incomplete work, an application-authorized manager can request:
+
+```http
+POST /v1/taxonomy/jobs/00000000-0000-4000-8000-000000000001/resume
+Authorization: Bearer YOUR_HUB_API_KEY
+Content-Type: application/json
+
+{
+  "tenant_id": "example-dataset",
+  "actor_id": "user:example-manager",
+  "expected_revision": 1,
+  "mutation_id": "00000000-0000-4000-8000-000000000002"
+}
+```
+
+The `202` response is the bare job object. Resume grants one new window using the receiving API's
+current deployment limits. It keeps the same job, cutoff, frozen input roster, attempts, context and
+completed checkpoints. Only unfinished inputs run. Lifetime counters remain; current-window counters
+reset. Reuse the mutation UUID for an identical lost-response retry: it returns current progress without
+granting another window. Another actor, target or payload with the same UUID conflicts. Receipts share
+the job's 10,000-request limit; capacity refusal rolls back the whole grant.
+
+Resume rechecks tree, applied context and frozen source versions under the dataset lock. Changed
+snapshots become stale and return `409`; review the current tree and start fresh work. Deleted inputs
+stay deleted. A failed Knowledge Graph delivery leaves the last applied context intact and does not
+prevent Resume. Concurrent requests serialize. Tenant-scoped lookup prevents foreign job access.
+
+Private Start over jobs remain private: the Formbricks public API/MCP must refuse their job IDs. The
+application's organization-authorized draft lifecycle owns their Resume, Apply and Discard controls.
+Paused draft generation remains building; paused catch-up remains applying with the live tree intact.
+Discard cancels it and fences later Resume/results.
+
+## Recovery and backpressure
+
+River recovery inventories queued/running jobs. It never automatically grants a paused window. A
+fresh Refresh for the same frozen snapshot coalesces with paused work. Incoming and weekly schedulers
+defer unchanged paused snapshots, including when later answers arrive outside the frozen cohort.
+Changed tree, applied context or existing source versions can invalidate the old snapshot and permit
+new work. Deferred datasets do not occupy the oldest 500 inventory slots indefinitely.
+
+Apply migrations 047–049 before admitting processing windows. Downgrade 047 refuses while queued,
+running or processing-budget incomplete jobs remain; drain or explicitly invalidate them first.
+
+See [Taxonomy](/core-concepts/taxonomy) for preservation, eligibility and publication semantics.

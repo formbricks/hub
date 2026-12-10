@@ -52,7 +52,7 @@ func TestTaxonomyRefreshPublishesOnlyAfterAllBatches(t *testing.T) {
  FROM feedback_records fr WHERE fr.id=$3 AND fr.tenant_id=$2`, tree.runID, tenant, firstRecord, tree.topicID)
 	require.NoError(t, err)
 
-	jobs := repository.NewTaxonomyJobsRepository(harness.db)
+	jobs := repository.NewTaxonomyJobsRepository(harness.db, models.DefaultTaxonomyProcessingLimits())
 	job, err := jobs.CreateRefresh(ctx, models.CreateTaxonomyRefreshRequest{
 		TenantID: tenant, ActorID: "fixture-manager", ExpectedRevision: 1, MutationID: uuid.New(), TreeID: tree.rootID,
 	})

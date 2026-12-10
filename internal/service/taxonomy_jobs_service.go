@@ -15,6 +15,7 @@ import (
 // TaxonomyJobsRepository is the durable tenant-owned job boundary.
 type TaxonomyJobsRepository interface {
 	CreateRefresh(ctx context.Context, request models.CreateTaxonomyRefreshRequest) (*models.TaxonomyJob, error)
+	ResumeJob(ctx context.Context, jobID uuid.UUID, request models.ResumeTaxonomyJobRequest) (*models.TaxonomyJob, error)
 	GetJob(ctx context.Context, tenantID string, jobID uuid.UUID) (*models.TaxonomyJob, error)
 	GetWeeklyAdditions(ctx context.Context, query models.TaxonomyWeeklyAdditionsQuery) (*models.TaxonomyWeeklyAdditions, error)
 }

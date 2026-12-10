@@ -68,6 +68,11 @@ func (r *TaxonomyJobsRepository) ClaimClassificationBatch(ctx context.Context, t
 			return err
 		}
 
+		admitted, err := reserveTaxonomyComputeBatch(ctx, transaction, job, token)
+		if err != nil || !admitted {
+			return err
+		}
+
 		ids := make([]uuid.UUID, 0, len(request.Records))
 		for _, record := range request.Records {
 			ids = append(ids, record.ID)
@@ -309,10 +314,7 @@ func setClassificationJobTerminal(ctx context.Context, transaction tenantWriteTx
 		}
 	}
 
-	if _, err := transaction.Exec(ctx, `DELETE FROM taxonomy_classification_leases WHERE tenant_id=$1 AND job_id=$2`,
-		job.TenantID, job.ID); err != nil {
-		return fmt.Errorf("release taxonomy job lease: %w", err)
-	}
-
-	return nil
+	return settleTaxonomyComputeLease(ctx, transaction, taxonomyLeaseSettlement{
+		tenantID: job.TenantID, jobID: job.ID, conservative: true,
+	})
 }

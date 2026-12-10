@@ -2371,6 +2371,76 @@ paths:
                         application/problem+json:
                             schema:
                                 $ref: '#/components/schemas/ErrorModel'
+    /v1/taxonomy/jobs/{job_id}/resume:
+        post:
+            tags: [Taxonomy]
+            summary: Resume unfinished frozen taxonomy processing
+            description: |
+                Grants one new deployment-bounded processing window to a processing_budget incomplete job.
+                Rechecks its complete frozen tree, source and applied context; it retains the same cutoff,
+                completed inputs and attempts. An actor-bound mutation retry never grants another window.
+                The calling application must enforce workspace management; private drafts remain app-only.
+            parameters:
+                - name: job_id
+                  in: path
+                  required: true
+                  schema: {type: string, format: uuid}
+            operationId: resume-taxonomy-job
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/ResumeTaxonomyJobInputBody'
+            responses:
+                "202":
+                    description: The same durable job with its current processing window; an identical retry never resets its allowance.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/TaxonomyJobOutputBody'
+                "400":
+                    description: Invalid tenant, actor, revision or request identity.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "401":
+                    description: Missing or invalid API key.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "404":
+                    description: No live tree or matching tenant-owned job.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "409":
+                    description: The tree changed, the request identity was reused, or a tenant purge is in progress.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "413":
+                    description: Request body exceeds the processing byte limit.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "503":
+                    description: Classification processing is not configured.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "default":
+                    description: Unexpected error.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
     /v1/taxonomy/jobs/{job_id}:
         get:
             tags: [Taxonomy]
@@ -4131,10 +4201,33 @@ components:
                         - {$ref: '#/components/schemas/TaxonomyTreeOutputBody'}
                         - {type: 'null'}
             required: [draft, job, requires_rebuild, tree]
+        ResumeTaxonomyJobInputBody:
+            type: object
+            additionalProperties: false
+            properties:
+                tenant_id: {type: string, minLength: 1, maxLength: 255, pattern: '^[^\x00\uFFFD]*$'}
+                actor_id: {type: string, minLength: 1, maxLength: 255, pattern: '^[^\x00]*$'}
+                expected_revision: {type: integer, format: int64, minimum: 1}
+                mutation_id: {type: string, format: uuid}
+            required: [tenant_id, actor_id, expected_revision, mutation_id]
+        TaxonomyJobBudget:
+            type: object
+            additionalProperties: false
+            description: Frozen limits and admitted work for the current explicit processing window; totals span Resume windows. Batch admissions include interrupted attempts, not monetary spend. Active time includes admitted compute and conservatively charged expired leases.
+            properties:
+                compute_batch_limit: {type: integer, format: int64, minimum: 1}
+                active_compute_milliseconds_limit: {type: integer, format: int64, minimum: 1}
+                compute_batches: {type: integer, format: int64, minimum: 0}
+                active_compute_milliseconds: {type: integer, format: int64, minimum: 0}
+                total_compute_batches: {type: integer, format: int64, minimum: 0}
+                total_active_compute_milliseconds: {type: integer, format: int64, minimum: 0}
+                resume_count: {type: integer, format: int64, minimum: 0}
+            required: [compute_batch_limit, active_compute_milliseconds_limit, compute_batches, active_compute_milliseconds, total_compute_batches, total_active_compute_milliseconds, resume_count]
         TaxonomyJob:
             type: object
             additionalProperties: false
             properties:
+                budget: {$ref: '#/components/schemas/TaxonomyJobBudget'}
                 id: {type: string, format: uuid}
                 tenant_id: {type: string}
                 run_id: {type: string, format: uuid}
@@ -4162,7 +4255,7 @@ components:
                 cutoff: {type: string, format: date-time}
                 created_at: {type: string, format: date-time}
                 updated_at: {type: string, format: date-time}
-            required: [id, tenant_id, run_id, kind, state, phase, discovery_record_count, discovery_completed_count, discovery_candidate_count, tree_id, tree_revision, context, record_count, completed_count, failed_count, excluded_count, reason, cutoff, created_at, updated_at]
+            required: [budget, id, tenant_id, run_id, kind, state, phase, discovery_record_count, discovery_completed_count, discovery_candidate_count, tree_id, tree_revision, context, record_count, completed_count, failed_count, excluded_count, reason, cutoff, created_at, updated_at]
         TaxonomyWeeklyAdditions:
             type: object
             additionalProperties: false
@@ -4183,17 +4276,9 @@ components:
                 next_after: {type: [string, 'null'], format: uuid}
             required: [job_id, tree_id, completed_at, topics, next_after]
         TaxonomyWeeklyAdditionsOutputBody:
-            type: object
-            additionalProperties: false
-            properties:
-                data: {$ref: '#/components/schemas/TaxonomyWeeklyAdditions'}
-            required: [data]
+            $ref: '#/components/schemas/TaxonomyWeeklyAdditions'
         TaxonomyJobOutputBody:
-            type: object
-            additionalProperties: false
-            properties:
-                data: {$ref: '#/components/schemas/TaxonomyJob'}
-            required: [data]
+            $ref: '#/components/schemas/TaxonomyJob'
         TaxonomyAppliedContext:
             type: object
             additionalProperties: false

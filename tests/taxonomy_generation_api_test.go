@@ -28,7 +28,7 @@ func TestInitialGenerationAPIAdmitsOriginalsWithoutAnEmbeddingModelOrInlineCompu
 		})
 	}
 
-	jobs := repository.NewTaxonomyJobsRepository(harness.db)
+	jobs := repository.NewTaxonomyJobsRepository(harness.db, models.DefaultTaxonomyProcessingLimits())
 	svc := service.NewTaxonomyService(service.NewTaxonomyServiceParams{
 		Repo: harness.repo, Starter: harness.starter, GenerationJobs: jobs,
 	})

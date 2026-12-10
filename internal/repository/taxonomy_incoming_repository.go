@@ -60,14 +60,18 @@ func (r *TaxonomyJobsRepository) PrepareIncomingJob(ctx context.Context, tenantI
 			return nil
 		}
 
-		var open bool
-		if err := transaction.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM taxonomy_classification_jobs
- WHERE tenant_id=$1 AND kind='incoming' AND state IN ('queued','running'))`, tenantID).Scan(&open); err != nil {
-			return fmt.Errorf("read open incoming work: %w", err)
-		}
+		open, readErr := readOpenTaxonomyJob(ctx, transaction, tenantID, "incoming")
+		if readErr == nil {
+			if open.State != "incomplete" {
+				return nil
+			}
 
-		if open {
-			return nil
+			current, reviewErr := reviewTaxonomyJobSnapshot(ctx, transaction, open, run)
+			if reviewErr != nil || current {
+				return reviewErr
+			}
+		} else if !errors.Is(readErr, pgx.ErrNoRows) {
+			return fmt.Errorf("read open incoming work: %w", readErr)
 		}
 
 		var rootID uuid.UUID
@@ -91,10 +95,10 @@ func (r *TaxonomyJobsRepository) PrepareIncomingJob(ctx context.Context, tenantI
 		id := uuid.New()
 		if _, err := transaction.Exec(ctx, `INSERT INTO taxonomy_classification_jobs
  (id,tenant_id,run_id,tree_id,tree_revision,tree_hash,kind,actor_id,
- configuration_revision,graph_id,graph_revision,context_document)
- VALUES($1,$2,$3,$4,$5,taxonomy_classification_tree_hash($3),'incoming','automatic-incoming',$6,$7,$8,$9::jsonb)`,
+ configuration_revision,graph_id,graph_revision,context_document,budget_compute_batch_limit,budget_active_milliseconds_limit)
+ VALUES($1,$2,$3,$4,$5,taxonomy_classification_tree_hash($3),'incoming','automatic-incoming',$6,$7,$8,$9::jsonb,$10,$11)`,
 			id, tenantID, run.ID, rootID, run.CurationRevision, applied.ConfigurationRevision, applied.GraphID,
-			applied.GraphRevision, document); err != nil {
+			applied.GraphRevision, document, r.limits.MaxComputeBatches, r.limits.ActiveComputeMilliseconds()); err != nil {
 			return fmt.Errorf("create finite incoming job: %w", err)
 		}
 

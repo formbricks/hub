@@ -116,7 +116,7 @@ func (r *TaxonomyJobsRepository) CreateDraft(ctx context.Context, input models.C
 				return huberrors.NewConflictError("discard the previous draft before rebuilding the changed live snapshot")
 			}
 		case errors.Is(err, pgx.ErrNoRows):
-			draft, err = createPrivateTaxonomyDraft(ctx, transaction, live, treeID, treeHash, applied, input)
+			draft, err = r.createPrivateTaxonomyDraft(ctx, transaction, live, treeID, treeHash, applied, input)
 			if err != nil {
 				return err
 			}
@@ -139,7 +139,7 @@ func (r *TaxonomyJobsRepository) CreateDraft(ctx context.Context, input models.C
 	return draft, nil
 }
 
-func createPrivateTaxonomyDraft(ctx context.Context, transaction tenantWriteTx, live *models.TaxonomyRun,
+func (r *TaxonomyJobsRepository) createPrivateTaxonomyDraft(ctx context.Context, transaction tenantWriteTx, live *models.TaxonomyRun,
 	treeID uuid.UUID, treeHash string, applied *models.TaxonomyAppliedContext, input models.CreateTaxonomyDraftInput,
 ) (*models.TaxonomyDraft, error) {
 	draftID, runID, rootID := uuid.New(), uuid.New(), uuid.New()
@@ -160,7 +160,7 @@ func createPrivateTaxonomyDraft(ctx context.Context, transaction tenantWriteTx, 
 		return nil, fmt.Errorf("create private draft root: %w", err)
 	}
 
-	job, err := createTaxonomyHistoryJob(ctx, transaction, run, taxonomyHistoryJobInput{
+	job, err := r.createTaxonomyHistoryJob(ctx, transaction, run, taxonomyHistoryJobInput{
 		treeID: rootID, kind: "draft", actorID: input.Request.ActorID, applied: applied,
 	})
 	if err != nil {

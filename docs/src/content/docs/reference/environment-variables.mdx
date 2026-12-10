@@ -303,16 +303,19 @@ what makes the next sweep spend money on records already known to fail.
 
 ## Taxonomy
 
-[Taxonomy](/core-concepts/taxonomy) clusters embedded feedback into a tree of topics via a
-standalone service. It requires embeddings (see [Embeddings](#embeddings)) to be configured.
+[Taxonomy](/core-concepts/taxonomy) discovers topics and classifies eligible original answers through a
+standalone compute service. Directory generation requires 200 eligible originals independently of
+embeddings; legacy field generation still requires [Embeddings](#embeddings).
 
-| Variable                              | Default | Description                                                                                                            |
-| ------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `TAXONOMY_SERVICE_URL`                | -       | Absolute `http(s)` URL Hub calls to run clustering. Unset disables taxonomy.                                           |
-| `TAXONOMY_SERVICE_TOKEN`              | -       | Bearer token Hub sends to the taxonomy service.                                                                        |
-| `TAXONOMY_CLASSIFICATION_CONCURRENCY` | `4`     | Maximum concurrent background classification batches across datasets; each dataset has one fenced lease.               |
-| `HUB_INTERNAL_API_TOKEN`              | -       | Token the taxonomy service presents to call Hub's internal callback endpoints. Required to enable the internal routes. |
-| `TAXONOMY_MIN_EMBEDDED_RECORDS`       | `20`    | Minimum embedded records a scope needs before a run may start.                                                         |
+| Variable                                 | Default | Description                                                                                                                              |
+| ---------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `TAXONOMY_SERVICE_URL`                   | -       | Absolute `http(s)` URL Hub calls to run clustering. Unset disables taxonomy.                                                             |
+| `TAXONOMY_SERVICE_TOKEN`                 | -       | Bearer token Hub sends to the taxonomy service.                                                                                          |
+| `TAXONOMY_CLASSIFICATION_CONCURRENCY`    | `4`     | Maximum concurrent background classification batches across datasets; each dataset has one fenced lease.                                 |
+| `TAXONOMY_PROCESSING_MAX_BATCHES`        | `1000`  | Nonempty compute admissions per explicit window, 1–100000; API and worker must agree.                                                    |
+| `TAXONOMY_PROCESSING_MAX_ACTIVE_SECONDS` | `1800`  | Active compute seconds per window, 1–86400; invalid explicit values fail startup. See [processing windows](/guides/taxonomy-processing). |
+| `HUB_INTERNAL_API_TOKEN`                 | -       | Token the taxonomy service presents to call Hub's internal callback endpoints. Required to enable the internal routes.                   |
+| `TAXONOMY_MIN_EMBEDDED_RECORDS`          | `20`    | Minimum embedded records for legacy field generation; directory threshold remains 200 eligible originals.                                |
 
 ## Tenant Settings Cache
 

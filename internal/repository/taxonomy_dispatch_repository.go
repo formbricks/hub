@@ -51,7 +51,8 @@ func (r *TaxonomyJobsRepository) ListIncomingClassificationTenants(ctx context.C
  WHERE change.claimed_job_id IS NULL AND settings.settings->'taxonomy_automation_enabled'='true'::jsonb
  AND (retry.tenant_id IS NULL OR retry.next_attempt_at<=clock_timestamp())
  AND NOT EXISTS(SELECT 1 FROM taxonomy_classification_jobs job WHERE job.tenant_id=change.tenant_id
- AND job.kind='incoming' AND job.state IN ('queued','running'))
+ AND job.kind='incoming' AND (job.state IN ('queued','running')
+ OR (job.state='incomplete' AND job.reason='processing_budget' AND `+taxonomyPausedJobSnapshotUnchanged+`)))
  GROUP BY change.tenant_id,retry.last_attempt_at
  ORDER BY COALESCE(retry.last_attempt_at,min(change.created_at)),change.tenant_id LIMIT $1`, models.TaxonomyDispatchLimit)
 	if err != nil {

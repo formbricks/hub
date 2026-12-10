@@ -42,7 +42,7 @@ func TestTaxonomyDiscoveryFencesExpiredAndReplacedWorkers(t *testing.T) {
 
 			var second *models.TaxonomyDiscoveryBatch
 			if replaced {
-				second, err = repository.NewTaxonomyJobsRepository(fixture.harness.db).
+				second, err = repository.NewTaxonomyJobsRepository(fixture.harness.db, models.DefaultTaxonomyProcessingLimits()).
 					ClaimDiscoveryBatch(ctx, fixture.tenant, fixture.job.ID)
 				require.NoError(t, err)
 				require.NotNil(t, second)

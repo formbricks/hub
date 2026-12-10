@@ -53,6 +53,10 @@ var publicTaxonomyRoutes = []publicTaxonomyRoute{
 		responseStatuses: []string{"202", "400", "401", "404", "409", "413", "503", "default"}, handler: (*handlers.TaxonomyHandler).Refresh,
 	},
 	{
+		method: http.MethodPost, path: "/v1/taxonomy/jobs/{job_id}/resume", operationID: "resume-taxonomy-job",
+		responseStatuses: []string{"202", "400", "401", "404", "409", "413", "503", "default"}, handler: (*handlers.TaxonomyHandler).ResumeJob,
+	},
+	{
 		method: http.MethodGet, path: "/v1/taxonomy/jobs/{job_id}", operationID: "get-taxonomy-job",
 		responseStatuses: []string{"200", "400", "401", "404", "409", "413", "503", "default"}, handler: (*handlers.TaxonomyHandler).GetJob,
 	},

@@ -133,6 +133,10 @@ export default defineConfig({
                       slug: "core-concepts/filtering-and-sorting",
                     },
                     { label: "Taxonomy", slug: "core-concepts/taxonomy" },
+                    {
+                      label: "Processing windows",
+                      slug: "guides/taxonomy-processing",
+                    },
                   ],
                 },
                 {

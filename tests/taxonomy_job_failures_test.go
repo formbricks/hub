@@ -41,7 +41,10 @@ func newLiveClassificationFixture(t *testing.T, name string, options ...taxonomy
  (tenant_id,scope_type,source_type,source_id,field_id,run_id) VALUES($1,'directory','','','',$2)`, tenant, tree.runID)
 	require.NoError(t, err)
 
-	return classificationJobFixture{harness: harness, jobs: repository.NewTaxonomyJobsRepository(harness.db), tree: tree, tenant: tenant}
+	return classificationJobFixture{
+		harness: harness, jobs: repository.NewTaxonomyJobsRepository(harness.db, models.DefaultTaxonomyProcessingLimits()),
+		tree: tree, tenant: tenant,
+	}
 }
 
 func newClassificationJobFixtureWithRecords(t *testing.T, name string, count int) classificationJobFixture {
@@ -58,7 +61,7 @@ func newClassificationJobFixtureWithRecords(t *testing.T, name string, count int
 	}
 
 	record := records[0]
-	jobs := repository.NewTaxonomyJobsRepository(harness.db)
+	jobs := repository.NewTaxonomyJobsRepository(harness.db, models.DefaultTaxonomyProcessingLimits())
 	job, err := jobs.CreateRefresh(ctx, models.CreateTaxonomyRefreshRequest{
 		TenantID: tenant, ActorID: "fixture-manager", ExpectedRevision: 1, MutationID: uuid.New(), TreeID: tree.rootID,
 	})

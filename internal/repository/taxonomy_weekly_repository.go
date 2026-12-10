@@ -24,7 +24,8 @@ const taxonomyWeeklyDueDatasets = `SELECT active.tenant_id,active.run_id,
  WHERE active.scope_type='directory' AND active.source_type='' AND active.source_id='' AND active.field_id=''
  AND settings.settings->'taxonomy_automation_enabled'='true'::jsonb
  AND NOT EXISTS(SELECT 1 FROM taxonomy_classification_jobs job WHERE job.tenant_id=active.tenant_id
- AND job.kind IN ('refresh','weekly') AND job.state IN ('queued','running'))`
+ AND job.kind IN ('refresh','weekly') AND (job.state IN ('queued','running')
+ OR (job.state='incomplete' AND job.reason='processing_budget' AND ` + taxonomyPausedJobSnapshotUnchanged + `)))`
 
 // PrepareWeeklyJob admits one finite discovery and classification snapshot for a due live dataset.
 func (r *TaxonomyJobsRepository) PrepareWeeklyJob(ctx context.Context, tenantID string) (*models.TaxonomyJob, error) {
@@ -61,6 +62,26 @@ func (r *TaxonomyJobsRepository) PrepareWeeklyJob(ctx context.Context, tenantID 
 			return err
 		}
 
+		for _, kind := range []string{"refresh", "weekly"} {
+			open, readErr := readOpenTaxonomyJob(ctx, transaction, tenantID, kind)
+			if errors.Is(readErr, pgx.ErrNoRows) {
+				continue
+			}
+
+			if readErr != nil {
+				return readErr
+			}
+
+			if open.State != "incomplete" {
+				return nil
+			}
+
+			current, reviewErr := reviewTaxonomyJobSnapshot(ctx, transaction, open, run)
+			if reviewErr != nil || current {
+				return reviewErr
+			}
+		}
+
 		var due bool
 		if err := transaction.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM (`+taxonomyWeeklyDueDatasets+`) candidates
  WHERE tenant_id=$1 AND run_id=$2 AND due_at<=clock_timestamp())`, tenantID, run.ID).Scan(&due); err != nil {
@@ -88,7 +109,7 @@ func (r *TaxonomyJobsRepository) PrepareWeeklyJob(ctx context.Context, tenantID 
 			return fmt.Errorf("read weekly applied context: %w", err)
 		}
 
-		result, err = createTaxonomyHistoryJob(ctx, transaction, run, taxonomyHistoryJobInput{
+		result, err = r.createTaxonomyHistoryJob(ctx, transaction, run, taxonomyHistoryJobInput{
 			treeID: rootID, kind: "weekly", actorID: "automatic-weekly", applied: applied,
 		})
 		if err != nil {

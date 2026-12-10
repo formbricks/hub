@@ -27,7 +27,7 @@ func TestInitialGenerationResumesPrivateBatchesAndPublishesOneCompleteTree(t *te
 		}))
 	}
 
-	jobs := repository.NewTaxonomyJobsRepository(harness.db)
+	jobs := repository.NewTaxonomyJobsRepository(harness.db, models.DefaultTaxonomyProcessingLimits())
 	job, created, err := jobs.CreateInitialGeneration(t.Context(), models.InitialTaxonomyGenerationInput{
 		TenantID: scope.TenantID, ActorID: "fixture-owner", MinimumAnswerCount: 200,
 	})
@@ -92,7 +92,8 @@ func TestInitialGenerationResumesPrivateBatchesAndPublishesOneCompleteTree(t *te
 	}))
 	for batch := range 14 {
 		// Each iteration uses a replacement worker; no runtime state carries the snapshot.
-		finished, processErr := service.NewTaxonomyClassificationJobs(repository.NewTaxonomyJobsRepository(harness.db), client).
+		finished, processErr := service.NewTaxonomyClassificationJobs(
+			repository.NewTaxonomyJobsRepository(harness.db, models.DefaultTaxonomyProcessingLimits()), client).
 			ProcessBatch(t.Context(), scope.TenantID, job.ID)
 		require.NoError(t, processErr)
 		require.Equal(t, batch == 13, finished)

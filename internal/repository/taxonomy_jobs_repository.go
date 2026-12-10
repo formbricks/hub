@@ -16,27 +16,34 @@ import (
 var errStoredTaxonomyContextInvalid = errors.New("stored applied taxonomy context is invalid")
 
 // TaxonomyJobsRepository owns frozen input membership, checkpoints and additive publication.
-type TaxonomyJobsRepository struct{ db *pgxpool.Pool }
+type TaxonomyJobsRepository struct {
+	db     *pgxpool.Pool
+	limits models.TaxonomyProcessingLimits
+}
 
 // NewTaxonomyJobsRepository uses the same tenant and dataset serialization as curated edits.
-func NewTaxonomyJobsRepository(db *pgxpool.Pool) *TaxonomyJobsRepository {
-	return &TaxonomyJobsRepository{db: db}
+func NewTaxonomyJobsRepository(db *pgxpool.Pool, limits models.TaxonomyProcessingLimits) *TaxonomyJobsRepository {
+	return &TaxonomyJobsRepository{db: db, limits: limits}
 }
 
 const classificationJobSelect = `SELECT id,tenant_id,run_id,kind,state,phase,
  discovery_record_count,discovery_completed_count,discovery_candidate_count,tree_id,tree_revision,
  graph_id,graph_revision,configuration_revision,record_count,completed_count,failed_count,excluded_count,
- reason,cutoff,created_at,updated_at FROM taxonomy_classification_jobs`
+ reason,cutoff,created_at,updated_at,budget_compute_batch_limit,budget_active_milliseconds_limit,
+ budget_compute_batches,budget_active_milliseconds,total_compute_batches,total_active_milliseconds,resume_count
+ FROM taxonomy_classification_jobs`
 
 func scanClassificationJob(row pgx.Row) (*models.TaxonomyJob, error) {
 	var result models.TaxonomyJob
 
-	j := &result
-	if err := row.Scan(&j.ID, &j.TenantID, &j.RunID, &j.Kind, &j.State, &j.Phase,
-		&j.DiscoveryRecordCount, &j.DiscoveryCompletedCount, &j.DiscoveryCandidateCount, &j.TreeID, &j.TreeRevision,
-		&j.Context.GraphID, &j.Context.Revision, &j.Context.ConfigurationRevision,
-		&j.RecordCount, &j.CompletedCount, &j.FailedCount, &j.ExcludedCount, &j.Reason,
-		&j.Cutoff, &j.CreatedAt, &j.UpdatedAt); err != nil {
+	job := &result
+	if err := row.Scan(&job.ID, &job.TenantID, &job.RunID, &job.Kind, &job.State, &job.Phase,
+		&job.DiscoveryRecordCount, &job.DiscoveryCompletedCount, &job.DiscoveryCandidateCount, &job.TreeID, &job.TreeRevision,
+		&job.Context.GraphID, &job.Context.Revision, &job.Context.ConfigurationRevision,
+		&job.RecordCount, &job.CompletedCount, &job.FailedCount, &job.ExcludedCount, &job.Reason,
+		&job.Cutoff, &job.CreatedAt, &job.UpdatedAt, &job.Budget.ComputeBatchLimit, &job.Budget.ActiveComputeMillisecondsLimit,
+		&job.Budget.ComputeBatches, &job.Budget.ActiveComputeMilliseconds, &job.Budget.TotalComputeBatches,
+		&job.Budget.TotalActiveComputeMilliseconds, &job.Budget.ResumeCount); err != nil {
 		return nil, fmt.Errorf("scan taxonomy job: %w", err)
 	}
 
@@ -105,7 +112,7 @@ func (r *TaxonomyJobsRepository) CreateRefresh(ctx context.Context, req models.C
 		}
 
 		existing, readErr := scanClassificationJob(transaction.QueryRow(ctx, classificationJobSelect+` WHERE tenant_id=$1 AND kind='refresh'
- AND state IN ('queued','running')`, req.TenantID))
+ AND (state IN ('queued','running') OR (state='incomplete' AND reason='processing_budget'))`, req.TenantID))
 		if readErr == nil {
 			var sameVocabulary bool
 			if err := transaction.QueryRow(ctx, `SELECT tree_hash=taxonomy_classification_tree_hash($3)
@@ -113,11 +120,26 @@ func (r *TaxonomyJobsRepository) CreateRefresh(ctx context.Context, req models.C
 				return fmt.Errorf("compare Refresh vocabulary: %w", err)
 			}
 
-			if sameVocabulary && existing.TreeID == rootID && existing.TreeRevision == run.CurationRevision &&
-				existing.Context.ConfigurationRevision == applied.ConfigurationRevision {
+			sameSnapshot := sameVocabulary && existing.TreeID == rootID && existing.TreeRevision == run.CurationRevision &&
+				existing.Context.ConfigurationRevision == applied.ConfigurationRevision
+			if sameSnapshot && existing.State == "incomplete" {
+				sameSnapshot, err = reviewTaxonomyJobSnapshot(ctx, transaction, existing, run)
+				if err != nil {
+					return err
+				}
+			}
+
+			if sameSnapshot {
 				result = existing
 
-				return recordClassificationJobRequest(ctx, transaction, req.TenantID, req.MutationID, existing.ID, requestHash)
+				return recordClassificationJobRequest(ctx, transaction, taxonomyJobRequestReceipt{
+					tenantID:    req.TenantID,
+					requestID:   req.MutationID,
+					jobID:       existing.ID,
+					requestHash: requestHash,
+					actorID:     req.ActorID,
+					operation:   "refresh",
+				})
 			}
 
 			if err := setClassificationJobTerminal(ctx, transaction, existing, "stale", "snapshot_changed"); err != nil {
@@ -127,14 +149,21 @@ func (r *TaxonomyJobsRepository) CreateRefresh(ctx context.Context, req models.C
 			return fmt.Errorf("read active Refresh: %w", readErr)
 		}
 
-		result, err = createTaxonomyHistoryJob(ctx, transaction, run, taxonomyHistoryJobInput{
+		result, err = r.createTaxonomyHistoryJob(ctx, transaction, run, taxonomyHistoryJobInput{
 			treeID: rootID, kind: "refresh", actorID: req.ActorID, applied: applied,
 		})
 		if err != nil {
 			return err
 		}
 
-		return recordClassificationJobRequest(ctx, transaction, req.TenantID, req.MutationID, result.ID, requestHash)
+		return recordClassificationJobRequest(ctx, transaction, taxonomyJobRequestReceipt{
+			tenantID:    req.TenantID,
+			requestID:   req.MutationID,
+			jobID:       result.ID,
+			requestHash: requestHash,
+			actorID:     req.ActorID,
+			operation:   "refresh",
+		})
 	})
 	if err != nil {
 		return nil, err

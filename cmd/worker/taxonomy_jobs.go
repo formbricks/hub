@@ -26,7 +26,7 @@ func newTaxonomyJobServices(cfg *config.Config, db *pgxpool.Pool) (
 		return nil, nil, fmt.Errorf("configure taxonomy classification: %w", err)
 	}
 
-	jobs := repository.NewTaxonomyJobsRepository(db)
+	jobs := repository.NewTaxonomyJobsRepository(db, cfg.Taxonomy.ProcessingLimits())
 
 	return service.NewTaxonomyClassificationDispatcher(jobs, nil), service.NewTaxonomyClassificationJobs(jobs, client), nil
 }

@@ -67,6 +67,11 @@ func (r *TaxonomyJobsRepository) ClaimDiscoveryBatch(ctx context.Context, tenant
 			return err
 		}
 
+		admitted, err := reserveTaxonomyComputeBatch(ctx, transaction, job, token)
+		if err != nil || !admitted {
+			return err
+		}
+
 		ids := make([]uuid.UUID, 0, len(request.Records))
 		for _, record := range request.Records {
 			ids = append(ids, record.ID)

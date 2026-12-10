@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/formbricks/hub/internal/models"
 	"github.com/formbricks/hub/internal/repository"
 )
 
@@ -19,7 +20,7 @@ func TestTaxonomyAdmissionRetryIsDurableBoundedAndTenantScoped(t *testing.T) {
 	require.NoError(t, err)
 	require.WithinDuration(t, start.Add(time.Minute), next, 2*time.Second)
 	// A new repository instance sees the saved cooldown rather than an in-memory timer.
-	restarted := repository.NewTaxonomyJobsRepository(fixture.harness.db)
+	restarted := repository.NewTaxonomyJobsRepository(fixture.harness.db, models.DefaultTaxonomyProcessingLimits())
 	job, err := restarted.PrepareIncomingJob(t.Context(), fixture.tenant)
 	require.NoError(t, err)
 	require.Nil(t, job)

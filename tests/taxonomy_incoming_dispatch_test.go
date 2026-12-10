@@ -13,7 +13,7 @@ func TestTaxonomyIncomingInventoryIsBoundedAndMakesProgress(t *testing.T) {
 	db := taxonomyTestDB(t)
 	prefix := seedIncomingInventoryDatasets(t, db, models.TaxonomyDispatchLimit+1)
 
-	jobs := repository.NewTaxonomyJobsRepository(db)
+	jobs := repository.NewTaxonomyJobsRepository(db, models.DefaultTaxonomyProcessingLimits())
 	first, err := jobs.ListIncomingClassificationTenants(t.Context())
 	require.NoError(t, err)
 	require.Len(t, first, models.TaxonomyDispatchLimit)

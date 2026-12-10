@@ -17,7 +17,7 @@ type taxonomyHistoryJobInput struct {
 }
 
 // The caller holds the dataset publication lock. This snapshot remains private until atomic publication.
-func createTaxonomyHistoryJob(ctx context.Context, transaction tenantWriteTx, run *models.TaxonomyRun,
+func (r *TaxonomyJobsRepository) createTaxonomyHistoryJob(ctx context.Context, transaction tenantWriteTx, run *models.TaxonomyRun,
 	input taxonomyHistoryJobInput,
 ) (*models.TaxonomyJob, error) {
 	document, _, err := input.applied.Document.CanonicalContent()
@@ -28,10 +28,11 @@ func createTaxonomyHistoryJob(ctx context.Context, transaction tenantWriteTx, ru
 	id := uuid.New()
 	if _, err := transaction.Exec(ctx, `INSERT INTO taxonomy_classification_jobs
    (id,tenant_id,run_id,tree_id,tree_revision,tree_hash,kind,actor_id,
-    configuration_revision,graph_id,graph_revision,context_document)
-   VALUES($1,$2,$3,$4,$5,taxonomy_classification_tree_hash($3),$11,$6,$7,$8,$9,$10::jsonb)`,
+    configuration_revision,graph_id,graph_revision,context_document,budget_compute_batch_limit,budget_active_milliseconds_limit)
+   VALUES($1,$2,$3,$4,$5,taxonomy_classification_tree_hash($3),$11,$6,$7,$8,$9,$10::jsonb,$12,$13)`,
 		id, run.TenantID, run.ID, input.treeID, run.CurationRevision, input.actorID,
-		input.applied.ConfigurationRevision, input.applied.GraphID, input.applied.GraphRevision, document, input.kind); err != nil {
+		input.applied.ConfigurationRevision, input.applied.GraphID, input.applied.GraphRevision, document, input.kind,
+		r.limits.MaxComputeBatches, r.limits.ActiveComputeMilliseconds()); err != nil {
 		return nil, fmt.Errorf("create durable history job: %w", err)
 	}
 

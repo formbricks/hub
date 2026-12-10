@@ -11,6 +11,12 @@ import (
 )
 
 func leaseTaxonomyBatch(ctx context.Context, transaction tenantWriteTx, job *models.TaxonomyJob) (uuid.UUID, error) {
+	if err := settleTaxonomyComputeLease(ctx, transaction, taxonomyLeaseSettlement{
+		tenantID: job.TenantID, expiredOnly: true, conservative: true,
+	}); err != nil {
+		return uuid.Nil, err
+	}
+
 	token := uuid.New()
 
 	leased, err := transaction.Exec(ctx, `INSERT INTO taxonomy_classification_leases(tenant_id,job_id,token,expires_at)
@@ -44,10 +50,7 @@ func requireTaxonomyBatchLease(ctx context.Context, transaction tenantWriteTx, j
 }
 
 func releaseTaxonomyBatch(ctx context.Context, transaction tenantWriteTx, job *models.TaxonomyJob, token uuid.UUID) error {
-	if _, err := transaction.Exec(ctx, `DELETE FROM taxonomy_classification_leases
- WHERE tenant_id=$1 AND job_id=$2 AND token=$3`, job.TenantID, job.ID, token); err != nil {
-		return fmt.Errorf("release taxonomy batch: %w", err)
-	}
-
-	return nil
+	return settleTaxonomyComputeLease(ctx, transaction, taxonomyLeaseSettlement{
+		tenantID: job.TenantID, jobID: job.ID, token: token,
+	})
 }

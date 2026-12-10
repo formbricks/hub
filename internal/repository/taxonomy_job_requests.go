@@ -23,20 +23,19 @@ func readClassificationJobRequest(ctx context.Context, transaction tenantWriteTx
 	}
 
 	if stored != requestHash {
-		return nil, huberrors.NewConflictError("the request ID belongs to a different Refresh")
+		return nil, huberrors.NewConflictError("the request ID belongs to a different taxonomy job request")
 	}
 
 	return scanClassificationJob(transaction.QueryRow(ctx, classificationJobSelect+` WHERE tenant_id=$1 AND id=$2`, tenantID, jobID))
 }
 
 // The caller holds the dataset scope lock, so concurrent coalescing cannot bypass this limit.
-func recordClassificationJobRequest(ctx context.Context, transaction tenantWriteTx, tenantID string, requestID, jobID uuid.UUID,
-	requestHash string,
+func recordClassificationJobRequest(ctx context.Context, transaction tenantWriteTx, receipt taxonomyJobRequestReceipt,
 ) error {
 	var count int
 	if err := transaction.QueryRow(ctx, `SELECT count(*) FROM taxonomy_classification_requests WHERE tenant_id=$1 AND job_id=$2`,
-		tenantID, jobID).Scan(&count); err != nil {
-		return fmt.Errorf("count Refresh retry receipts: %w", err)
+		receipt.tenantID, receipt.jobID).Scan(&count); err != nil {
+		return fmt.Errorf("count taxonomy job retry receipts: %w", err)
 	}
 
 	if count >= models.TaxonomyJobMaxRequestReceipts {
@@ -45,10 +44,18 @@ func recordClassificationJobRequest(ctx context.Context, transaction tenantWrite
 				models.TaxonomyJobMaxRequestReceipts))
 	}
 
-	if _, err := transaction.Exec(ctx, `INSERT INTO taxonomy_classification_requests(tenant_id,request_id,job_id,request_hash)
-  VALUES($1,$2,$3,$4)`, tenantID, requestID, jobID, requestHash); err != nil {
-		return fmt.Errorf("store Refresh retry receipt: %w", err)
+	if _, err := transaction.Exec(ctx, `INSERT INTO taxonomy_classification_requests
+ (tenant_id,request_id,job_id,request_hash,actor_id,operation)
+  VALUES($1,$2,$3,$4,$5,$6)`, receipt.tenantID, receipt.requestID, receipt.jobID,
+		receipt.requestHash, receipt.actorID, receipt.operation); err != nil {
+		return fmt.Errorf("store taxonomy job retry receipt: %w", err)
 	}
 
 	return nil
+}
+
+type taxonomyJobRequestReceipt struct {
+	tenantID                        string
+	requestID, jobID                uuid.UUID
+	requestHash, actorID, operation string
 }

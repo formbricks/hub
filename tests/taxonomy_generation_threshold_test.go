@@ -26,7 +26,7 @@ func TestGenerationRequiresTwoHundredEligibleOriginalAnswers(t *testing.T) {
 	svc := service.NewTaxonomyService(service.NewTaxonomyServiceParams{
 		Repo: harness.repo, Starter: harness.starter, EmbeddingModel: taxonomyEmbeddingModel,
 		MinimumEmbeddingCount: 2,
-		GenerationJobs:        repository.NewTaxonomyJobsRepository(harness.db),
+		GenerationJobs:        repository.NewTaxonomyJobsRepository(harness.db, models.DefaultTaxonomyProcessingLimits()),
 	})
 	mux := http.NewServeMux()
 	routes.RegisterPublicTaxonomy(mux, handlers.NewTaxonomyHandler(handlers.TaxonomyHandlerDependencies{Service: svc, RecordTaxonomy: svc}))

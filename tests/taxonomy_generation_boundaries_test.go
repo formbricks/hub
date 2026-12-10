@@ -28,7 +28,7 @@ func newInitialGenerationFixture(t *testing.T, name string) classificationJobFix
 
 	return classificationJobFixture{
 		harness: harness, tenant: tenant, records: records, record: records[0],
-		jobs: repository.NewTaxonomyJobsRepository(harness.db),
+		jobs: repository.NewTaxonomyJobsRepository(harness.db, models.DefaultTaxonomyProcessingLimits()),
 	}
 }
 

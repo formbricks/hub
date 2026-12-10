@@ -25,7 +25,7 @@ func TestInitialGenerationRejectsTheLegacyResultCallbackBeforeChangingItsPrivate
 		})
 	}
 
-	jobs := repository.NewTaxonomyJobsRepository(harness.db)
+	jobs := repository.NewTaxonomyJobsRepository(harness.db, models.DefaultTaxonomyProcessingLimits())
 	job, created, err := jobs.CreateInitialGeneration(t.Context(), models.InitialTaxonomyGenerationInput{
 		TenantID: scope.TenantID, ActorID: "fixture-owner", MinimumAnswerCount: 3,
 	})

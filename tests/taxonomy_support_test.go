@@ -163,9 +163,11 @@ func setupTaxonomyAPIServer(t *testing.T, options ...taxonomyAPIServerOption) *t
 		runStarter = starter
 	}
 
+	taxonomyJobs := repository.NewTaxonomyJobsRepository(db, cfg.Taxonomy.ProcessingLimits())
+
 	taxonomyService := service.NewTaxonomyService(service.NewTaxonomyServiceParams{
 		Repo:                  repo,
-		GenerationJobs:        repository.NewTaxonomyJobsRepository(db),
+		GenerationJobs:        taxonomyJobs,
 		Starter:               runStarter,
 		EmbeddingModel:        serverConfig.embeddingModel,
 		MinimumEmbeddingCount: taxonomyMinEmbeddedRecords,
@@ -173,15 +175,15 @@ func setupTaxonomyAPIServer(t *testing.T, options ...taxonomyAPIServerOption) *t
 	})
 	taxonomyHandler := handlers.NewTaxonomyHandler(handlers.TaxonomyHandlerDependencies{
 		Service: taxonomyService, RecordTaxonomy: taxonomyService,
-		Jobs: service.NewTaxonomyJobsService(repository.NewTaxonomyJobsRepository(db), serverConfig.starterEnabled),
+		Jobs: service.NewTaxonomyJobsService(taxonomyJobs, serverConfig.starterEnabled),
 		Drafts: service.NewTaxonomyDraftsService(service.NewTaxonomyDraftsServiceParams{
-			Repo: repository.NewTaxonomyJobsRepository(db), Configured: serverConfig.starterEnabled, MinimumAnswerCount: taxonomyMinEmbeddedRecords,
+			Repo: taxonomyJobs, Configured: serverConfig.starterEnabled, MinimumAnswerCount: taxonomyMinEmbeddedRecords,
 		}),
 	})
 	taxonomyInternalHandler := handlers.NewTaxonomyInternalHandler(handlers.TaxonomyInternalHandlerDependencies{
 		Service: taxonomyService,
 		Embeddings: service.NewTaxonomyEmbeddingService(
-			repository.NewTaxonomyJobsRepository(db), serverConfig.embeddingClient, serverConfig.embeddingModel,
+			taxonomyJobs, serverConfig.embeddingClient, serverConfig.embeddingModel,
 		),
 	})
 

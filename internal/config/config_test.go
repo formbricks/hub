@@ -995,6 +995,7 @@ func TestNormalizePublicBaseURLRejectsInvalidValues(t *testing.T) {
 
 func validValidationConfig() *Config {
 	return &Config{
+		Taxonomy: TaxonomyConfig{ProcessingMaxBatches: 1000, ProcessingMaxActiveSeconds: 1800},
 		Server: ServerConfig{
 			ShutdownTimeout: DurationSec(time.Second),
 			PublicBaseURL:   "https://hub.example.com",

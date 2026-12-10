@@ -93,7 +93,7 @@ func (r *TaxonomyJobsRepository) CreateInitialGeneration(ctx context.Context,
 			return fmt.Errorf("read initial applied context: %w", err)
 		}
 
-		result, err = createTaxonomyHistoryJob(ctx, transaction, run, taxonomyHistoryJobInput{
+		result, err = r.createTaxonomyHistoryJob(ctx, transaction, run, taxonomyHistoryJobInput{
 			treeID: rootID, kind: "initial", actorID: actorID, applied: applied,
 		})
 		if err != nil {

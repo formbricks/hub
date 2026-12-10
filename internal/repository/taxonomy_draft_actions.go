@@ -78,7 +78,7 @@ func (r *TaxonomyJobsRepository) ApplyDraft(ctx context.Context, draftID uuid.UU
 			return err
 		}
 
-		job, err := createTaxonomyHistoryJob(ctx, transaction, run, taxonomyHistoryJobInput{
+		job, err := r.createTaxonomyHistoryJob(ctx, transaction, run, taxonomyHistoryJobInput{
 			treeID: rootID, kind: "draft_catchup", actorID: request.ActorID, applied: applied,
 		})
 		if err != nil {

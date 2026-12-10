@@ -500,9 +500,11 @@ func NewApp(cfg *config.Config, db *pgxpool.Pool) (*App, error) {
 		taxonomyMetrics = metrics.Taxonomy
 	}
 
+	taxonomyJobs := repository.NewTaxonomyJobsRepository(db, cfg.Taxonomy.ProcessingLimits())
+
 	taxonomyService := service.NewTaxonomyService(service.NewTaxonomyServiceParams{
 		Repo:                  taxonomyRepo,
-		GenerationJobs:        repository.NewTaxonomyJobsRepository(db),
+		GenerationJobs:        taxonomyJobs,
 		Starter:               taxonomyStarter,
 		EmbeddingModel:        taxonomyEmbeddingModel,
 		MinimumEmbeddingCount: cfg.Taxonomy.MinimumEmbeddedRecords,
@@ -510,9 +512,9 @@ func NewApp(cfg *config.Config, db *pgxpool.Pool) (*App, error) {
 	})
 	taxonomyHandler := handlers.NewTaxonomyHandler(handlers.TaxonomyHandlerDependencies{
 		Service: taxonomyService, RecordTaxonomy: taxonomyService,
-		Jobs: service.NewTaxonomyJobsService(repository.NewTaxonomyJobsRepository(db), taxonomyStarter != nil),
+		Jobs: service.NewTaxonomyJobsService(taxonomyJobs, taxonomyStarter != nil),
 		Drafts: service.NewTaxonomyDraftsService(service.NewTaxonomyDraftsServiceParams{
-			Repo: repository.NewTaxonomyJobsRepository(db), Configured: taxonomyStarter != nil, MinimumAnswerCount: 0,
+			Repo: taxonomyJobs, Configured: taxonomyStarter != nil, MinimumAnswerCount: 0,
 		}),
 	})
 	feedbackRecordsHandler := handlers.NewFeedbackRecordsHandler(feedbackRecordsService, taxonomyService)
@@ -527,7 +529,7 @@ func NewApp(cfg *config.Config, db *pgxpool.Pool) (*App, error) {
 			return nil, fmt.Errorf("configure taxonomy retrieval: %w", retrievalErr)
 		}
 
-		taxonomyEmbeddings = service.NewTaxonomyEmbeddingService(repository.NewTaxonomyJobsRepository(db), retrievalClient, embeddingModel)
+		taxonomyEmbeddings = service.NewTaxonomyEmbeddingService(taxonomyJobs, retrievalClient, embeddingModel)
 	}
 
 	taxonomyInternalHandler := handlers.NewTaxonomyInternalHandler(handlers.TaxonomyInternalHandlerDependencies{

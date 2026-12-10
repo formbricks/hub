@@ -6,6 +6,33 @@ import (
 	"github.com/google/uuid"
 )
 
+// TaxonomyProcessingLimits is trusted deployment policy for one explicit processing window.
+type TaxonomyProcessingLimits struct {
+	MaxComputeBatches       int64
+	MaxActiveComputeSeconds int64
+}
+
+// Supported and default processing-window limits are independent of provider cost estimates.
+const (
+	TaxonomyMaximumComputeBatches       int64 = 100000
+	TaxonomyMaximumActiveComputeSeconds int64 = 86400
+	TaxonomyDefaultComputeBatches       int64 = 1000
+	TaxonomyDefaultActiveComputeSeconds int64 = 1800
+)
+
+// ActiveComputeMilliseconds converts deployment seconds into the persisted accounting unit.
+func (limits TaxonomyProcessingLimits) ActiveComputeMilliseconds() int64 {
+	return limits.MaxActiveComputeSeconds * int64(time.Second/time.Millisecond)
+}
+
+// DefaultTaxonomyProcessingLimits bounds a job without estimating monetary spend.
+func DefaultTaxonomyProcessingLimits() TaxonomyProcessingLimits {
+	return TaxonomyProcessingLimits{
+		MaxComputeBatches:       TaxonomyDefaultComputeBatches,
+		MaxActiveComputeSeconds: TaxonomyDefaultActiveComputeSeconds,
+	}
+}
+
 // TaxonomyJobMaxAttempts bounds retries of one original answer without changing its meaning.
 const TaxonomyJobMaxAttempts = 5
 
@@ -22,6 +49,9 @@ type CreateTaxonomyRefreshRequest struct {
 	TreeID uuid.UUID `json:"tree_id" validate:"required"`
 }
 
+// ResumeTaxonomyJobRequest grants a new window without changing frozen input membership.
+type ResumeTaxonomyJobRequest = TaxonomyCurationCommand
+
 // TaxonomyJobContext identifies only the complete applied configuration frozen for this work.
 type TaxonomyJobContext struct {
 	GraphID               *string `json:"graph_id"`
@@ -29,8 +59,20 @@ type TaxonomyJobContext struct {
 	ConfigurationRevision int64   `json:"configuration_revision"`
 }
 
+// TaxonomyJobBudget reports admissions and active compute, without inferring token cost.
+type TaxonomyJobBudget struct {
+	ComputeBatchLimit              int64 `json:"compute_batch_limit"`
+	ActiveComputeMillisecondsLimit int64 `json:"active_compute_milliseconds_limit"`
+	ComputeBatches                 int64 `json:"compute_batches"`
+	ActiveComputeMilliseconds      int64 `json:"active_compute_milliseconds"`
+	TotalComputeBatches            int64 `json:"total_compute_batches"`
+	TotalActiveComputeMilliseconds int64 `json:"total_active_compute_milliseconds"`
+	ResumeCount                    int64 `json:"resume_count"`
+}
+
 // TaxonomyJob is progress metadata; original text and business documents never leave through it.
 type TaxonomyJob struct {
+	Budget                  TaxonomyJobBudget  `json:"budget"`
 	ID                      uuid.UUID          `json:"id"`
 	TenantID                string             `json:"tenant_id"`
 	RunID                   uuid.UUID          `json:"run_id"`
