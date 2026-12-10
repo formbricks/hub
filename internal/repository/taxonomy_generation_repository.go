@@ -56,15 +56,28 @@ func (r *TaxonomyJobsRepository) CreateInitialGeneration(ctx context.Context,
 			return huberrors.NewConflictError("a live topic tree already exists; use Start over to review a replacement")
 		}
 
-		existing, err := scanClassificationJob(transaction.QueryRow(ctx, classificationJobSelect+`
- WHERE tenant_id=$1 AND kind='initial' AND state IN ('queued','running') ORDER BY created_at,id LIMIT 1`, tenantID))
+		existing, err := readOpenTaxonomyJob(ctx, transaction, tenantID, "initial")
 		if err == nil {
-			result = existing
+			current := true
 
-			return nil
-		}
+			if existing.State == "incomplete" {
+				run, lockErr := lockInitialGenerationRun(ctx, transaction, existing)
+				if lockErr != nil {
+					return lockErr
+				}
 
-		if !errors.Is(err, pgx.ErrNoRows) {
+				current, err = reviewTaxonomyJobSnapshot(ctx, transaction, existing, run)
+				if err != nil {
+					return err
+				}
+			}
+
+			if current {
+				result = existing
+
+				return nil
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("find open initial generation: %w", err)
 		}
 

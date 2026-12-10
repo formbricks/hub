@@ -154,6 +154,14 @@ func TestProcessingBudgetInitialAndPrivateDraftKeepTheirReceivingTreeUntilResume
 			live, err := fixture.harness.repo.GetTopics(t.Context(), fixture.tenant)
 			if kind == "initial" {
 				require.ErrorIs(t, err, huberrors.ErrNotFound)
+				retried, created, retryErr := fixture.jobs.CreateInitialGeneration(t.Context(), models.InitialTaxonomyGenerationInput{
+					TenantID: fixture.tenant, ActorID: "second-manager", MinimumAnswerCount: 3,
+				})
+				require.NoError(t, retryErr)
+				require.False(t, created)
+				require.Equal(t, job.ID, retried.ID)
+				require.Equal(t, "incomplete", retried.State)
+				require.Zero(t, retried.Budget.ResumeCount)
 			} else {
 				require.NoError(t, err)
 				require.Equal(t, fixture.tree.runID, live.RunID)

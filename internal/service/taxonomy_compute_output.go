@@ -30,7 +30,8 @@ func computeFailureValid(status models.TaxonomyClassifyStatus, reason *string) b
 	switch *reason {
 	case "per_answer_processing_disabled", "context_budget_exceeded", "processing_budget_exhausted", "processing_deadline_exceeded",
 		"provider_unavailable", "provider_truncated", "provider_incomplete", "invalid_output", "output_over_limit",
-		"invalid_topic", "invalid_evidence", "redacted_evidence":
+		"invalid_topic", "invalid_evidence", "redacted_evidence",
+		"retrieval_input_limit", "retrieval_unavailable", "invalid_retrieval_output":
 		return true
 	default:
 		return false

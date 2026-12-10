@@ -54,7 +54,14 @@ func (s *TaxonomyEmbeddingService) EmbedClassificationTexts(ctx context.Context,
 		return nil, fmt.Errorf("read retrieval classification job: %w", err)
 	}
 
-	if job.State != "running" || job.TreeID != req.TreeID || job.TreeRevision != req.TreeRevision {
+	// Accepted discovery additions share one staged publication revision. This is server-owned
+	// progress, not an arbitrary revision supplied by the callback.
+	dispatchedRevision := job.TreeRevision
+	if job.DiscoveryCandidateCount > 0 {
+		dispatchedRevision++
+	}
+
+	if job.State != "running" || job.TreeID != req.TreeID || dispatchedRevision != req.TreeRevision {
 		return nil, huberrors.NewConflictError("classification job is not running against the requested tree")
 	}
 
