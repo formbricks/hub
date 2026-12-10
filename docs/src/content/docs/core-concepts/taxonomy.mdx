@@ -48,7 +48,11 @@ A run is created for a [scope](#scope) with `POST /v1/taxonomy/runs` and moves t
 
 Allowed transitions are `pending → running | failed | canceled` and `running → succeeded | failed | canceled`; terminal states are never overwritten. Admission rejects insufficient input or missing service configuration before creating a run. A processing failure records a failed run and a safe failure code.
 
-Directory initial generation requires at least 200 eligible original answers, independently of embeddings. The run params include `classification_job_id`; poll `GET /v1/taxonomy/jobs/{job_id}?tenant_id=TENANT_ID` for phase, coverage and failure details. Counts refer to original answers, not chunks or assignment links. Poll `GET /v1/taxonomy/runs/{run_id}` for run status, and list history with `GET /v1/taxonomy/runs`. Concurrent duplicate admission returns the same frozen run. A below-threshold request rolls back the private run and job.
+Directory initial generation requires at least 200 eligible original answers, independently of embeddings. The run params include `classification_job_id`; poll `GET /v1/taxonomy/jobs/{job_id}?tenant_id=TENANT_ID` for phase, coverage and failure details. Counts refer to original answers, not chunks or assignment links. Poll `GET /v1/taxonomy/runs/{run_id}?tenant_id=TENANT_ID` for run status, and list history with `GET /v1/taxonomy/runs?tenant_id=TENANT_ID`. Concurrent duplicate admission returns the same frozen run. A below-threshold request rolls back the private run and job.
+
+The run params also retain `latest_public_job_id` for the last explicitly requested initial generation or
+Refresh. Another session can recover that progress without starting work. Automatic admissions and
+private draft jobs do not replace this cursor; private progress belongs to the draft review endpoint.
 
 ## Scope
 
@@ -308,7 +312,9 @@ invalidate it.
 It validates the reviewed live snapshot, then freezes a fresh finite cutoff and queues classification
 catch-up against the draft vocabulary. The response remains `applying`; live routing changes only
 when every remaining input completes. Assignments, routing, the published run marker, draft state
-and final job state commit together. Answers after that cutoff stay pending for automatic processing.
+and final job state commit together. Activation re-pends eligible originals outside the finite catch-up
+roster, including answers already acknowledged by incoming work on the old tree. Obsolete old-run
+workers cannot consume those replacement receipts. Answers after the cutoff remain outside catch-up.
 Live edits or applied-context changes during catch-up make the draft stale and retain the old tree.
 A failed context delivery does not invalidate it. Exhausted provider retries leave the live tree and
 the ready private draft available; an explicit Apply with a new mutation ID can retry catch-up.
@@ -322,8 +328,9 @@ Review and Discard remain available if compute is temporarily disabled. Each ope
 limit is separate, so exhausting create or Apply request IDs cannot prevent the first Discard.
 Decision receipts retain the actor identity without copying answers or business context.
 
-Migration 046 adds tenant-owned draft metadata and receipts. Downgrade refuses while draft or
-catch-up jobs remain; it never deletes drafts automatically. Tenant purge cascades through both
+Migration 046 adds tenant-owned draft metadata and receipts. Downgrade refuses while any draft or
+catch-up jobs remain, including completed jobs; draining workers does not remove these retained rows.
+It never deletes drafts automatically. Tenant purge cascades through both
 private generation and decision metadata. Recovery uses the existing durable worker and fenced
 leases rather than an in-memory app callback.
 
@@ -419,21 +426,58 @@ External notifications are not sent.
 work pauses visibly without partial publication. Explicit, actor-bound Resume retains completed
 checkpoints and the frozen cutoff; recovery and automation do not silently grant another allowance.
 
+### Durable source revisions
+
+Migration 050 separates each original's last source revision from its pending classification receipt.
+Acknowledgement can delete the receipt without changing source identity. A paused Refresh therefore
+survives incoming classification of identical content, while an edit followed by a return to the same
+content still invalidates its frozen snapshot. Source erasure cascades both forms of metadata; neither
+stores a copy of the answer. Older workers can continue acknowledging receipts after this migration.
+
+The migration backfills revisions still present in pending receipts. If a pre-upgrade job's identity
+was already lost through acknowledgement, it can still require fresh work; the migration does not
+invent a historical revision. Review paused jobs when upgrading. Down refuses queued/running work
+and processing-budget pauses before dropping this metadata.
+
 ## Enabling
 
 Directory generation and durable classification require `TAXONOMY_SERVICE_URL` and
 `TAXONOMY_SERVICE_TOKEN` on the API and worker. The worker recovery sweep discovers admitted jobs
-on startup and every minute; admission does not rely on an in-memory API callback.
+on startup and every minute; admission does not rely on an in-memory API callback. Both leader-eligible
+River clients register the complete periodic list, while the core client executes taxonomy queues.
 
 Legacy field generation additionally needs `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL` and
-`HUB_INTERNAL_API_TOKEN`. `TAXONOMY_MIN_EMBEDDED_RECORDS` (default `20`) applies to that legacy
+`HUB_INTERNAL_API_TOKEN`. Directory processing also needs these when large-tree retrieval invokes the
+internal embedding callback; they remain unnecessary for directory admission and small-tree compute.
+`TAXONOMY_MIN_EMBEDDED_RECORDS` (default `20`) applies to that legacy
 embedding-readiness check; it does not relax the 200-original threshold or gate directory generation.
 See [Environment Variables](/reference/environment-variables#taxonomy).
 
 Legacy input, result, failure and heartbeat callbacks reject durable generation runs with `409`.
 Their progress belongs to the classification job's leases, checkpoints and bounded retries; the
 legacy stale-run reaper does not expire them. Migration 045 must be applied before admitting initial
-jobs. Downgrade refuses while initial jobs remain, so drain them before reverting the migration.
+jobs. Migration 045 refuses downgrade while any initial jobs remain, including completed jobs.
+
+### Rollback preflight
+
+Stop admission and drain or explicitly retire unfinished work before considering a downgrade. Check
+retained kinds and unfinished states in the backed-up database:
+
+```sql
+SELECT kind, state, count(*)
+FROM taxonomy_classification_jobs
+WHERE kind IN ('initial', 'draft', 'draft_catchup')
+   OR state IN ('queued', 'running')
+   OR (state = 'incomplete' AND reason = 'processing_budget')
+GROUP BY kind, state;
+```
+
+A nonempty initial/draft result blocks migrations 045/046 even after the work completes. Use a forward
+fix to preserve published trees, plural assignments, provenance and decision receipts. Reverting past
+these migrations after feature use requires a separately reviewed offline conversion and a tested
+backup; automatically deleting retained jobs is not a supported downgrade procedure. Draining alone
+is sufficient only when no incompatible retained rows exist. This feature is a one-way data-model
+change after use, even though migration syntax has guarded Down sections.
 
 ## Next Steps
 

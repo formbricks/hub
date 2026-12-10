@@ -56,6 +56,12 @@ func TestStartOverActivationRecoversPostCutoffIncomingWorkOnTheOldTree(t *testin
 			require.NoError(t, err)
 			require.Equal(t, fixture.draft.RunID, live.RunID)
 
+			var pending bool
+			require.NoError(t, fixture.harness.db.QueryRow(t.Context(), `SELECT EXISTS(
+ SELECT 1 FROM taxonomy_classification_changes WHERE tenant_id=$1 AND feedback_record_id=$2 AND claimed_job_id IS NULL)`,
+				fixture.tenant, later).Scan(&pending))
+			require.True(t, pending, "activation itself must re-pend the arrival before any obsolete worker runs")
+
 			if state == "queued" {
 				finished, err = service.NewTaxonomyClassificationJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, old.ID)
 				require.NoError(t, err)

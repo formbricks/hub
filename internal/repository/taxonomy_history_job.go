@@ -44,7 +44,7 @@ func (r *TaxonomyJobsRepository) createTaxonomyHistoryJob(ctx context.Context, t
     CASE WHEN `+taxonomyEligibleOriginalTextSQL+` IS NOT NULL
      THEN encode(sha256(convert_to(`+taxonomyOriginalAnswerTextSQL+`,'UTF8')),'hex') END AS source_hash,
     CASE WHEN `+taxonomyEligibleOriginalTextSQL+` IS NOT NULL THEN taxonomy_classification_input_hash(fr) END AS input_hash,
-    (SELECT change.version FROM taxonomy_classification_changes change
+    (SELECT change.version FROM taxonomy_classification_source_versions change
      WHERE change.tenant_id=fr.tenant_id AND change.feedback_record_id=fr.id) AS change_version
    FROM feedback_records fr WHERE fr.tenant_id=$2 FOR SHARE
   ), frozen AS (
@@ -68,6 +68,16 @@ func (r *TaxonomyJobsRepository) createTaxonomyHistoryJob(ctx context.Context, t
 	} else {
 		if err := freezeTaxonomyDiscoverySample(ctx, transaction, run.TenantID, id, run.ID, included); err != nil {
 			return nil, err
+		}
+	}
+
+	// Recover explicitly requested public work after reload or from another administrator's session.
+	// Automatic jobs cannot hide an unfinished Refresh, and private draft identities never replace it.
+	if input.kind == "initial" || input.kind == "refresh" {
+		if _, err := transaction.Exec(ctx, `UPDATE taxonomy_runs SET
+ params=params||jsonb_build_object('latest_public_job_id',$3::text),updated_at=clock_timestamp()
+ WHERE tenant_id=$1 AND id=$2`, run.TenantID, run.ID, id.String()); err != nil {
+			return nil, fmt.Errorf("retain public taxonomy processing cursor: %w", err)
 		}
 	}
 

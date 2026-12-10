@@ -73,9 +73,17 @@ func rependUncoveredDraftInputs(ctx context.Context, transaction tenantWriteTx, 
  AND NOT EXISTS(SELECT 1 FROM taxonomy_classification_inputs input
   WHERE input.tenant_id=$1 AND input.job_id=$2 AND input.feedback_record_id=fr.id)
  ORDER BY fr.id FOR SHARE OF fr
- ) INSERT INTO taxonomy_classification_changes(tenant_id,feedback_record_id)
- SELECT $1,id FROM originals
- ON CONFLICT(tenant_id,feedback_record_id) DO UPDATE SET claimed_job_id=NULL,updated_at=clock_timestamp()`, job.TenantID, job.ID)
+ ), versions AS (
+ INSERT INTO taxonomy_classification_source_versions(tenant_id,feedback_record_id,version)
+ SELECT $1,originals.id,COALESCE(change.version,nextval('taxonomy_classification_changes_version_seq'))
+ FROM originals LEFT JOIN taxonomy_classification_changes change
+ ON change.tenant_id=$1 AND change.feedback_record_id=originals.id
+ ON CONFLICT(tenant_id,feedback_record_id) DO UPDATE SET version=taxonomy_classification_source_versions.version
+ RETURNING feedback_record_id,version
+ ) INSERT INTO taxonomy_classification_changes(tenant_id,feedback_record_id,version)
+ SELECT $1,feedback_record_id,version FROM versions
+ ON CONFLICT(tenant_id,feedback_record_id) DO UPDATE SET
+ version=EXCLUDED.version,claimed_job_id=NULL,updated_at=clock_timestamp()`, job.TenantID, job.ID)
 	if err != nil {
 		return fmt.Errorf("retain post-cutoff originals for replacement classification: %w", err)
 	}

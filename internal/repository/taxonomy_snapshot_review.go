@@ -8,7 +8,7 @@ import (
 )
 
 const taxonomyJobSourceVersionsMatch = `NOT EXISTS(SELECT 1 FROM taxonomy_classification_inputs input
- LEFT JOIN taxonomy_classification_changes version ON version.tenant_id=input.tenant_id
+ LEFT JOIN taxonomy_classification_source_versions version ON version.tenant_id=input.tenant_id
  AND version.feedback_record_id=input.feedback_record_id
  WHERE input.tenant_id=job.tenant_id AND input.job_id=job.id AND version.version IS DISTINCT FROM input.change_version)`
 
