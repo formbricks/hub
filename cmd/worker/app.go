@@ -435,15 +435,7 @@ func NewWorkerApp(cfg *config.Config, db *pgxpool.Pool) (*WorkerApp, error) {
 	var embeddingRiver *river.Client[pgx.Tx]
 
 	if len(embeddingQueues) > 0 {
-		embeddingCfg := *riverCfg
-		embeddingCfg.Queues = embeddingQueues
-
-		embeddingCfg.PeriodicJobs = reconcilePeriodicJobs(cfg, reconcileService != nil, embeddingReconcileService != nil)
-		if embeddingCfg.ID != "" {
-			embeddingCfg.ID += "-embeddings"
-		}
-
-		embeddingRiver, err = river.NewClient(riverpgxv5.New(db), &embeddingCfg)
+		embeddingRiver, err = river.NewClient(riverpgxv5.New(db), embeddingRiverConfig(riverCfg, embeddingQueues))
 		if err != nil {
 			shutdownObservability(context.Background(), meterProvider, tracerProvider)
 

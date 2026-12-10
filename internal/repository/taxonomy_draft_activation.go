@@ -21,6 +21,10 @@ func activateAppliedDraft(ctx context.Context, transaction tenantWriteTx, job *m
 		return fmt.Errorf("read draft routing precondition: %w", err)
 	}
 
+	if err := rependUncoveredDraftInputs(ctx, transaction, job); err != nil {
+		return err
+	}
+
 	updated, err := transaction.Exec(ctx, `UPDATE taxonomy_active_runs SET run_id=$3,activated_at=clock_timestamp()
   WHERE tenant_id=$1 AND run_id=$2::uuid AND scope_type='directory' AND source_type='' AND source_id='' AND field_id=''`,
 		job.TenantID, baseRunID, run.ID)
@@ -53,6 +57,27 @@ func activateAppliedDraft(ctx context.Context, transaction tenantWriteTx, job *m
 
 	if updated.RowsAffected() != 1 {
 		return huberrors.NewConflictError("the draft decision changed before activation")
+	}
+
+	return nil
+}
+
+// Old-live incoming work may have acknowledged a post-cutoff original while Apply was running.
+// Preserve the finite catch-up roster and atomically make every uncovered eligible original pending
+// on the replacement. Lock originals before their receipts, as source writers do; old-run worker
+// tokens cannot acknowledge a receipt after routing changes.
+func rependUncoveredDraftInputs(ctx context.Context, transaction tenantWriteTx, job *models.TaxonomyJob) error {
+	_, err := transaction.Exec(ctx, `WITH originals AS MATERIALIZED (
+ SELECT fr.id FROM feedback_records fr WHERE fr.tenant_id=$1
+ AND `+taxonomyEligibleOriginalTextSQL+` IS NOT NULL
+ AND NOT EXISTS(SELECT 1 FROM taxonomy_classification_inputs input
+  WHERE input.tenant_id=$1 AND input.job_id=$2 AND input.feedback_record_id=fr.id)
+ ORDER BY fr.id FOR SHARE OF fr
+ ) INSERT INTO taxonomy_classification_changes(tenant_id,feedback_record_id)
+ SELECT $1,id FROM originals
+ ON CONFLICT(tenant_id,feedback_record_id) DO UPDATE SET claimed_job_id=NULL,updated_at=clock_timestamp()`, job.TenantID, job.ID)
+	if err != nil {
+		return fmt.Errorf("retain post-cutoff originals for replacement classification: %w", err)
 	}
 
 	return nil
