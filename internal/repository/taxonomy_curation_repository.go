@@ -97,9 +97,36 @@ func replayCurationMutation(ctx context.Context, transaction tenantWriteTx, run 
 func saveCurationMutation(ctx context.Context, transaction tenantWriteTx, run *models.TaxonomyRun,
 	mutationID uuid.UUID, operation, requestHash string, result *models.TaxonomyTopicMutationResponse,
 ) error {
+	// The live-tree lock serializes capacity with the edit. A refusal rolls the edit back too.
+	var count int
+	if err := transaction.QueryRow(ctx, `SELECT count(*) FROM (
+ SELECT 1 FROM taxonomy_curation_mutations WHERE run_id=$1 AND tenant_id=$2 LIMIT $3
+ ) receipts`, run.ID, run.TenantID, models.MaxTaxonomyCurationReceipts).Scan(&count); err != nil {
+		return fmt.Errorf("count curated mutation receipts: %w", err)
+	}
+
+	if count >= models.MaxTaxonomyCurationReceipts {
+		return huberrors.NewValidationError("mutation_id", "the tree's 10000 curation retry receipts are full; existing retries remain available")
+	}
+
 	raw, err := json.Marshal(result)
 	if err != nil {
 		return fmt.Errorf("encode curated mutation result: %w", err)
+	}
+
+	if len(raw) > models.MaxTaxonomyCurationReceiptBytes {
+		return huberrors.NewValidationError("mutation_id", "the curation retry result exceeds the 4 MiB processing limit")
+	}
+
+	var storedBytes, resultBytes int64
+	if err := transaction.QueryRow(ctx, `SELECT COALESCE(sum(octet_length(response::text)),0),octet_length($3::jsonb::text)
+ FROM taxonomy_curation_mutations WHERE run_id=$1 AND tenant_id=$2`, run.ID, run.TenantID, raw).
+		Scan(&storedBytes, &resultBytes); err != nil {
+		return fmt.Errorf("measure curated mutation receipts: %w", err)
+	}
+
+	if resultBytes > models.MaxTaxonomyCurationReceiptBytes || storedBytes+resultBytes > models.MaxTaxonomyCurationInventoryBytes {
+		return huberrors.NewValidationError("mutation_id", "the tree's 64 MiB curation retry storage is full; existing retries remain available")
 	}
 
 	if _, err := transaction.Exec(ctx, `INSERT INTO taxonomy_curation_mutations

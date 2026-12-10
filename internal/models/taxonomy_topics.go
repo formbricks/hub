@@ -4,12 +4,15 @@ import "github.com/google/uuid"
 
 // Processing bounds for the curated tree; generated hierarchy validation remains separate.
 const (
-	MaxCuratedTaxonomyLevels   = 4
-	MaxCuratedTaxonomyTopics   = 10000
-	MaxCuratedTaxonomySynonyms = 10000
-	MaxTaxonomyTopicLabelRunes = 2048
-	MaxTaxonomyExclusionTerms  = 100000
-	MaxTaxonomyExclusionBytes  = 8 * 1024 * 1024
+	MaxCuratedTaxonomyLevels          = 4
+	MaxCuratedTaxonomyTopics          = 10000
+	MaxCuratedTaxonomySynonyms        = 10000
+	MaxTaxonomyTopicLabelRunes        = 2048
+	MaxTaxonomyExclusionTerms         = 100000
+	MaxTaxonomyExclusionBytes         = 8 * 1024 * 1024
+	MaxTaxonomyCurationReceipts       = 10000
+	MaxTaxonomyCurationReceiptBytes   = 4 * 1024 * 1024
+	MaxTaxonomyCurationInventoryBytes = 64 * 1024 * 1024
 )
 
 // TaxonomyCurationCommand carries the actor, concurrency token and retry identity of a structural edit.
