@@ -40,7 +40,13 @@ func TestCuratedTreeAdoptsLegacyRemovalHistoryBeforeEveryEditPath(t *testing.T) 
 
 			for revision, label := range []string{"Previous product", "Current product"} {
 				requestTaxonomyJSON(ctx, t, http.MethodPatch, harness.server.URL+"/v1/taxonomy/topics/"+live.topicID.String(), harness.apiKey,
-					map[string]any{"tenant_id": tenantID, "actor_id": "analyst", "expected_revision": revision + 2, "label": label},
+					map[string]any{
+						"tenant_id":         tenantID,
+						"actor_id":          "analyst",
+						"expected_revision": revision + 2,
+						"label":             label,
+						"mutation_id":       uuid.New(),
+					},
 					http.StatusOK, &renamed)
 			}
 
@@ -86,14 +92,26 @@ func TestCuratedTreeAdoptsLegacyRemovalHistoryBeforeEveryEditPath(t *testing.T) 
 					}, http.StatusConflict, nil)
 			case "rename":
 				requestTaxonomyJSON(ctx, t, http.MethodPatch, harness.server.URL+"/v1/taxonomy/topics/"+billing.Node.ID.String(), harness.apiKey,
-					map[string]any{"tenant_id": tenantID, "actor_id": "analyst", "expected_revision": 5, "label": example.label}, http.StatusConflict, nil)
+					map[string]any{
+						"tenant_id":         tenantID,
+						"actor_id":          "analyst",
+						"expected_revision": 5,
+						"label":             example.label,
+						"mutation_id":       uuid.New(),
+					}, http.StatusConflict, nil)
 			case "legacy-rename":
 				requestTaxonomyJSON(ctx, t, http.MethodPatch, harness.server.URL+"/v1/taxonomy/nodes/"+billing.Node.ID.String(), harness.apiKey,
 					map[string]any{"tenant_id": tenantID, "actor_id": "analyst", "label": example.label}, http.StatusConflict, nil)
 			case "hidden-rename", "hidden-remove", "processing":
 				// A successful unrelated edit commits adoption without changing its visible tree.
 				requestTaxonomyJSON(ctx, t, http.MethodPatch, harness.server.URL+"/v1/taxonomy/topics/"+billing.Node.ID.String(), harness.apiKey,
-					map[string]any{"tenant_id": tenantID, "actor_id": "analyst", "expected_revision": 5, "label": "Billing updated"},
+					map[string]any{
+						"tenant_id":         tenantID,
+						"actor_id":          "analyst",
+						"expected_revision": 5,
+						"label":             "Billing updated",
+						"mutation_id":       uuid.New(),
+					},
 					http.StatusOK, &renamed)
 
 				switch example.operation {

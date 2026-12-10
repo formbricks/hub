@@ -51,21 +51,78 @@ func (r *TaxonomyRepository) GetTopics(ctx context.Context, tenantID string) (*m
 
 type topicRename struct {
 	tenantID, actorID, label string
-	// Only the released legacy rename adapter omits compare-and-set. It still advances the token.
-	expectedRevision *int64
+	// The released legacy adapter has no compare-and-set or retry receipt.
 }
 
-// RenameTopic atomically renames a visible topic in the live dataset tree.
+// RenameTopic stores an actor- and target-bound retry receipt under the live-tree lock.
 func (r *TaxonomyRepository) RenameTopic(
 	ctx context.Context, nodeID uuid.UUID, req models.RenameTaxonomyTopicRequest,
 ) (*models.TaxonomyTopicMutationResponse, error) {
-	if req.ExpectedRevision < 1 {
-		return nil, huberrors.NewValidationError("expected_revision", "a positive curation revision is required")
+	requestHash, err := curationRequestHash(struct {
+		TopicID uuid.UUID                         `json:"topic_id"`
+		Request models.RenameTaxonomyTopicRequest `json:"request"`
+	}{nodeID, req})
+	if err != nil {
+		return nil, err
 	}
 
-	return r.renameTopic(ctx, nodeID, topicRename{
-		tenantID: req.TenantID, actorID: req.ActorID, label: req.Label, expectedRevision: &req.ExpectedRevision,
+	var result *models.TaxonomyTopicMutationResponse
+
+	err = withTenantWritePoolTx(ctx, r.db, []string{req.TenantID}, func(transaction tenantWriteTx) error {
+		run, err := lockActiveCuratedRun(ctx, transaction, req.TenantID)
+		if err != nil {
+			return err
+		}
+
+		result, err = replayCurationMutation(ctx, transaction, run, req.MutationID, "rename", requestHash)
+		if err == nil {
+			return nil
+		}
+
+		if !errors.Is(err, errCurationMutationNotFound) {
+			return err
+		}
+
+		node, err := curatedParent(ctx, transaction, run, nodeID)
+		if err != nil {
+			return err
+		}
+
+		if err := requireLiveTopic(ctx, transaction, node, run); err != nil {
+			return err
+		}
+
+		if err := requireCurationRevision(run, req.ExpectedRevision); err != nil {
+			return err
+		}
+
+		result = &models.TaxonomyTopicMutationResponse{Node: node, Revision: run.CurationRevision}
+		if node.Label == req.Label {
+			return saveCurationMutation(ctx, transaction, run, req.MutationID, "rename", requestHash, result)
+		}
+
+		if err := requireUnexcludedTopicLabel(ctx, transaction, run, req.Label); err != nil {
+			return err
+		}
+
+		if node.ParentID != nil {
+			if err := requireDistinctSiblingLabel(ctx, transaction, run.ID, *node.ParentID, node.ID, req.Label); err != nil {
+				return err
+			}
+		}
+
+		result, err = renameTaxonomyNodeLabel(ctx, transaction, run, node, req.Label, req.ActorID)
+		if err != nil {
+			return err
+		}
+
+		return saveCurationMutation(ctx, transaction, run, req.MutationID, "rename", requestHash, result)
 	})
+	if err != nil {
+		return nil, err
+	}
+
+	return result, nil
 }
 
 func (r *TaxonomyRepository) renameTopic(
@@ -79,52 +136,48 @@ func (r *TaxonomyRepository) renameTopic(
 			return err
 		}
 
-		if command.expectedRevision != nil {
-			if err := requireLiveTopic(ctx, transaction, node, run); err != nil {
-				return err
-			}
-		}
-
 		result = &models.TaxonomyTopicMutationResponse{Node: node, Revision: run.CurationRevision}
 		if node.Label == command.label {
 			return nil
-		}
-
-		if command.expectedRevision != nil && *command.expectedRevision != run.CurationRevision {
-			return huberrors.NewConflictError("the topic tree changed; reload its current revision")
 		}
 
 		if err := requireUnexcludedTopicLabel(ctx, transaction, run, command.label); err != nil {
 			return err
 		}
 
-		updated, err := queryTaxonomyNode(ctx, transaction, `WITH taxonomy_nodes AS (
-			UPDATE taxonomy_nodes SET label = $2, matching_synonyms = '{}', updated_at = NOW()
-			WHERE id = $1 AND run_id = $3 RETURNING *
-		)`+taxonomyNodeSelect+` FROM taxonomy_nodes`, nodeID, command.label, run.ID)
-		if err != nil {
-			return fmt.Errorf("rename curated topic: %w", err)
-		}
+		result, err = renameTaxonomyNodeLabel(ctx, transaction, run, node, command.label, command.actorID)
 
-		revision, err := bumpCurationRevision(ctx, transaction, run)
-		if err != nil {
-			return err
-		}
-
-		if err := insertNodeEvent(ctx, transaction, run, nodeID, "rename", command.actorID,
-			map[string]any{"label": node.Label, "matching_synonyms": node.MatchingSynonyms}, map[string]string{"label": command.label}); err != nil {
-			return err
-		}
-
-		result = &models.TaxonomyTopicMutationResponse{Node: updated, Revision: revision}
-
-		return nil
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 
 	return result, nil
+}
+
+func renameTaxonomyNodeLabel(ctx context.Context, transaction tenantWriteTx, run *models.TaxonomyRun,
+	node *models.TaxonomyNode, label, actorID string,
+) (*models.TaxonomyTopicMutationResponse, error) {
+	updated, err := queryTaxonomyNode(ctx, transaction, `WITH taxonomy_nodes AS (
+			UPDATE taxonomy_nodes SET label = $2, matching_synonyms = '{}', updated_at = NOW()
+			WHERE id = $1 AND run_id = $3 RETURNING *
+		)`+taxonomyNodeSelect+` FROM taxonomy_nodes`, node.ID, label, run.ID)
+	if err != nil {
+		return nil, fmt.Errorf("rename curated topic: %w", err)
+	}
+
+	revision, err := bumpCurationRevision(ctx, transaction, run)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := insertNodeEvent(ctx, transaction, run, node.ID, "rename", actorID,
+		map[string]any{"label": node.Label, "matching_synonyms": node.MatchingSynonyms}, map[string]string{"label": label}); err != nil {
+		return nil, err
+	}
+
+	return &models.TaxonomyTopicMutationResponse{Node: updated, Revision: revision}, nil
 }
 
 func bumpCurationRevision(ctx context.Context, transaction tenantWriteTx, run *models.TaxonomyRun) (int64, error) {

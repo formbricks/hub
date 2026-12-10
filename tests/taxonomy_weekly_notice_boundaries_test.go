@@ -110,8 +110,11 @@ func TestTaxonomyWeeklyNoticePagesCurrentNamesWithoutRevivingRemovedTopics(t *te
 	renamed := first.Topics[0].ID
 	requestTaxonomyJSON(t.Context(), t, http.MethodPatch, base+"/v1/taxonomy/topics/"+renamed.String(), fixture.harness.apiKey,
 		models.RenameTaxonomyTopicRequest{
-			TenantID: fixture.tenant, ActorID: "manager", ExpectedRevision: 2,
-			Label: "Current public name",
+			TenantID:         fixture.tenant,
+			ActorID:          "manager",
+			ExpectedRevision: 2,
+			MutationID:       uuid.New(),
+			Label:            "Current public name",
 		}, http.StatusOK, nil)
 
 	removed := first.Topics[1].ID

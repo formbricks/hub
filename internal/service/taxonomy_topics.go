@@ -134,14 +134,12 @@ func normalizeTopicLabel(label string) (string, error) {
 func (s *TaxonomyService) RenameTopic(
 	ctx context.Context, topicID uuid.UUID, req models.RenameTaxonomyTopicRequest,
 ) (*models.TaxonomyTopicMutationResponse, error) {
-	tenantID, err := normalizeRequiredTenantIDValue(req.TenantID)
-	if err != nil {
+	if err := normalizeCurationCommand(&req.TaxonomyCurationCommand); err != nil {
 		return nil, err
 	}
 
-	actorID, err := normalizeRequiredIdentifier("actor_id", req.ActorID)
-	if err != nil {
-		return nil, err
+	if topicID == uuid.Nil {
+		return nil, huberrors.NewValidationError("topic_id", "a nonzero topic UUID is required")
 	}
 
 	label, err := normalizeTopicLabel(req.Label)
@@ -149,11 +147,7 @@ func (s *TaxonomyService) RenameTopic(
 		return nil, err
 	}
 
-	if req.ExpectedRevision < 1 {
-		return nil, huberrors.NewValidationError("expected_revision", "a positive curation revision is required")
-	}
-
-	req.TenantID, req.ActorID, req.Label = tenantID, actorID, label
+	req.Label = label
 
 	result, err := s.repo.RenameTopic(ctx, topicID, req)
 	if err != nil {

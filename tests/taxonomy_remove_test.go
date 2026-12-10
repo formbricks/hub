@@ -72,10 +72,22 @@ func TestCuratedTreeRemovalRetainsRenamedMergedAndDescendantVocabulary(t *testin
 
 	var renamed, destination, merged, removed models.TaxonomyTopicMutationResponse
 	requestTaxonomyJSON(ctx, t, http.MethodPatch, harness.server.URL+"/v1/taxonomy/topics/"+live.topicID.String(),
-		harness.apiKey, map[string]any{"tenant_id": tenantID, "actor_id": "analyst", "expected_revision": 1, "label": "Product"},
+		harness.apiKey, map[string]any{
+			"tenant_id":         tenantID,
+			"actor_id":          "analyst",
+			"expected_revision": 1,
+			"label":             "Product",
+			"mutation_id":       uuid.New(),
+		},
 		http.StatusOK, &renamed)
 	requestTaxonomyJSON(ctx, t, http.MethodPatch, harness.server.URL+"/v1/taxonomy/topics/"+live.leafID.String(),
-		harness.apiKey, map[string]any{"tenant_id": tenantID, "actor_id": "analyst", "expected_revision": 2, "label": "Login failures"},
+		harness.apiKey, map[string]any{
+			"tenant_id":         tenantID,
+			"actor_id":          "analyst",
+			"expected_revision": 2,
+			"label":             "Login failures",
+			"mutation_id":       uuid.New(),
+		},
 		http.StatusOK, &renamed)
 	requestTaxonomyJSON(ctx, t, http.MethodPost, harness.server.URL+"/v1/taxonomy/topics", harness.apiKey,
 		map[string]any{
@@ -88,7 +100,13 @@ func TestCuratedTreeRemovalRetainsRenamedMergedAndDescendantVocabulary(t *testin
 			"target_id": destination.Node.ID, "mutation_id": uuid.New(),
 		}, http.StatusOK, &merged)
 	requestTaxonomyJSON(ctx, t, http.MethodPatch, harness.server.URL+"/v1/taxonomy/topics/"+destination.Node.ID.String(),
-		harness.apiKey, map[string]any{"tenant_id": tenantID, "actor_id": "analyst", "expected_revision": 5, "label": "Authentication"},
+		harness.apiKey, map[string]any{
+			"tenant_id":         tenantID,
+			"actor_id":          "analyst",
+			"expected_revision": 5,
+			"label":             "Authentication",
+			"mutation_id":       uuid.New(),
+		},
 		http.StatusOK, &renamed)
 	requestTaxonomyJSON(ctx, t, http.MethodDelete, harness.server.URL+"/v1/taxonomy/topics/"+destination.Node.ID.String(),
 		harness.apiKey, map[string]any{
@@ -111,7 +129,13 @@ func TestCuratedTreeRemovalRetainsRenamedMergedAndDescendantVocabulary(t *testin
 			"parent_id": live.rootID, "label": "Billing", "mutation_id": uuid.New(),
 		}, http.StatusCreated, &different)
 	requestTaxonomyJSON(ctx, t, http.MethodPatch, harness.server.URL+"/v1/taxonomy/topics/"+different.Node.ID.String(),
-		harness.apiKey, map[string]any{"tenant_id": tenantID, "actor_id": "analyst", "expected_revision": 8, "label": "Accounts"},
+		harness.apiKey, map[string]any{
+			"tenant_id":         tenantID,
+			"actor_id":          "analyst",
+			"expected_revision": 8,
+			"label":             "Accounts",
+			"mutation_id":       uuid.New(),
+		},
 		http.StatusConflict, nil)
 	requestTaxonomyJSON(ctx, t, http.MethodPatch, harness.server.URL+"/v1/taxonomy/nodes/"+different.Node.ID.String(),
 		harness.apiKey, map[string]any{"tenant_id": tenantID, "actor_id": "analyst", "label": "Accounts"},

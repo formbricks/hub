@@ -2714,7 +2714,7 @@ paths:
             tags:
                 - Taxonomy
             summary: Rename a curated topic
-            description: Changes future matching vocabulary, preserves topic identity and assignments, and rejects a stale tree revision. An identical rename retry is a no-op.
+            description: Changes future matching vocabulary, preserves topic identity and assignments, and rejects a stale tree revision. An identical mutation ID retry returns its original result even after another edit. Reuse with another actor, target or payload returns 409.
             operationId: rename-taxonomy-topic
             parameters:
                 - name: topic_id
@@ -5890,11 +5890,16 @@ components:
                     format: int64
                     minimum: 1
                     description: Last curation revision read by the caller.
+                mutation_id:
+                    type: string
+                    format: uuid
+                    description: Stable request identity. Reuse only for the same actor, topic and rename payload.
             required:
                 - tenant_id
                 - actor_id
                 - label
                 - expected_revision
+                - mutation_id
         TaxonomyTopicMutationOutputBody:
             type: object
             additionalProperties: false

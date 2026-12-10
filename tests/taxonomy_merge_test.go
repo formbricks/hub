@@ -159,7 +159,8 @@ func TestCuratedTreeMergePreservesChildrenAndMatchingVocabulary(t *testing.T) {
 	requestTaxonomyJSON(ctx, t, http.MethodPatch, harness.server.URL+"/v1/taxonomy/topics/"+survivor.ID.String(),
 		harness.apiKey, map[string]any{
 			"tenant_id": tenantID, "actor_id": "analyst", "expected_revision": 3,
-			"label": "Refund refusals",
+			"label":       "Refund refusals",
+			"mutation_id": uuid.New(),
 		}, http.StatusOK, &renamed)
 
 	var renamedTree models.TaxonomyTopicsResponse

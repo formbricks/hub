@@ -79,7 +79,13 @@ func TestStartOverCatchupRechecksLiveEditsAppliedContextAndErasureAfterCompute(t
 			case "rename":
 				requestTaxonomyJSON(t.Context(), t, http.MethodPatch,
 					fixture.harness.server.URL+"/v1/taxonomy/topics/"+fixture.tree.leafID.String(), fixture.harness.apiKey,
-					map[string]any{"tenant_id": fixture.tenant, "expected_revision": 1, "actor_id": "fixture-owner", "label": "Changed live meaning"},
+					map[string]any{
+						"tenant_id":         fixture.tenant,
+						"expected_revision": 1,
+						"actor_id":          "fixture-owner",
+						"label":             "Changed live meaning",
+						"mutation_id":       uuid.New(),
+					},
 					http.StatusOK, nil)
 			case "legacy_rename":
 				_, err = fixture.harness.db.Exec(t.Context(), `UPDATE taxonomy_nodes SET label='Changed by previous replica'

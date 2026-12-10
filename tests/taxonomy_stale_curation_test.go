@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/formbricks/hub/internal/models"
@@ -28,7 +29,11 @@ func TestCuratedTreeRejectsPublicationComputedBeforeRename(t *testing.T) {
 	requestTaxonomyJSON(ctx, t, http.MethodPatch,
 		harness.server.URL+"/v1/taxonomy/topics/"+live.topicID.String(), harness.apiKey,
 		models.RenameTaxonomyTopicRequest{
-			TenantID: scope.TenantID, ActorID: "analyst", Label: "Customer experience", ExpectedRevision: 1,
+			TenantID:         scope.TenantID,
+			ActorID:          "analyst",
+			ExpectedRevision: 1,
+			MutationID:       uuid.New(),
+			Label:            "Customer experience",
 		}, http.StatusOK, &mutation)
 
 	response := doTaxonomyRequest(ctx, t, http.MethodPut,

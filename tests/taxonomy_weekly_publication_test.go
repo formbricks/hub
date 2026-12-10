@@ -115,7 +115,7 @@ func TestTaxonomyWeeklyStaleSnapshotDoesNotConsumeDueWeek(t *testing.T) {
 		fixture.harness.server.URL+"/v1/taxonomy/topics/"+fixture.tree.topicID.String(), fixture.harness.apiKey,
 		models.RenameTaxonomyTopicRequest{
 			TenantID: fixture.tenant, ActorID: "manager",
-			Label: "Customer experience", ExpectedRevision: 1,
+			ExpectedRevision: 1, MutationID: uuid.New(), Label: "Customer experience",
 		}, http.StatusOK, nil)
 
 	var calls atomic.Int64

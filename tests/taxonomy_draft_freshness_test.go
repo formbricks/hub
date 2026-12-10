@@ -19,7 +19,13 @@ func TestStartOverReadyReviewRechecksCurationAndAppliedContextButAllowsArrivalsA
 			case "rename":
 				requestTaxonomyJSON(t.Context(), t, http.MethodPatch,
 					fixture.harness.server.URL+"/v1/taxonomy/topics/"+fixture.tree.leafID.String(), fixture.harness.apiKey,
-					map[string]any{"tenant_id": fixture.tenant, "expected_revision": 1, "actor_id": "fixture-owner", "label": "Renamed live meaning"},
+					map[string]any{
+						"tenant_id":         fixture.tenant,
+						"expected_revision": 1,
+						"actor_id":          "fixture-owner",
+						"label":             "Renamed live meaning",
+						"mutation_id":       uuid.New(),
+					},
 					http.StatusOK, nil)
 			case "applied_context", "failed_context_delivery":
 				version, want := 1, http.StatusOK

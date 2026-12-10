@@ -42,6 +42,7 @@ func TestCuratedTreeAdoptsExistingTopicIdentity(t *testing.T) {
 	mutationURL := harness.server.URL + "/v1/taxonomy/topics/" + legacy.topicID.String()
 	request := map[string]any{
 		"tenant_id": tenantID, "actor_id": "analyst", "label": "Customer experience", "expected_revision": 1,
+		"mutation_id": uuid.New(),
 	}
 
 	var renamed struct {
@@ -152,6 +153,7 @@ func TestCuratedTreeReadKeepsLabelsAndRevisionInOneSnapshot(t *testing.T) {
 		requestTaxonomyJSON(ctx, t, http.MethodPatch, harness.server.URL+"/v1/taxonomy/topics/"+legacy.topicID.String(),
 			harness.apiKey, map[string]any{
 				"tenant_id": tenantID, "actor_id": "analyst", "expected_revision": revision, "label": fmt.Sprintf("Revision %d", revision+1),
+				"mutation_id": uuid.New(),
 			},
 			http.StatusOK, &output)
 	}
