@@ -46,16 +46,13 @@ func retireAdoptedTopicDescendants(
 ) error {
 	// These descendants were already invisible. Record their retirement now without inventing
 	// a historical actor; the original parent removal events remain the audit record.
+	if err := invalidateRemovedTopicProcessing(ctx, transaction, run, roots...); err != nil {
+		return err
+	}
+
 	if _, err := transaction.Exec(ctx, `WITH RECURSIVE removed_subtree AS (`+removedTopicSubtreeSQL+`
-	), invalidated_processing AS (
-		UPDATE taxonomy_record_processing processing SET state='pending',reason=NULL,updated_at=NOW()
-		WHERE processing.run_id=$1 AND processing.tenant_id=$3 AND processing.state='completed' AND EXISTS (
-			SELECT 1 FROM taxonomy_effective_assignments assignment JOIN removed_subtree topic ON topic.id=assignment.topic_id
-			WHERE assignment.run_id=$1 AND assignment.tenant_id=$3
-			AND assignment.feedback_record_id=processing.feedback_record_id AND assignment.source_hash=processing.source_hash
-		)
 	) UPDATE taxonomy_nodes SET removed_at=NOW(),updated_at=NOW()
-	WHERE run_id=$1 AND removed_at IS NULL AND id IN (SELECT id FROM removed_subtree)`, run.ID, roots, run.TenantID); err != nil {
+	WHERE run_id=$1 AND removed_at IS NULL AND id IN (SELECT id FROM removed_subtree)`, run.ID, roots); err != nil {
 		return fmt.Errorf("retire adopted topic descendants: %w", err)
 	}
 

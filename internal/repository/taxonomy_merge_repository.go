@@ -194,6 +194,16 @@ func mergeTopicAssignments(ctx context.Context, transaction tenantWriteTx, run *
 		ON CONFLICT(run_id,feedback_record_id) DO UPDATE SET topic_id=EXCLUDED.topic_id`, run.ID, run.TenantID, sourceID, targetID); err != nil {
 		return fmt.Errorf("redirect compatibility selections: %w", err)
 	}
+	// Freeze a legacy survivor before inserting the source can suppress its fallback row.
+	if _, err := transaction.Exec(ctx, `INSERT INTO taxonomy_topic_assignments
+ (run_id,tenant_id,feedback_record_id,topic_id,provenance,source_hash,evidence,
+ matched_tree_revision,graph_id,context_revision,provider,model,created_at)
+ SELECT run_id,tenant_id,feedback_record_id,topic_id,provenance,source_hash,evidence,
+ matched_tree_revision,graph_id,context_revision,provider,model,created_at
+ FROM taxonomy_visible_assignments WHERE run_id=$1 AND tenant_id=$2 AND topic_id=$3
+ ON CONFLICT(run_id,feedback_record_id,topic_id) DO NOTHING`, run.ID, run.TenantID, targetID); err != nil {
+		return fmt.Errorf("retain surviving merge provenance: %w", err)
+	}
 	// The effective view includes eligible legacy links. Their evidence stays empty; verified links
 	// retain the original evidence and compute revisions. An existing survivor link wins the union.
 	if _, err := transaction.Exec(ctx, `INSERT INTO taxonomy_topic_assignments
@@ -208,6 +218,36 @@ func mergeTopicAssignments(ctx context.Context, transaction tenantWriteTx, run *
    context_revision=EXCLUDED.context_revision,provider=EXCLUDED.provider,model=EXCLUDED.model,created_at=EXCLUDED.created_at
   WHERE taxonomy_topic_assignments.source_hash<>EXCLUDED.source_hash`, run.ID, run.TenantID, sourceID, targetID); err != nil {
 		return fmt.Errorf("union merged topic assignments: %w", err)
+	}
+
+	return invalidateUntransferredMergeProcessing(ctx, transaction, run, sourceID)
+}
+
+// A source hash hidden by an import correction cannot be copied from the visible view. Keep its
+// receipt pending so restoring that input cannot masquerade as a successful no-match result.
+func invalidateUntransferredMergeProcessing(
+	ctx context.Context, transaction tenantWriteTx, run *models.TaxonomyRun, sourceID uuid.UUID,
+) error {
+	_, err := transaction.Exec(ctx, `UPDATE taxonomy_record_processing processing
+ SET state='pending',reason=NULL,updated_at=NOW()
+ WHERE processing.run_id=$1 AND processing.tenant_id=$2 AND processing.state='completed'
+ AND (EXISTS (
+  SELECT 1 FROM taxonomy_topic_assignments assignment
+  WHERE assignment.run_id=$1 AND assignment.tenant_id=$2 AND assignment.topic_id=$3
+   AND assignment.feedback_record_id=processing.feedback_record_id AND assignment.source_hash=processing.source_hash
+ ) OR EXISTS (
+  SELECT 1 FROM taxonomy_cluster_memberships membership
+  JOIN taxonomy_nodes node ON node.cluster_id=membership.cluster_id AND node.run_id=membership.run_id
+  JOIN taxonomy_runs run ON run.id=membership.run_id AND run.tenant_id=membership.tenant_id
+  WHERE membership.run_id=$1 AND membership.tenant_id=$2 AND node.id=$3 AND run.assignments_adopted_at IS NULL
+   AND membership.feedback_record_id=processing.feedback_record_id
+ )) AND NOT EXISTS (
+  SELECT 1 FROM taxonomy_visible_assignments assignment
+  WHERE assignment.run_id=$1 AND assignment.tenant_id=$2 AND assignment.topic_id=$3
+   AND assignment.feedback_record_id=processing.feedback_record_id AND assignment.source_hash=processing.source_hash
+ )`, run.ID, run.TenantID, sourceID)
+	if err != nil {
+		return fmt.Errorf("invalidate hidden merged source processing: %w", err)
 	}
 
 	return nil

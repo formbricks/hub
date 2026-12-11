@@ -136,6 +136,12 @@ func (r *TaxonomyRepository) renameTopic(
 			return err
 		}
 
+		if run.ScopeType == models.TaxonomyScopeTypeDirectory {
+			if err := requireLiveTopic(ctx, transaction, node, run); err != nil {
+				return err
+			}
+		}
+
 		result = &models.TaxonomyTopicMutationResponse{Node: node, Revision: run.CurationRevision}
 		if node.Label == command.label {
 			return nil
@@ -143,6 +149,12 @@ func (r *TaxonomyRepository) renameTopic(
 
 		if err := requireUnexcludedTopicLabel(ctx, transaction, run, command.label); err != nil {
 			return err
+		}
+
+		if run.ScopeType == models.TaxonomyScopeTypeDirectory && node.ParentID != nil {
+			if err := requireDistinctSiblingLabel(ctx, transaction, run.ID, *node.ParentID, node.ID, command.label); err != nil {
+				return err
+			}
 		}
 
 		result, err = renameTaxonomyNodeLabel(ctx, transaction, run, node, command.label, command.actorID)

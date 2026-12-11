@@ -67,18 +67,25 @@ func (r *TaxonomyRepository) GetFeedbackRecordTopicAssignments(
 }
 
 // A removed match requires another classification; it cannot become a successful no-match result.
-// Read the affected visible links before hiding the subtree, under the same dataset publication lock.
+// Include stored hashes hidden by a source correction, under the same dataset publication lock.
 func invalidateRemovedTopicProcessing(
-	ctx context.Context, transaction tenantWriteTx, run *models.TaxonomyRun, nodeID uuid.UUID,
+	ctx context.Context, transaction tenantWriteTx, run *models.TaxonomyRun, nodeIDs ...uuid.UUID,
 ) error {
 	_, err := transaction.Exec(ctx, `WITH RECURSIVE removed_subtree AS (`+removedTopicSubtreeSQL+`
 	) UPDATE taxonomy_record_processing processing SET state='pending',reason=NULL,updated_at=NOW()
 	WHERE processing.run_id=$1 AND processing.tenant_id=$3 AND processing.state='completed'
-	AND EXISTS (
-		SELECT 1 FROM taxonomy_visible_assignments assignment JOIN removed_subtree topic ON topic.id=assignment.topic_id
+	AND (EXISTS (
+		SELECT 1 FROM taxonomy_topic_assignments assignment JOIN removed_subtree topic ON topic.id=assignment.topic_id
 		WHERE assignment.run_id=$1 AND assignment.tenant_id=$3
 		AND assignment.feedback_record_id=processing.feedback_record_id AND assignment.source_hash=processing.source_hash
-	)`, run.ID, []uuid.UUID{nodeID}, run.TenantID)
+	) OR EXISTS (
+  SELECT 1 FROM taxonomy_cluster_memberships membership
+  JOIN taxonomy_nodes node ON node.run_id=membership.run_id AND node.cluster_id=membership.cluster_id
+  JOIN removed_subtree topic ON topic.id=node.id
+  JOIN taxonomy_runs run ON run.id=membership.run_id AND run.tenant_id=membership.tenant_id
+  WHERE membership.run_id=$1 AND membership.tenant_id=$3
+   AND membership.feedback_record_id=processing.feedback_record_id AND run.assignments_adopted_at IS NULL
+ ))`, run.ID, nodeIDs, run.TenantID)
 	if err != nil {
 		return fmt.Errorf("invalidate removed topic processing: %w", err)
 	}

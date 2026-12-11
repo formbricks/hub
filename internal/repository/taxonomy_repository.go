@@ -1843,6 +1843,16 @@ func scanTaxonomyNode(row scanner) (*models.TaxonomyNode, error) {
 // $1 is the node id, $2 the tenant id.
 const taxonomyNodeForTenantWhere = `
 		WHERE id = $1 AND removed_at IS NULL
+          AND EXISTS (
+            WITH RECURSIVE lineage AS (
+              SELECT id,parent_id,run_id,node_type,ARRAY[id] AS visited
+              FROM taxonomy_nodes ancestor WHERE ancestor.id=$1 AND ancestor.removed_at IS NULL
+              UNION ALL
+              SELECT parent.id,parent.parent_id,parent.run_id,parent.node_type,child.visited || parent.id
+              FROM lineage child JOIN taxonomy_nodes parent ON parent.id=child.parent_id AND parent.run_id=child.run_id
+              WHERE parent.removed_at IS NULL AND NOT parent.id=ANY(child.visited)
+            ) SELECT 1 FROM lineage WHERE node_type='root'
+          )
 		  AND EXISTS (
 		    SELECT 1 FROM taxonomy_runs
 		    WHERE taxonomy_runs.id = taxonomy_nodes.run_id AND taxonomy_runs.tenant_id = $2
