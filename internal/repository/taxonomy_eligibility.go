@@ -8,3 +8,8 @@ package repository
 const taxonomyOriginalAnswerTextSQL = `taxonomy_original_answer_text(fr)`
 
 const taxonomyEligibleOriginalTextSQL = `NULLIF(btrim((` + taxonomyOriginalAnswerTextSQL + `), ` + trimSpaceCharactersSQL + `), '')`
+
+// A retained translation describes value_text. Use it only when that is the selected original,
+// with byte-exact comparison matching the Go embedding builder even under a custom collation.
+const taxonomyOriginalTranslationSQL = `CASE WHEN (` + taxonomyOriginalAnswerTextSQL + `) COLLATE "C" = fr.value_text COLLATE "C"
+ THEN fr.value_text_translated END`

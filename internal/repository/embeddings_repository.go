@@ -31,7 +31,7 @@ const (
 		U&'\2028\2029\202F\205F\3000'`
 	// Translations aid clustering only when the record has an eligible original answer.
 	taxonomyEmbeddingInputTextSQL = `CASE WHEN ` + taxonomyEligibleOriginalTextSQL + ` IS NOT NULL THEN COALESCE(
-		NULLIF(btrim(fr.value_text_translated, ` + trimSpaceCharactersSQL + `), ''),
+		NULLIF(btrim(` + taxonomyOriginalTranslationSQL + `, ` + trimSpaceCharactersSQL + `), ''),
 		` + taxonomyEligibleOriginalTextSQL + `
 	) END`
 	// All readiness, snapshots, backfills, repair and gauges share the original-answer rule.

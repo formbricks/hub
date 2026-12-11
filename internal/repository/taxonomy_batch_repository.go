@@ -223,7 +223,7 @@ func readTaxonomyBatchInputs(ctx context.Context, transaction tenantWriteTx, job
 	// barrier also keeps PostgreSQL from planning expensive expression work for the whole history.
 	const (
 		projection = `SELECT fr.id,COALESCE(taxonomy_original_answer_text(fr),''),input.source_hash,
- COALESCE(fr.field_label,''),fr.value_text_translated,input.input_hash=taxonomy_classification_input_hash(fr)
+ COALESCE(fr.field_label,''),` + taxonomyOriginalTranslationSQL + `,input.input_hash=taxonomy_classification_input_hash(fr)
  AND ` + taxonomyEligibleOriginalTextSQL + ` IS NOT NULL
  FROM selected JOIN taxonomy_classification_inputs input ON input.feedback_record_id=selected.feedback_record_id
  AND input.tenant_id=$1 AND input.job_id=$2

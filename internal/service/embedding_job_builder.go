@@ -221,15 +221,21 @@ func BuildEmbeddingInputForKind(
 	}
 
 	valueText := record.ValueText
+
+	translation := record.ValueTextTranslated
 	if kind.ReadsTranslation() {
 		valueText = record.TaxonomyAnswerText()
 		if valueText == nil {
 			return "", false
 		}
+		// Translation describes value_text, which may be a different source from ranking Other.
+		if record.ValueText == nil || *valueText != *record.ValueText {
+			translation = nil
+		}
 	}
 
 	return BuildEmbeddingInputFromValues(
-		record.FieldLabel, valueText, record.ValueTextTranslated, kind, prefix, inputCap)
+		record.FieldLabel, valueText, translation, kind, prefix, inputCap)
 }
 
 // BuildEmbeddingInputFromValues prepares text for vector embedding from raw record values.
