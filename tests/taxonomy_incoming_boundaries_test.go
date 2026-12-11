@@ -27,7 +27,14 @@ func setTaxonomyAutomation(t *testing.T, fixture classificationJobFixture, enabl
 	})
 	requestTaxonomyJSON(t.Context(), t, http.MethodPatch,
 		fixture.harness.server.URL+"/v1/tenants/"+fixture.tenant+"/settings", fixture.harness.apiKey,
-		map[string]any{"taxonomy_automation_enabled": enabled}, http.StatusOK, nil)
+		map[string]any{
+			"taxonomy_automation_enabled": enabled,
+			"taxonomy_automation_expected_updated_at": currentAutomationTimestamp(
+				t.Context(), t,
+				fixture.harness.server.URL+"/v1/tenants/"+fixture.tenant+"/settings",
+				fixture.harness.apiKey,
+			),
+		}, http.StatusOK, nil)
 }
 
 func insertIncomingRecord(t *testing.T, fixture classificationJobFixture) uuid.UUID {

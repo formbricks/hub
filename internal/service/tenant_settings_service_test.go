@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/formbricks/hub/internal/huberrors"
 	"github.com/formbricks/hub/internal/models"
@@ -78,6 +79,25 @@ func (m *mockTenantSettingsRepo) Patch(
 	return &models.TenantSettings{TenantID: tenantID, Settings: settings}, nil
 }
 
+func (m *mockTenantSettingsRepo) CompareAndReplace(
+	ctx context.Context,
+	tenantID string,
+	settings models.EnrichmentSettings,
+	_ *time.Time,
+) (*models.TenantSettings, error) {
+	return m.Upsert(ctx, tenantID, settings)
+}
+
+func (m *mockTenantSettingsRepo) CompareAndPatch(
+	ctx context.Context,
+	tenantID string,
+	set models.EnrichmentSettings,
+	removeKeys []string,
+	_ *time.Time,
+) (*models.TenantSettings, error) {
+	return m.Patch(ctx, tenantID, set, removeKeys)
+}
+
 type mockSettingsChangeListener struct {
 	tenantIDs []string
 	calls     [][]string // changedKeys per call
@@ -127,9 +147,9 @@ func TestTenantSettingsService_NotifiesListenerOnChange(t *testing.T) {
 		}
 
 		// PUT is a full replace: it notifies every settable key, in a stable order.
-		if got := listener.calls[0]; len(got) != 4 || got[0] != "target_language" ||
-			got[1] != "sentiment_enabled" || got[2] != "emotions_enabled" || got[3] != "taxonomy_automation_enabled" {
-			t.Fatalf("PUT changedKeys = %v, want [target_language sentiment_enabled emotions_enabled taxonomy_automation_enabled]", got)
+		if got := listener.calls[0]; len(got) != 3 || got[0] != "target_language" ||
+			got[1] != "sentiment_enabled" || got[2] != "emotions_enabled" {
+			t.Fatalf("PUT changedKeys = %v, want [target_language sentiment_enabled emotions_enabled]", got)
 		}
 
 		// The sentiment switch reaches the repo as part of the full-replace upsert.

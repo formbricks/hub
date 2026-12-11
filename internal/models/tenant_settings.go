@@ -1,5 +1,10 @@
 package models
 
+import "time"
+
+// OptionalTimestamp distinguishes an omitted comparison from an explicit missing-row expectation.
+type OptionalTimestamp = Optional[time.Time]
+
 // EnrichmentSettings is the typed contents of the tenant_settings.settings JSONB
 // column. Every field is optional and falls back to a documented default applied
 // by the service when absent. This is the forward-compatible surface for
@@ -42,17 +47,19 @@ func (s EnrichmentSettings) EmotionsEnrichmentEnabled() bool {
 // body for the settings endpoints. tenant_id is the natural key and is never
 // shared across tenants.
 type TenantSettings struct {
-	TenantID string             `json:"tenant_id"`
-	Settings EnrichmentSettings `json:"settings"`
+	UpdatedAt *time.Time         `json:"updated_at"`
+	TenantID  string             `json:"tenant_id"`
+	Settings  EnrichmentSettings `json:"settings"`
 }
 
 // UpdateTenantSettingsRequest is the body for PUT /v1/tenants/{tenant_id}/settings.
 // The tenant_id comes from the path, never the body, so a request can only ever
-// address its own tenant. PUT replaces the full settings object.
+// address its own tenant. PUT replaces regular settings; omitted automation without a comparison is preserved.
 type UpdateTenantSettingsRequest struct {
-	// TaxonomyAutomationEnabled replaces the opt-in; omitted or null means disabled.
-	TaxonomyAutomationEnabled *bool  `json:"taxonomy_automation_enabled" validate:"omitempty"`
-	TargetLanguage            string `json:"target_language"             validate:"omitempty,no_null_bytes,max=35"`
+	TaxonomyAutomationExpectedUpdatedAt OptionalTimestamp `json:"taxonomy_automation_expected_updated_at"`
+	// TaxonomyAutomationEnabled changes the opt-in with its comparison; omitting both preserves it.
+	TaxonomyAutomationEnabled Optional[bool] `json:"taxonomy_automation_enabled"`
+	TargetLanguage            string         `json:"target_language"             validate:"omitempty,no_null_bytes,max=35"`
 	// SentimentEnabled toggles sentiment enrichment for the tenant. As a full replace, an
 	// omitted member clears it back to the default (enabled).
 	SentimentEnabled *bool `json:"sentiment_enabled" validate:"omitempty"`
@@ -68,6 +75,7 @@ type UpdateTenantSettingsRequest struct {
 // pointer cannot tell absent from null). Values are validated and normalized by
 // the service. tenant_id comes from the path, never the body.
 type PatchTenantSettingsRequest struct {
+	TaxonomyAutomationExpectedUpdatedAt OptionalTimestamp `json:"taxonomy_automation_expected_updated_at"`
 	// TaxonomyAutomationEnabled uses null to restore the disabled default and omission to preserve it.
 	TaxonomyAutomationEnabled Optional[bool]   `json:"taxonomy_automation_enabled"`
 	TargetLanguage            Optional[string] `json:"target_language"`

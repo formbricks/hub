@@ -34,7 +34,14 @@ func TestTaxonomyIncomingClassifiesOnlyEnabledLiveDataset(t *testing.T) {
 
 	settingsURL := fixture.harness.server.URL + "/v1/tenants/" + fixture.tenant + "/settings"
 	requestTaxonomyJSON(ctx, t, http.MethodPatch, settingsURL, fixture.harness.apiKey,
-		map[string]any{"taxonomy_automation_enabled": true}, http.StatusOK, nil)
+		map[string]any{
+			"taxonomy_automation_enabled": true,
+			"taxonomy_automation_expected_updated_at": currentAutomationTimestamp(
+				t.Context(), t,
+				fixture.harness.server.URL+"/v1/tenants/"+fixture.tenant+"/settings",
+				fixture.harness.apiKey,
+			),
+		}, http.StatusOK, nil)
 	job, err = fixture.jobs.PrepareIncomingJob(ctx, fixture.tenant)
 	require.NoError(t, err)
 	require.NotNil(t, job, "a committed eligible arrival survives without an ingestion-process callback")
@@ -67,6 +74,12 @@ func TestTaxonomyIncomingPauseDuringComputeRetainsAndResumesSourceVersion(t *tes
 	enabled := true
 	_, err := settings.PatchSettings(ctx, fixture.tenant, &models.PatchTenantSettingsRequest{
 		TaxonomyAutomationEnabled: models.Optional[bool]{Present: true, Value: &enabled},
+		TaxonomyAutomationExpectedUpdatedAt: models.OptionalTimestamp{Present: true, Value: currentAutomationTimestamp(
+			ctx,
+			t,
+			fixture.harness.server.URL+"/v1/tenants/"+fixture.tenant+"/settings",
+			fixture.harness.apiKey,
+		)},
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -89,6 +102,11 @@ func TestTaxonomyIncomingPauseDuringComputeRetainsAndResumesSourceVersion(t *tes
 		disabled := false
 		_, pauseErr := settings.PatchSettings(request.Context(), fixture.tenant, &models.PatchTenantSettingsRequest{
 			TaxonomyAutomationEnabled: models.Optional[bool]{Present: true, Value: &disabled},
+			TaxonomyAutomationExpectedUpdatedAt: models.OptionalTimestamp{Present: true, Value: currentAutomationTimestamp(
+				request.Context(), t,
+				fixture.harness.server.URL+"/v1/tenants/"+fixture.tenant+"/settings",
+				fixture.harness.apiKey,
+			)},
 		})
 		assert.NoError(t, pauseErr)
 		assert.NoError(t, json.NewEncoder(writer).Encode(completedClassification(input, fixture)))
@@ -109,6 +127,12 @@ func TestTaxonomyIncomingPauseDuringComputeRetainsAndResumesSourceVersion(t *tes
 
 	_, err = settings.PatchSettings(ctx, fixture.tenant, &models.PatchTenantSettingsRequest{
 		TaxonomyAutomationEnabled: models.Optional[bool]{Present: true, Value: &enabled},
+		TaxonomyAutomationExpectedUpdatedAt: models.OptionalTimestamp{Present: true, Value: currentAutomationTimestamp(
+			ctx,
+			t,
+			fixture.harness.server.URL+"/v1/tenants/"+fixture.tenant+"/settings",
+			fixture.harness.apiKey,
+		)},
 	})
 	require.NoError(t, err)
 	resumed, err := fixture.jobs.PrepareIncomingJob(ctx, fixture.tenant)

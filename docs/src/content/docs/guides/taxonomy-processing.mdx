@@ -83,3 +83,19 @@ Apply migrations 047–049 before admitting processing windows. Downgrade 047 re
 running or processing-budget incomplete jobs remain; drain or explicitly invalidate them first.
 
 See [Taxonomy](/core-concepts/taxonomy) for preservation, eligibility and publication semantics.
+
+
+## Automation settings comparisons
+
+Read `GET /v1/tenants/{tenant_id}/settings` before changing `taxonomy_automation_enabled`.
+Send the exact returned `updated_at` as `taxonomy_automation_expected_updated_at`, including
+`null` when no settings row exists. Preserve fractional timestamp precision. The comparison
+is checked atomically with the write; a stale comparison returns HTTP 409 (`conflict`) and
+changes no settings. Reload and review before trying again. Any settings write invalidates
+an earlier comparison; this is independent of tree curation revisions.
+
+For compatibility, an ordinary PUT that omits both automation members preserves the existing
+policy while replacing the regular enrichment settings. A PATCH that omits automation also
+preserves it. Explicitly resetting automation with PATCH null requires the same comparison.
+Deploy this Hub support before the Formbricks comparison adapter. Existing settings data
+already includes `updated_at`; no data migration is needed for the comparison field.

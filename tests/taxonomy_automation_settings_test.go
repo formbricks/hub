@@ -35,7 +35,11 @@ func TestTaxonomyAutomationRequiresExplicitTenantSetting(t *testing.T) {
 		Settings map[string]any `json:"settings"`
 	}
 	requestTaxonomyJSON(t.Context(), t, http.MethodPut, endpoint, harness.apiKey,
-		map[string]any{"taxonomy_automation_enabled": true, "target_language": "de-DE"}, http.StatusOK, &enabled)
+		map[string]any{
+			"taxonomy_automation_enabled":             true,
+			"target_language":                         "de-DE",
+			"taxonomy_automation_expected_updated_at": nil,
+		}, http.StatusOK, &enabled)
 	require.Equal(t, true, enabled.Settings["taxonomy_automation_enabled"])
 
 	var patched struct {
@@ -49,13 +53,16 @@ func TestTaxonomyAutomationRequiresExplicitTenantSetting(t *testing.T) {
 		Settings map[string]any `json:"settings"`
 	}
 	requestTaxonomyJSON(t.Context(), t, http.MethodPatch, endpoint, harness.apiKey,
-		map[string]any{"taxonomy_automation_enabled": nil}, http.StatusOK, &cleared)
+		map[string]any{
+			"taxonomy_automation_enabled":             nil,
+			"taxonomy_automation_expected_updated_at": currentAutomationTimestamp(t.Context(), t, endpoint, harness.apiKey),
+		}, http.StatusOK, &cleared)
 	require.NotContains(t, cleared.Settings, "taxonomy_automation_enabled")
 	require.Equal(t, "de-DE", cleared.Settings["target_language"])
 
 	foreignURL := harness.server.URL + "/v1/tenants/" + url.PathEscape(foreign) + "/settings"
 	requestTaxonomyJSON(t.Context(), t, http.MethodPatch, foreignURL, harness.apiKey,
-		map[string]any{"taxonomy_automation_enabled": true}, http.StatusOK, nil)
+		map[string]any{"taxonomy_automation_enabled": true, "taxonomy_automation_expected_updated_at": nil}, http.StatusOK, nil)
 
 	var unchanged struct {
 		Settings map[string]any `json:"settings"`

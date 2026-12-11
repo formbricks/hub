@@ -1487,12 +1487,14 @@ paths:
                                     summary: Tenant with a configured target language
                                     value:
                                         tenant_id: "org-123"
+                                        updated_at: "2026-12-11T01:02:03.123456Z"
                                         settings:
                                             target_language: "en-US"
                                 unset:
                                     summary: Tenant with no settings yet (defaults)
                                     value:
                                         tenant_id: "org-123"
+                                        updated_at: null
                                         settings: {}
                 "400":
                     description: Bad Request (e.g. missing or invalid tenant_id)
@@ -1512,10 +1514,15 @@ paths:
             summary: Update tenant settings
             description: |
                 Creates or replaces the enrichment settings for the specified tenant_id (full replace of the
-                settings object). The tenant_id is taken from the path, so a request can only ever modify its own
+                regular enrichment settings). Omitting both taxonomy automation members preserves the policy for older callers.
+                Changing or removing Topic automation requires taxonomy_automation_expected_updated_at from the last read, including
+                null for an absent row; a stale comparison returns 409 without changing any settings. Any settings write changes
+                updated_at. The tenant_id is taken from the path, so a request can only ever modify its own
                 tenant's settings. target_language is normalized to a canonical BCP-47 locale (e.g. "en-us" becomes
                 "en-US"); send an empty string to clear it. While a tenant data purge runs for the same tenant_id,
-                this write is rejected with HTTP 409 (code `tenant_write_conflict`) and may be retried.
+                this write is rejected with HTTP 409 (code `tenant_write_conflict`) and may be retried. Topic automation changes require taxonomy_automation_expected_updated_at from the last read,
+                including null for an absent row. Preserve its exact precision. A stale comparison returns 409 without changing
+                any settings; reload before trying again. Any settings write invalidates an earlier comparison.
             operationId: update-tenant-settings
             parameters:
                 - name: tenant_id
@@ -1555,6 +1562,7 @@ paths:
                                     summary: Settings after update
                                     value:
                                         tenant_id: "org-123"
+                                        updated_at: "2026-12-11T01:02:03.123456Z"
                                         settings:
                                             target_language: "de-DE"
                 "400":
@@ -1565,8 +1573,8 @@ paths:
                                 $ref: '#/components/schemas/ErrorModel'
                 "409":
                     description: |
-                        Conflict – a tenant data purge for the same tenant_id is in progress
-                        (code `tenant_write_conflict`). No settings were written; retry later.
+                        Conflict – the settings comparison timestamp is stale (code `conflict`; reload and review current settings),
+                        or a tenant data purge is in progress (code `tenant_write_conflict`; retry later). No settings were written.
                     content:
                         application/problem+json:
                             schema:
@@ -1596,7 +1604,9 @@ paths:
                 tenant's settings. target_language is normalized to a canonical BCP-47 locale (e.g. "en-us"
                 becomes "en-US"); an empty string is rejected (send null to remove it). While a tenant data purge
                 runs for the same tenant_id, this write is rejected with HTTP 409 (code `tenant_write_conflict`)
-                and may be retried.
+                and may be retried. Topic automation changes require taxonomy_automation_expected_updated_at from the last read,
+                including null for an absent row. Preserve its exact precision. A stale comparison returns 409 without changing
+                any settings; reload before trying again. Any settings write invalidates an earlier comparison.
             operationId: patch-tenant-settings
             parameters:
                 - name: tenant_id
@@ -1635,6 +1645,7 @@ paths:
                                     summary: Settings after the partial update
                                     value:
                                         tenant_id: "org-123"
+                                        updated_at: "2026-12-11T01:02:03.123456Z"
                                         settings:
                                             target_language: "de-DE"
                 "400":
@@ -1645,8 +1656,8 @@ paths:
                                 $ref: '#/components/schemas/ErrorModel'
                 "409":
                     description: |
-                        Conflict – a tenant data purge for the same tenant_id is in progress
-                        (code `tenant_write_conflict`). No settings were written; retry later.
+                        Conflict – the settings comparison timestamp is stale (code `conflict`; reload and review current settings),
+                        or a tenant data purge is in progress (code `tenant_write_conflict`; retry later). No settings were written.
                     content:
                         application/problem+json:
                             schema:
@@ -4453,19 +4464,28 @@ components:
                     maxLength: 255
                     pattern: '^[^\x00]*$'
                     example: "org-123"
+                updated_at:
+                    type: [string, "null"]
+                    format: date-time
+                    description: Exact comparison timestamp for settings writes, or null when no settings row exists. Preserve its precision; any settings write invalidates earlier timestamps.
                 settings:
                     $ref: '#/components/schemas/EnrichmentSettings'
             required:
                 - tenant_id
                 - settings
+                - updated_at
         UpdateTenantSettingsInputBody:
             type: object
             additionalProperties: false
-            description: Full replacement of a tenant's enrichment settings.
+            description: Replaces regular enrichment settings. For compatibility, omitting both Topic automation and its comparison preserves the existing automation member.
             properties:
+                taxonomy_automation_expected_updated_at:
+                    type: [string, "null"]
+                    format: date-time
+                    description: Required when changing Topic automation; use updated_at from the last settings read. Null expects no stored row. Stale writes return 409.
                 taxonomy_automation_enabled:
                     type: [boolean, "null"]
-                    description: Enable or pause automatic taxonomy processing. Omission or null restores the default (disabled); published assignments remain available.
+                    description: Enable or pause automatic taxonomy processing with the expected timestamp. A comparison plus omission or null restores the default (disabled); omitting both members preserves the policy. Published assignments remain available.
                 target_language:
                     type: string
                     description: |
@@ -4492,6 +4512,10 @@ components:
                 RFC 7396 JSON Merge Patch for a tenant's enrichment settings. For each member: a value sets the
                 setting, JSON null removes it, and an omitted member is left unchanged.
             properties:
+                taxonomy_automation_expected_updated_at:
+                    type: [string, "null"]
+                    format: date-time
+                    description: Required when changing Topic automation; use updated_at from the last settings read. Null expects no stored row. Stale writes return 409.
                 taxonomy_automation_enabled:
                     type: [boolean, "null"]
                     description: Enable or pause automatic taxonomy processing. Null removes the setting (disabled); omission preserves its current value.

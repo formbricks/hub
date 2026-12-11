@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/formbricks/hub/internal/huberrors"
 	"github.com/formbricks/hub/internal/models"
 )
 
@@ -29,7 +31,7 @@ func (r *TenantSettingsRepository) Get(
 	ctx context.Context, tenantID string,
 ) (*models.TenantSettings, bool, error) {
 	const query = `
-		SELECT tenant_id, settings
+		SELECT tenant_id, settings, updated_at
 		FROM tenant_settings
 		WHERE tenant_id = $1`
 
@@ -45,26 +47,23 @@ func (r *TenantSettingsRepository) Get(
 	return settings, true, nil
 }
 
-// Upsert creates or replaces (full replace) the tenant's settings and returns the
-// stored row.
+// Upsert replaces regular enrichment settings and preserves automation when omitted.
 func (r *TenantSettingsRepository) Upsert(
-	ctx context.Context, tenantID string, settings models.EnrichmentSettings,
+	ctx context.Context,
+	tenantID string,
+	settings models.EnrichmentSettings,
 ) (*models.TenantSettings, error) {
-	payload, err := json.Marshal(settings)
-	if err != nil {
-		return nil, fmt.Errorf("marshal tenant settings: %w", err)
-	}
+	return r.replaceSettings(ctx, tenantID, settings, models.OptionalTimestamp{})
+}
 
-	// created_at/updated_at fall back to their column DEFAULT NOW() on insert; only
-	// the conflict path bumps updated_at. EXCLUDED.settings replaces the whole object.
-	const query = `
-		INSERT INTO tenant_settings (tenant_id, settings)
-		VALUES ($1, $2)
-		ON CONFLICT (tenant_id) DO UPDATE
-			SET settings = EXCLUDED.settings, updated_at = NOW()
-		RETURNING tenant_id, settings`
-
-	return r.writeSettings(ctx, tenantID, query, payload)
+// CompareAndReplace atomically checks the last observed timestamp, including an absent row.
+func (r *TenantSettingsRepository) CompareAndReplace(
+	ctx context.Context,
+	tenantID string,
+	settings models.EnrichmentSettings,
+	expected *time.Time,
+) (*models.TenantSettings, error) {
+	return r.replaceSettings(ctx, tenantID, settings, models.OptionalTimestamp{Present: true, Value: expected})
 }
 
 // Patch applies an RFC 7396 JSON Merge Patch to the tenant's settings: keys in
@@ -73,30 +72,76 @@ func (r *TenantSettingsRepository) Upsert(
 // with no row yet the set object becomes the initial settings. set and removeKeys
 // are disjoint, so the merge-then-remove order does not matter.
 func (r *TenantSettingsRepository) Patch(
-	ctx context.Context, tenantID string, set models.EnrichmentSettings, removeKeys []string,
+	ctx context.Context,
+	tenantID string,
+	set models.EnrichmentSettings,
+	removeKeys []string,
+) (*models.TenantSettings, error) {
+	return r.patchSettings(ctx, tenantID, set, removeKeys, models.OptionalTimestamp{})
+}
+
+// CompareAndPatch checks the comparison in the same statement that changes the settings.
+func (r *TenantSettingsRepository) CompareAndPatch(
+	ctx context.Context,
+	tenantID string,
+	set models.EnrichmentSettings,
+	removeKeys []string,
+	expected *time.Time,
+) (*models.TenantSettings, error) {
+	return r.patchSettings(ctx, tenantID, set, removeKeys, models.OptionalTimestamp{Present: true, Value: expected})
+}
+
+func (r *TenantSettingsRepository) replaceSettings(
+	ctx context.Context,
+	tenantID string,
+	settings models.EnrichmentSettings,
+	comparison models.OptionalTimestamp,
+) (*models.TenantSettings, error) {
+	payload, err := json.Marshal(settings)
+	if err != nil {
+		return nil, fmt.Errorf("marshal tenant settings: %w", err)
+	}
+	// An older settings caller does not know the independent opt-in. Omitting its comparison and
+	// policy member preserves that member while the regular enrichment settings are replaced.
+	const query = `INSERT INTO tenant_settings(tenant_id,settings)
+ SELECT $1::text,$2::jsonb WHERE NOT $3::boolean OR $4::timestamptz IS NULL
+ OR EXISTS(SELECT 1 FROM tenant_settings WHERE tenant_id=$1)
+ ON CONFLICT(tenant_id) DO UPDATE SET settings=EXCLUDED.settings ||
+ CASE WHEN NOT $3::boolean AND NOT (EXCLUDED.settings ? 'taxonomy_automation_enabled')
+ AND tenant_settings.settings ? 'taxonomy_automation_enabled'
+ THEN jsonb_build_object('taxonomy_automation_enabled',tenant_settings.settings->'taxonomy_automation_enabled')
+ ELSE '{}'::jsonb END,updated_at=GREATEST(clock_timestamp(), tenant_settings.updated_at + interval '1 microsecond')
+ WHERE NOT $3::boolean OR tenant_settings.updated_at IS NOT DISTINCT FROM $4::timestamptz
+ RETURNING tenant_id,settings,updated_at`
+
+	return r.writeSettings(ctx, tenantID, query, payload, comparison.Present, comparison.Value)
+}
+
+func (r *TenantSettingsRepository) patchSettings(
+	ctx context.Context,
+	tenantID string,
+	set models.EnrichmentSettings,
+	removeKeys []string,
+	comparison models.OptionalTimestamp,
 ) (*models.TenantSettings, error) {
 	payload, err := json.Marshal(set)
 	if err != nil {
 		return nil, fmt.Errorf("marshal tenant settings patch: %w", err)
 	}
 
-	// A nil slice binds as SQL NULL and `jsonb - NULL` is NULL (which would blank
-	// the column); an empty, non-nil slice binds as an empty text[] and
-	// `jsonb - '{}'` is a no-op. So never pass nil to the `- $3` removal.
 	if removeKeys == nil {
 		removeKeys = []string{}
 	}
 
-	// `||` merges the provided keys (settings the patch does not mention survive);
-	// `- $3` then deletes the keys the merge patch set to null.
-	const query = `
-		INSERT INTO tenant_settings (tenant_id, settings)
-		VALUES ($1, $2)
-		ON CONFLICT (tenant_id) DO UPDATE
-			SET settings = (tenant_settings.settings || EXCLUDED.settings) - $3::text[], updated_at = NOW()
-		RETURNING tenant_id, settings`
+	const query = `INSERT INTO tenant_settings(tenant_id,settings)
+ SELECT $1::text,$2::jsonb WHERE NOT $4::boolean OR $5::timestamptz IS NULL
+ OR EXISTS(SELECT 1 FROM tenant_settings WHERE tenant_id=$1)
+ ON CONFLICT(tenant_id) DO UPDATE SET settings=(tenant_settings.settings || EXCLUDED.settings)-$3::text[],
+ updated_at=GREATEST(clock_timestamp(), tenant_settings.updated_at + interval '1 microsecond')
+ WHERE NOT $4::boolean OR tenant_settings.updated_at IS NOT DISTINCT FROM $5::timestamptz
+ RETURNING tenant_id,settings,updated_at`
 
-	return r.writeSettings(ctx, tenantID, query, payload, removeKeys)
+	return r.writeSettings(ctx, tenantID, query, payload, removeKeys, comparison.Present, comparison.Value)
 }
 
 // writeSettings runs a settings write (an INSERT ... ON CONFLICT ... RETURNING with
@@ -116,6 +161,10 @@ func (r *TenantSettingsRepository) writeSettings(
 
 	err := withTenantWritePoolTx(ctx, r.db, []string{tenantID}, func(dbTx tenantWriteTx) error {
 		stored, scanErr := scanTenantSettings(dbTx.QueryRow(ctx, query, args...))
+		if errors.Is(scanErr, pgx.ErrNoRows) {
+			return huberrors.NewConflictError("Topic automation changed; reload the current policy before retrying")
+		}
+
 		if scanErr != nil {
 			return fmt.Errorf("write tenant settings: %w", scanErr)
 		}
@@ -131,7 +180,7 @@ func (r *TenantSettingsRepository) writeSettings(
 	return result, nil
 }
 
-// scanTenantSettings maps a (tenant_id, settings) row into the typed model,
+// scanTenantSettings maps a (tenant_id, settings, updated_at) row into the typed model,
 // decoding the JSONB settings column into EnrichmentSettings. The raw Scan error
 // (including pgx.ErrNoRows) is returned unwrapped so callers can match on it;
 // callers add operation context.
@@ -141,7 +190,7 @@ func scanTenantSettings(row pgx.Row) (*models.TenantSettings, error) {
 		raw      []byte
 	)
 
-	if err := row.Scan(&settings.TenantID, &raw); err != nil {
+	if err := row.Scan(&settings.TenantID, &raw, &settings.UpdatedAt); err != nil {
 		return nil, err //nolint:wrapcheck // raw error preserved for pgx.ErrNoRows detection; callers wrap
 	}
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/text/language"
@@ -15,6 +16,19 @@ import (
 // TenantSettingsRepository is the persistence surface the settings service needs.
 type TenantSettingsRepository interface {
 	Get(ctx context.Context, tenantID string) (*models.TenantSettings, bool, error)
+	CompareAndReplace(
+		ctx context.Context,
+		tenantID string,
+		settings models.EnrichmentSettings,
+		expected *time.Time,
+	) (*models.TenantSettings, error)
+	CompareAndPatch(
+		ctx context.Context,
+		tenantID string,
+		set models.EnrichmentSettings,
+		removeKeys []string,
+		expected *time.Time,
+	) (*models.TenantSettings, error)
 	Upsert(ctx context.Context, tenantID string, settings models.EnrichmentSettings) (*models.TenantSettings, error)
 	// Patch merges set into the tenant's settings and removes removeKeys (an RFC
 	// 7396 merge patch: set + delete); the two are disjoint.
@@ -106,19 +120,36 @@ func (s *TenantSettingsService) UpdateSettings(
 		return nil, err
 	}
 
-	settings, err := s.repo.Upsert(ctx, normalizedTenantID, models.EnrichmentSettings{
+	if req.TaxonomyAutomationEnabled.Present && !req.TaxonomyAutomationExpectedUpdatedAt.Present {
+		return nil, huberrors.NewValidationError("taxonomy_automation_expected_updated_at",
+			"read the current settings timestamp before changing Topic automation")
+	}
+
+	replacement := models.EnrichmentSettings{
 		TargetLanguage:            targetLanguage,
 		SentimentEnabled:          req.SentimentEnabled,
 		EmotionsEnabled:           req.EmotionsEnabled,
-		TaxonomyAutomationEnabled: req.TaxonomyAutomationEnabled,
-	})
+		TaxonomyAutomationEnabled: req.TaxonomyAutomationEnabled.Value,
+	}
+
+	var settings *models.TenantSettings
+	if req.TaxonomyAutomationExpectedUpdatedAt.Present {
+		settings, err = s.repo.CompareAndReplace(ctx, normalizedTenantID, replacement, req.TaxonomyAutomationExpectedUpdatedAt.Value)
+	} else {
+		settings, err = s.repo.Upsert(ctx, normalizedTenantID, replacement)
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("update tenant settings: %w", err)
 	}
 
-	// PUT is a full replace, so every settable key is (re)written.
-	s.notifyChanged(ctx, normalizedTenantID,
-		[]string{settingKeyTargetLanguage, settingKeySentimentEnabled, settingKeyEmotionsEnabled, settingKeyTaxonomyAutomationEnabled})
+	// Regular enrichment settings are replaced; older clients preserve automation by omission.
+	changedKeys := []string{settingKeyTargetLanguage, settingKeySentimentEnabled, settingKeyEmotionsEnabled}
+	if req.TaxonomyAutomationExpectedUpdatedAt.Present {
+		changedKeys = append(changedKeys, settingKeyTaxonomyAutomationEnabled)
+	}
+
+	s.notifyChanged(ctx, normalizedTenantID, changedKeys)
 
 	return settings, nil
 }
@@ -190,7 +221,18 @@ func (s *TenantSettingsService) PatchSettings(
 		}
 	}
 
-	settings, err := s.repo.Patch(ctx, normalizedTenantID, set, removeKeys)
+	if req.TaxonomyAutomationEnabled.Present != req.TaxonomyAutomationExpectedUpdatedAt.Present {
+		return nil, huberrors.NewValidationError("taxonomy_automation_expected_updated_at",
+			"a Topic automation change requires its last observed timestamp")
+	}
+
+	var settings *models.TenantSettings
+	if req.TaxonomyAutomationExpectedUpdatedAt.Present {
+		settings, err = s.repo.CompareAndPatch(ctx, normalizedTenantID, set, removeKeys, req.TaxonomyAutomationExpectedUpdatedAt.Value)
+	} else {
+		settings, err = s.repo.Patch(ctx, normalizedTenantID, set, removeKeys)
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("patch tenant settings: %w", err)
 	}

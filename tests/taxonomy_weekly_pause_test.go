@@ -36,7 +36,14 @@ func TestTaxonomyWeeklyPauseDuringComputeRejectsLateResults(t *testing.T) {
 			client := classificationHTTPClient(t, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 				requestTaxonomyJSON(request.Context(), t, http.MethodPatch,
 					fixture.harness.server.URL+"/v1/tenants/"+fixture.tenant+"/settings", fixture.harness.apiKey,
-					map[string]any{"taxonomy_automation_enabled": false}, http.StatusOK, nil)
+					map[string]any{
+						"taxonomy_automation_enabled": false,
+						"taxonomy_automation_expected_updated_at": currentAutomationTimestamp(
+							request.Context(), t,
+							fixture.harness.server.URL+"/v1/tenants/"+fixture.tenant+"/settings",
+							fixture.harness.apiKey,
+						),
+					}, http.StatusOK, nil)
 
 				if phase == "discovery" {
 					assert.Equal(t, "/v1/discover", request.URL.Path)
