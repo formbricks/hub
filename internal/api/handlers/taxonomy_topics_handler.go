@@ -211,6 +211,12 @@ func (h *TaxonomyHandler) GetFeedbackRecordTopicAssignments(w http.ResponseWrite
 		return
 	}
 
+	if h.service == nil {
+		response.RespondServiceUnavailable(w, r, "Taxonomy is not available.")
+
+		return
+	}
+
 	result, err := h.service.GetFeedbackRecordTopicAssignments(r.Context(), recordID, filters.TenantID)
 	if err != nil {
 		respondTaxonomyError(w, r, err)

@@ -79,7 +79,7 @@ var publicTaxonomyRoutes = []publicTaxonomyRoute{
 		method:           http.MethodGet,
 		path:             "/v1/feedback-records/{id}/taxonomy/assignments",
 		operationID:      "get-feedback-record-topic-assignments",
-		responseStatuses: []string{"200", "400", "401", "404", "default"},
+		responseStatuses: []string{"200", "400", "401", "404", "503", "default"},
 		handler:          (*handlers.TaxonomyHandler).GetFeedbackRecordTopicAssignments,
 	},
 	{
