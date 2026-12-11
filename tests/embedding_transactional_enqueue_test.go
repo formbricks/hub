@@ -126,7 +126,7 @@ func (e *transactionalEnqueueEnv) createRequest(valueText string) *models.Create
 	return &models.CreateFeedbackRecordRequest{
 		SourceType:   "formbricks",
 		FieldID:      "q1",
-		FieldType:    models.FieldTypeCategorical,
+		FieldType:    models.FieldTypeText,
 		ValueText:    &valueText,
 		TenantID:     e.tenantID,
 		SubmissionID: "submission-" + uuid.NewString(),
@@ -135,16 +135,17 @@ func (e *transactionalEnqueueEnv) createRequest(valueText string) *models.Create
 
 // embeddingJob is the part of a queued job these tests assert on.
 type embeddingJob struct {
-	model   string
-	eventID string
-	hash    string
+	model    string
+	eventID  string
+	hash     string
+	tenantID string
 }
 
 func (e *transactionalEnqueueEnv) jobs(t *testing.T, recordID uuid.UUID) []embeddingJob {
 	t.Helper()
 
 	rows, err := e.db.Query(context.Background(), `
-		SELECT args->>'model', args->>'event_id', args->>'value_text_hash'
+		SELECT args->>'model', args->>'event_id', args->>'value_text_hash', COALESCE(args->>'tenant_id', '')
 		FROM river_job
 		WHERE kind = 'feedback_embedding' AND args->>'feedback_record_id' = $1
 		ORDER BY id`, recordID.String())
@@ -153,9 +154,13 @@ func (e *transactionalEnqueueEnv) jobs(t *testing.T, recordID uuid.UUID) []embed
 	jobs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (embeddingJob, error) {
 		var job embeddingJob
 
-		return job, row.Scan(&job.model, &job.eventID, &job.hash)
+		return job, row.Scan(&job.model, &job.eventID, &job.hash, &job.tenantID)
 	})
 	require.NoError(t, err)
+
+	for _, job := range jobs {
+		require.Equal(t, e.tenantID, job.tenantID, "every newly enqueued job carries its source tenant")
+	}
 
 	return jobs
 }

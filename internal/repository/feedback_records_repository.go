@@ -256,6 +256,25 @@ func (r *FeedbackRecordsRepository) GetByID(ctx context.Context, id uuid.UUID) (
 	return record, nil
 }
 
+// GetByIDForTenant reads only within the dispatched job's tenant boundary.
+func (r *FeedbackRecordsRepository) GetByIDForTenant(ctx context.Context, id uuid.UUID, tenantID string) (*models.FeedbackRecord, error) {
+	if tenantID == "" {
+		return nil, huberrors.NewValidationError("tenant_id", "tenant id is required")
+	}
+
+	record, err := scanFeedbackRecord(r.db.QueryRow(ctx, `SELECT `+feedbackRecordColumns+`
+		FROM feedback_records WHERE id = $1 AND tenant_id = $2`, id, tenantID))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, huberrors.NewNotFoundError("feedback_record", "feedback record not found")
+		}
+
+		return nil, fmt.Errorf("get tenant feedback record: %w", err)
+	}
+
+	return record, nil
+}
+
 // guardValueTextCurrent verifies, atomically with the caller's enrichment write, that the
 // record's current value_text still matches the content the caller's result was computed from —
 // the concurrent-jobs race guard shared by the classify enrichments (the embedding write has its

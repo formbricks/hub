@@ -29,20 +29,13 @@ const (
 	trimSpaceCharactersSQL = `U&'\0009\000A\000B\000C\000D\0020' ||
 		U&'\0085\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A' ||
 		U&'\2028\2029\202F\205F\3000'`
-	// taxonomyEmbeddingInputTextSQL mirrors BuildEmbeddingInputFromValues: prefer non-blank
-	// translated text, then fall back to non-blank source text.
-	taxonomyEmbeddingInputTextSQL = `COALESCE(
-		NULLIF(btrim(fr.value_text_translated, ` + trimSpaceCharactersSQL + `), ''),
-		NULLIF(btrim(fr.value_text, ` + trimSpaceCharactersSQL + `), '')
-	)`
-	// taxonomyEmbeddingEligibleTextSQL is the one taxonomy-embedding eligibility rule, the SQL twin
-	// of the live provider's non-empty BuildEmbeddingInputForKind check. It deliberately has no
-	// field_type predicate: the live provider embeds any record carrying text, including the option
-	// labels that choice and matrix expansion write onto categorical rows, and readiness counts them.
-	// Repair, the pending and failed-records gauges, readiness, run input and the backfill command
-	// must all select through it, or records the live path embedded can exhaust their retries and
-	// never be repaired or reported (ENG-2792).
-	taxonomyEmbeddingEligibleTextSQL = taxonomyEmbeddingInputTextSQL + ` IS NOT NULL`
+	// Translations aid clustering only when the record has an eligible original answer.
+	taxonomyEmbeddingInputTextSQL = `CASE WHEN ` + taxonomyEligibleOriginalTextSQL + ` IS NOT NULL THEN COALESCE(
+		NULLIF(btrim(` + taxonomyOriginalTranslationSQL + `, ` + trimSpaceCharactersSQL + `), ''),
+		` + taxonomyEligibleOriginalTextSQL + `
+	) END`
+	// All readiness, snapshots, backfills, repair and gauges share the original-answer rule.
+	taxonomyEmbeddingEligibleTextSQL = taxonomyEligibleOriginalTextSQL + ` IS NOT NULL`
 	// rawEmbeddingEligibleTextSQL is the raw (search) embedding's eligibility rule, the SQL twin of
 	// the live provider's non-empty BuildEmbeddingInput check: non-blank value_text, any field type.
 	rawEmbeddingEligibleTextSQL = `NULLIF(btrim(fr.value_text, ` + trimSpaceCharactersSQL + `), '') IS NOT NULL`
@@ -110,7 +103,7 @@ func embeddingEligibleTextSQL(kind models.EmbeddingInputKind) string {
 
 // embeddingSourceHashSQL returns the expression (over feedback_records aliased fr) that
 // fingerprints the columns an input kind's embedding input is built from: field_label and
-// value_text for the raw kind, plus value_text_translated for the taxonomy kind. The upsert stores
+// value_text for the raw kind, plus translation and eligible original content for taxonomy. The upsert stores
 // it for the row it has just locked and checked; the repair sweep recomputes it to find vectors
 // whose record has since changed. One definition serves both, so they cannot drift.
 //
@@ -120,11 +113,21 @@ func embeddingEligibleTextSQL(kind models.EmbeddingInputKind) string {
 // prefix and EMBEDDING_MAX_INPUT_BYTES are deployment settings, not record content, and are not
 // covered: changing either does not mark existing vectors stale.
 func embeddingSourceHashSQL(kind models.EmbeddingInputKind) string {
-	columns := []string{"fr.field_label", "fr.value_text"}
-	if kind.ReadsTranslation() {
-		columns = append(columns, "fr.value_text_translated")
+	columns := []string{"fr.field_label", "fr.value_text", "fr.value_text_translated", "(" + taxonomyOriginalAnswerTextSQL + ")"}
+	if !kind.ReadsTranslation() {
+		return lengthPrefixedEmbeddingHashSQL(columns[:2])
 	}
 
+	legacyHash := lengthPrefixedEmbeddingHashSQL(columns[:3])
+	selectedOriginalHash := lengthPrefixedEmbeddingHashSQL(columns)
+
+	// Ordinary originals retain the predecessor hash: deploying new provenance must not enqueue
+	// every unchanged vector. A newly selected write-in differs from the old value_text input.
+	return "CASE WHEN (" + taxonomyOriginalAnswerTextSQL + `) COLLATE "C" IS NOT DISTINCT FROM fr.value_text COLLATE "C" THEN ` +
+		legacyHash + " ELSE " + selectedOriginalHash + " END"
+}
+
+func lengthPrefixedEmbeddingHashSQL(columns []string) string {
 	const partsPerColumn = 2 // length prefix, value
 
 	parts := make([]string, 0, partsPerColumn*len(columns))
@@ -148,7 +151,7 @@ func embeddingSourceHashSQL(kind models.EmbeddingInputKind) string {
 // writes the row.
 func (r *EmbeddingsRepository) Upsert(
 	ctx context.Context, feedbackRecordID uuid.UUID, model string, inputKind models.EmbeddingInputKind,
-	embedding []float32, stillCurrent func(fieldLabel, valueText, valueTextTranslated *string) bool,
+	embedding []float32, stillCurrent func(record *models.FeedbackRecord) bool,
 ) error {
 	if len(embedding) != models.EmbeddingVectorDimensions {
 		return fmt.Errorf("%w: got %d, want %d", ErrEmbeddingDimensionMismatch, len(embedding), models.EmbeddingVectorDimensions)
@@ -193,7 +196,7 @@ func (r *EmbeddingsRepository) Upsert(
 // since-changed content must not delete the vector a newer job wrote.
 func (r *EmbeddingsRepository) DeleteByFeedbackRecordAndModel(
 	ctx context.Context, feedbackRecordID uuid.UUID, model string,
-	stillCurrent func(fieldLabel, valueText, valueTextTranslated *string) bool,
+	stillCurrent func(record *models.FeedbackRecord) bool,
 ) error {
 	return withTenantWritePoolTx(ctx, r.db, nil, func(dbTx tenantWriteTx) error {
 		if _, err := lockFeedbackRecordTenantShared(ctx, dbTx, feedbackRecordID); err != nil {
@@ -222,7 +225,7 @@ func (r *EmbeddingsRepository) DeleteByFeedbackRecordAndModel(
 // NotFound when the record vanished mid-transaction, and nil (no-op) when stillCurrent is nil.
 func guardEmbeddingSourceCurrent(
 	ctx context.Context, dbTx tenantWriteTx, feedbackRecordID uuid.UUID,
-	stillCurrent func(fieldLabel, valueText, valueTextTranslated *string) bool,
+	stillCurrent func(record *models.FeedbackRecord) bool,
 ) error {
 	if stillCurrent == nil {
 		return nil
@@ -234,7 +237,7 @@ func guardEmbeddingSourceCurrent(
 		return fmt.Errorf("lock feedback record for embedding write: %w", err)
 	}
 
-	var fieldLabel, valueText, valueTextTranslated *string
+	var record models.FeedbackRecord
 
 	// FOR UPDATE row-locks the record until this write commits, so a concurrent PATCH Update
 	// (which does not take the per-record advisory lock) cannot change the content between this
@@ -242,8 +245,10 @@ func guardEmbeddingSourceCurrent(
 	// sibling guardValueTextCurrent. Crucial here: embeddings have no eager-clear or NULL-rows
 	// backfill, so a stale vector that lands last is otherwise permanent.
 	err := dbTx.QueryRow(ctx,
-		`SELECT field_label, value_text, value_text_translated FROM feedback_records WHERE id = $1 FOR UPDATE`, feedbackRecordID,
-	).Scan(&fieldLabel, &valueText, &valueTextTranslated)
+		`SELECT field_label, value_text, value_text_translated, source_type, field_type, metadata, tenant_id
+		 FROM feedback_records WHERE id = $1 FOR UPDATE`, feedbackRecordID,
+	).Scan(&record.FieldLabel, &record.ValueText, &record.ValueTextTranslated,
+		&record.SourceType, &record.FieldType, &record.Metadata, &record.TenantID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return huberrors.NewNotFoundError("feedback record", "feedback record not found")
@@ -252,7 +257,7 @@ func guardEmbeddingSourceCurrent(
 		return fmt.Errorf("read feedback record content for embedding write: %w", err)
 	}
 
-	if !stillCurrent(fieldLabel, valueText, valueTextTranslated) {
+	if !stillCurrent(&record) {
 		return huberrors.ErrEmbeddingSuperseded
 	}
 
@@ -421,7 +426,7 @@ func pendingEmbeddingsQuery(
 		  )` + tail, args
 }
 
-// ListPendingEmbeddingIDs returns up to limit records owed repair for model, deployment-wide and
+// ListPendingEmbeddingTargets returns up to limit records owed repair for model, deployment-wide and
 // oldest first (see pendingEmbeddingsQuery), for the repair sweep. Oldest first lets successive
 // sweeps advance through a backlog rather than reselecting whichever tenant is ingesting.
 //
@@ -434,10 +439,10 @@ func pendingEmbeddingsQuery(
 // replaced took ~185 ms), ~8 ms with a 1% backlog. A cheaper prefilter on updated_at is not safe:
 // an edit whose transaction started before a vector's write but committed after it carries the
 // older timestamp. Changing the access path requires production-scale query-plan evidence.
-func (r *EmbeddingsRepository) ListPendingEmbeddingIDs(
+func (r *EmbeddingsRepository) ListPendingEmbeddingTargets(
 	ctx context.Context, model string, inputKind models.EmbeddingInputKind, retryBefore time.Time, limit int,
-) ([]uuid.UUID, error) {
-	return r.listPendingEmbeddingIDs(ctx, PendingEmbeddingsFilter{
+) ([]models.EmbeddingTarget, error) {
+	return r.listPendingEmbeddingTargets(ctx, PendingEmbeddingsFilter{
 		Model: model, InputKind: inputKind, RetryBefore: retryBefore,
 	}, nil, "fr.collected_at, fr.id", limit)
 }
@@ -447,19 +452,19 @@ func (r *EmbeddingsRepository) ListPendingEmbeddingIDs(
 // passing the last id back as AfterID.
 func (r *EmbeddingsRepository) ListPendingEmbeddings(
 	ctx context.Context, filter PendingEmbeddingsFilter, limit int,
-) ([]uuid.UUID, error) {
-	return r.listPendingEmbeddingIDs(ctx, filter, nil, "fr.id", limit)
+) ([]models.EmbeddingTarget, error) {
+	return r.listPendingEmbeddingTargets(ctx, filter, nil, "fr.id", limit)
 }
 
 // ListTenantPendingEmbeddings is ListPendingEmbeddings for one tenant (a feedback directory).
 func (r *EmbeddingsRepository) ListTenantPendingEmbeddings(
 	ctx context.Context, tenantID string, filter PendingEmbeddingsFilter, limit int,
-) ([]uuid.UUID, error) {
+) ([]models.EmbeddingTarget, error) {
 	if tenantID == "" {
 		return nil, errEmbeddingBackfillTenantRequired
 	}
 
-	return r.listPendingEmbeddingIDs(ctx, filter, &tenantID, "fr.id", limit)
+	return r.listPendingEmbeddingTargets(ctx, filter, &tenantID, "fr.id", limit)
 }
 
 // CountPendingEmbeddings counts the records owed repair under filter across the deployment.
@@ -502,21 +507,21 @@ func (r *EmbeddingsRepository) EmbeddingIsCurrent(
 }
 
 //nolint:funcorder // scoped helpers stay with the public pending-set methods
-func (r *EmbeddingsRepository) listPendingEmbeddingIDs(
+func (r *EmbeddingsRepository) listPendingEmbeddingTargets(
 	ctx context.Context, filter PendingEmbeddingsFilter, tenantID *string, orderBy string, limit int,
-) ([]uuid.UUID, error) {
+) ([]models.EmbeddingTarget, error) {
 	if limit <= 0 {
-		return []uuid.UUID{}, nil
+		return []models.EmbeddingTarget{}, nil
 	}
 
-	query, args := pendingEmbeddingsQuery(filter, tenantID, "fr.id", orderBy, limit)
+	query, args := pendingEmbeddingsQuery(filter, tenantID, "fr.id, fr.tenant_id", orderBy, limit)
 
 	rows, err := r.db.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list pending embeddings: %w", err)
 	}
 
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	ids, err := pgx.CollectRows(rows, pgx.RowToStructByPos[models.EmbeddingTarget])
 	if err != nil {
 		return nil, fmt.Errorf("scan pending embeddings: %w", err)
 	}

@@ -2,15 +2,15 @@
 # Stage 1: Build
 # =============================================================================
 # TARGETOS/TARGETARCH are set by Docker Buildx for multi-platform builds (e.g. linux/arm64 on Mac M1).
-FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
+FROM golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS builder
 ARG TARGETOS=linux
 ARG TARGETARCH
 ARG GOOSE_VERSION=v3.30.0
 ARG RIVER_VERSION=v0.51.2
 ARG OTEL_VERSION=v1.47.0
 ARG GRPC_VERSION=v1.85.0
-ARG X_CRYPTO_VERSION=v0.58.0
-ARG X_NET_VERSION=v0.62.0
+ARG X_CRYPTO_VERSION=v0.60.0
+ARG X_NET_VERSION=v0.64.0
 ARG X_SYS_VERSION=v0.50.0
 ARG X_TEXT_VERSION=v0.44.0
 
@@ -44,7 +44,8 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -o /build/bin/hub-api ./cmd/api && \
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -o /build/bin/hub-worker ./cmd/worker && \
-    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -o /build/bin/backfill-embeddings ./cmd/backfill-embeddings
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -o /build/bin/backfill-embeddings ./cmd/backfill-embeddings && \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -o /build/bin/taxonomy-preflight ./cmd/taxonomy-preflight
 
 # =============================================================================
 # Stage 2: Runtime (default: hub-api)
@@ -69,6 +70,7 @@ WORKDIR /app
 COPY --from=builder /build/bin/hub-api /app/hub-api
 COPY --from=builder /build/bin/hub-worker /app/hub-worker
 COPY --from=builder /build/bin/backfill-embeddings /app/backfill-embeddings
+COPY --from=builder /build/bin/taxonomy-preflight /app/taxonomy-preflight
 COPY --from=builder /go/bin/goose /usr/local/bin/goose
 COPY --from=builder /go/bin/river /usr/local/bin/river
 

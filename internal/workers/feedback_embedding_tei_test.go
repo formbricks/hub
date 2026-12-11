@@ -119,6 +119,8 @@ func TestFeedbackEmbeddingWorkerTEILengthErrorIsolatesValidPeers(t *testing.T) {
 		group.Go(func() {
 			worker := NewFeedbackEmbeddingWorkerWithOptions(services[i], batcher, "", nil,
 				time.Minute, failures[i], nil, 0, nil)
+			worker.SetTaxonomyOrganizationPolicy(func(context.Context, string) (bool, error) { return true, nil })
+
 			job := taxonomyEmbeddingJob(1)
 			job.Args.FeedbackRecordID = services[i].record.ID
 			errs[i] = worker.Work(context.Background(), job)

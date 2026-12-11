@@ -30,17 +30,19 @@ type TaxonomyInternalService interface {
 
 // TaxonomyInternalHandler hosts internal taxonomy service endpoints.
 type TaxonomyInternalHandler struct {
-	service TaxonomyInternalService
+	service    TaxonomyInternalService
+	embeddings TaxonomyEmbeddingService
+}
+
+// TaxonomyInternalHandlerDependencies names the internal services explicitly.
+type TaxonomyInternalHandlerDependencies struct {
+	Service    TaxonomyInternalService
+	Embeddings TaxonomyEmbeddingService
 }
 
 // NewTaxonomyInternalHandler creates a taxonomy internal handler.
-func NewTaxonomyInternalHandler(services ...TaxonomyInternalService) *TaxonomyInternalHandler {
-	var service TaxonomyInternalService
-	if len(services) > 0 {
-		service = services[0]
-	}
-
-	return &TaxonomyInternalHandler{service: service}
+func NewTaxonomyInternalHandler(dependencies TaxonomyInternalHandlerDependencies) *TaxonomyInternalHandler {
+	return &TaxonomyInternalHandler{service: dependencies.Service, embeddings: dependencies.Embeddings}
 }
 
 // AuthCheck returns success after middleware.Auth enforces the internal Hub API token.

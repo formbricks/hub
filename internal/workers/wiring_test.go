@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/riverqueue/river"
 
 	"github.com/formbricks/hub/internal/config"
@@ -41,6 +42,18 @@ type stubEmbeddingReconcileSweeper struct{}
 func (stubEmbeddingReconcileSweeper) Sweep(context.Context) (service.EmbeddingReconcileResult, error) {
 	return service.EmbeddingReconcileResult{}, nil
 }
+
+type stubTaxonomyBatchProcessor struct{}
+
+func (stubTaxonomyBatchProcessor) ProcessBatch(context.Context, string, uuid.UUID) (bool, error) {
+	return true, nil
+}
+
+type stubTaxonomyJobDispatcher struct{}
+
+func (stubTaxonomyJobDispatcher) DispatchTenant(context.Context, string) (int, error) { return 0, nil }
+
+func (stubTaxonomyJobDispatcher) Sweep(context.Context) (int, error) { return 0, nil }
 
 // kindProbe re-registers a job kind to observe whether it is already registered.
 // river.AddWorkerSafely errors only on a duplicate kind, and *river.Workers exposes no way to
@@ -96,6 +109,8 @@ func fullRiverDeps() RiverDeps {
 
 		FeedbackRecordsPurgeService: stubFeedbackRecordsPurgeService{},
 		ReconcileSweeper:            stubReconcileSweeper{},
+		TaxonomyBatchProcessor:      stubTaxonomyBatchProcessor{},
+		TaxonomyJobDispatcher:       stubTaxonomyJobDispatcher{},
 	}
 }
 
@@ -144,7 +159,10 @@ func TestNewRiverWorkersAndQueuesCoversEveryJobKind(t *testing.T) {
 	assertKindRegistered[service.EmbeddingReconcileArgs](t, workerBundle, true)
 	assertKindRegistered[service.EnrichmentReconcileArgs](t, workerBundle, true)
 
-	const probedKinds = 9
+	assertKindRegistered[service.TaxonomyClassificationArgs](t, workerBundle, true)
+	assertKindRegistered[service.TaxonomyDispatchArgs](t, workerBundle, true)
+
+	const probedKinds = 11
 	if got := len(service.JobKindSpecs()); got != probedKinds {
 		t.Fatalf("JobKindSpecs has %d kinds but %d are probed above — add a probe for the new kind "+
 			"and register a worker for it in NewRiverWorkersAndQueues", got, probedKinds)

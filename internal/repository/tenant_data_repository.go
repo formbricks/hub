@@ -375,6 +375,8 @@ func deleteTenantDataInTx(
 	// the Hub (including a signing_key that reads never return), and tenant_settings holds
 	// enrichment opt-outs that silently revert to "enabled" once the row is gone. Both are
 	// appropriate to drop when a tenant is being deprovisioned, and only then.
+	// Applied business context is configuration too; the erasure fence prevents an in-flight
+	// context sender from recreating it after deprovision finishes.
 	webhooksTag, err := exec.Exec(ctx, `
 		DELETE FROM webhooks
 		WHERE tenant_id = $1`, tenantID)
@@ -387,6 +389,17 @@ func deleteTenantDataInTx(
 		DELETE FROM tenant_settings
 		WHERE tenant_id = $1`, tenantID); err != nil {
 		return nil, fmt.Errorf("delete tenant settings: %w", err)
+	}
+
+	// The exclusive tenant-write lock covers both the content deletion and its durable fence.
+	// A concurrent context delivery either commits before this erasure or observes the fence afterward.
+	if _, err = exec.Exec(ctx, `INSERT INTO taxonomy_context_erasure_fences(tenant_id) VALUES($1)
+ ON CONFLICT(tenant_id) DO NOTHING`, tenantID); err != nil {
+		return nil, fmt.Errorf("fence deprovisioned tenant context: %w", err)
+	}
+
+	if _, err = exec.Exec(ctx, `DELETE FROM taxonomy_applied_contexts WHERE tenant_id=$1`, tenantID); err != nil {
+		return nil, fmt.Errorf("delete tenant business context: %w", err)
 	}
 
 	return &models.TenantDataDeleteCounts{

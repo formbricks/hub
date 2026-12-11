@@ -331,8 +331,8 @@ func TestCountEnrichmentBacklogAggregateIfLeader(t *testing.T) {
 	counts, isLeader, err := leaderOne.CountIfLeader(ctx, "", taxonomyModel)
 	require.NoError(t, err)
 	require.True(t, isLeader)
-	assert.Equal(t, before.TaxonomyEmbeddingPending+2, counts.TaxonomyEmbeddingPending,
-		"every non-blank record the live taxonomy path embeds, text or categorical, is backlog; blank ones are not")
+	assert.Equal(t, before.TaxonomyEmbeddingPending+1, counts.TaxonomyEmbeddingPending,
+		"only the declared original text mapping is taxonomy backlog; categorical labels and blank originals are excluded")
 
 	// Prove the leader returns the real aggregate, not a zero value.
 	want, err := repository.NewEnrichmentStatusRepository(dbLeader).CountEnrichmentBacklogAggregate(ctx, "")

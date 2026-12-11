@@ -78,11 +78,26 @@ type mockEmbeddingService struct {
 	currentErr      error // EmbeddingIsCurrent error
 	// stillCurrent is the supersession guard the worker passed to SetEmbedding, kept so a test can
 	// ask it directly whether a given content is still current.
-	stillCurrent func(fieldLabel, valueText, valueTextTranslated *string) bool
+	stillCurrent func(record *models.FeedbackRecord) bool
 }
 
 func (m *mockEmbeddingService) GetFeedbackRecord(_ context.Context, _ uuid.UUID) (*models.FeedbackRecord, error) {
 	return m.record, m.getErr
+}
+
+func (m *mockEmbeddingService) GetFeedbackRecordForTenant(
+	ctx context.Context, id uuid.UUID, tenantID string,
+) (*models.FeedbackRecord, error) {
+	record, err := m.GetFeedbackRecord(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+
+	if record == nil || record.TenantID != tenantID {
+		return nil, huberrors.NewNotFoundError("feedback_record", "not found")
+	}
+
+	return record, nil
 }
 
 func (m *mockEmbeddingService) EmbeddingIsCurrent(
@@ -93,7 +108,7 @@ func (m *mockEmbeddingService) EmbeddingIsCurrent(
 
 func (m *mockEmbeddingService) SetEmbedding(
 	_ context.Context, _ uuid.UUID, _ string, inputKind models.EmbeddingInputKind, embedding []float32,
-	stillCurrent func(fieldLabel, valueText, valueTextTranslated *string) bool,
+	stillCurrent func(record *models.FeedbackRecord) bool,
 ) error {
 	m.setCalls++
 	m.setInputKind = inputKind
@@ -200,9 +215,11 @@ func TestFeedbackEmbeddingWorkerRecordsFailures(t *testing.T) {
 			&mockEmbeddingClient{err: errors.New("provider unavailable")},
 			"", nil, time.Minute, failures, nil, 0, nil)
 
+		worker.SetTaxonomyOrganizationPolicy(func(context.Context, string) (bool, error) { return true, nil })
 		require.Error(t, worker.Work(context.Background(), taxonomyEmbeddingJob(1)))
 		assert.Empty(t, failures.calls)
 
+		worker.SetTaxonomyOrganizationPolicy(func(context.Context, string) (bool, error) { return true, nil })
 		require.Error(t, worker.Work(context.Background(), taxonomyEmbeddingJob(5)))
 		require.Len(t, failures.calls, 1)
 		failure := failures.calls[0]
@@ -225,6 +242,7 @@ func TestFeedbackEmbeddingWorkerRecordsFailures(t *testing.T) {
 				huberrors.TerminalReasonContentFilter, errors.New("blocked"))},
 			"", nil, time.Minute, failures, nil, 0, nil)
 
+		worker.SetTaxonomyOrganizationPolicy(func(context.Context, string) (bool, error) { return true, nil })
 		err := worker.Work(context.Background(), taxonomyEmbeddingJob(1))
 
 		var cancelErr *river.JobCancelError
@@ -242,6 +260,7 @@ func TestFeedbackEmbeddingWorkerRecordsFailures(t *testing.T) {
 			&mockEmbeddingClient{embedding: []float32{0.1}},
 			"", nil, time.Minute, failures, nil, 0, nil)
 
+		worker.SetTaxonomyOrganizationPolicy(func(context.Context, string) (bool, error) { return true, nil })
 		require.Error(t, worker.Work(context.Background(), taxonomyEmbeddingJob(5)))
 		require.Len(t, failures.calls, 1)
 		assert.False(t, failures.calls[0].Terminal)
@@ -376,6 +395,8 @@ func TestFeedbackEmbeddingWorker_Work_TaxonomyInputUsesTranslatedText(t *testing
 	worker := NewFeedbackEmbeddingWorker(svc, client, "", nil)
 	job := embeddingJob()
 	job.Args.InputKind = models.EmbeddingInputKindTaxonomyTranslated
+
+	worker.SetTaxonomyOrganizationPolicy(func(context.Context, string) (bool, error) { return true, nil })
 
 	if err := worker.Work(context.Background(), job); err != nil {
 		t.Fatalf("Work() error = %v, want nil", err)
@@ -542,14 +563,15 @@ func TestFeedbackEmbeddingWorker_SupersessionGuardUsesTheCappedText(t *testing.T
 	require.NoError(t, worker.Work(context.Background(), embeddingJob()))
 	require.NotNil(t, svc.stillCurrent, "the write must be guarded against content churn")
 
-	assert.True(t, svc.stillCurrent(record.FieldLabel, &text, nil), "unchanged text is still current")
+	assert.True(t, svc.stillCurrent(&models.FeedbackRecord{FieldLabel: record.FieldLabel, ValueText: &text}),
+		"unchanged text is still current")
 
 	changedTail := head + "different tail"
-	assert.True(t, svc.stillCurrent(record.FieldLabel, &changedTail, nil),
+	assert.True(t, svc.stillCurrent(&models.FeedbackRecord{FieldLabel: record.FieldLabel, ValueText: &changedTail}),
 		"a change past the cap cannot change the vector")
 
 	changedHead := strings.Repeat("b", 100) + "tail"
-	assert.False(t, svc.stillCurrent(record.FieldLabel, &changedHead, nil),
+	assert.False(t, svc.stillCurrent(&models.FeedbackRecord{FieldLabel: record.FieldLabel, ValueText: &changedHead}),
 		"a change inside the capped prefix supersedes it")
 }
 

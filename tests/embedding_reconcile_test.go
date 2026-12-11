@@ -73,10 +73,12 @@ func testListPendingEmbeddingIDsAppliesFailureAndJobRules(t *testing.T, fieldTyp
 		err := db.QueryRow(ctx, `
 			INSERT INTO feedback_records (
 				source_type, source_id, field_id, field_label, field_type,
-				value_text, value_text_translated, tenant_id, submission_id, collected_at
+				value_text, value_text_translated, tenant_id, submission_id, collected_at, metadata
 			)
 			VALUES ('formbricks', $1, 'feedback', 'Feedback', $6::field_type_enum,
-			        $2, $3, $4, $5, '-infinity'::timestamptz)
+			        $2, $3, $4, $5, '-infinity'::timestamptz,
+			        CASE WHEN $6 = 'categorical' THEN
+		        '{"question_type":"multipleChoiceSingle","answer_origin":"write_in"}'::jsonb ELSE '{}'::jsonb END)
 			RETURNING id, tenant_id, updated_at`,
 			"source-"+label, valueText, valueTextTranslated, tenantID, "submission-"+uuid.NewString(), string(fieldType),
 		).Scan(&record.ID, &record.TenantID, &record.UpdatedAt)
@@ -152,9 +154,11 @@ func testListPendingEmbeddingIDsAppliesFailureAndJobRules(t *testing.T, fieldTyp
 	// This repository is shared by local integration runs, and a unique model makes every existing
 	// fixture look missing. The fixture timestamps sort first so the assertion does not depend on a
 	// database-wide inspection limit; bounded production top-up is asserted in the service unit test.
-	ids, err := embeddingsRepo.ListPendingEmbeddingIDs(
+	idsTargets, err := embeddingsRepo.ListPendingEmbeddingTargets(
 		ctx, model, models.EmbeddingInputKindTaxonomyTranslated, time.Now().Add(-15*time.Minute), 1_000)
 	require.NoError(t, err)
+
+	ids := embeddingTargetIDs(idsTargets)
 
 	got := make(map[uuid.UUID]struct{}, len(ids))
 	for _, id := range ids {

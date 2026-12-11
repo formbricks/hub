@@ -56,6 +56,8 @@ func JobKindSpecs() []JobKindSpec {
 		{Args: FeedbackRecordsPurgeArgs{}, Queue: FeedbackRecordsPurgeQueueName},
 		{Args: EmbeddingReconcileArgs{}, Queue: EmbeddingReconcileQueueName},
 		{Args: EnrichmentReconcileArgs{}, Queue: EnrichmentReconcileQueueName},
+		{Args: TaxonomyClassificationArgs{}, Queue: TaxonomyClassificationQueueName},
+		{Args: TaxonomyDispatchArgs{}, Queue: TaxonomyDispatchQueueName},
 	}
 }
 

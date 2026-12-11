@@ -1,0 +1,169 @@
+---
+title: Taxonomy processing windows
+description: Bound discovery and classification work and explicitly resume unfinished frozen inputs.
+---
+
+Taxonomy jobs preserve completed discovery and classification checkpoints. A deployment processing
+window limits compute admissions and active compute time. Reaching either limit pauses unfinished
+work with `state: incomplete` and `reason: processing_budget`; the last published tree stays available.
+An exactly completed job can publish at its limit. Empty finalization, including erased remaining
+inputs, consumes no compute allowance. Provider failures remain failures rather than unmatched answers.
+
+## Configure API and worker together
+
+Set the same values on **hub-api and hub-worker**, or use the shared Helm `config.data` entries:
+
+| Variable                                 | Default | Supported range |
+| ---------------------------------------- | ------- | --------------- |
+| `TAXONOMY_PROCESSING_MAX_BATCHES`        | `1000`  | `1`–`100000`    |
+| `TAXONOMY_PROCESSING_MAX_ACTIVE_SECONDS` | `1800`  | `1`–`86400`     |
+
+Unset values use defaults. Explicit zero, negative or excessive values fail startup. Admission freezes
+the limits on each job; changing deployment settings does not change its current window. These
+settings cover initial generation, Refresh, incoming and weekly work, and private Start over/catch-up.
+
+One admission is one nonempty external discovery or classification HTTP batch, including interrupted
+attempts. It is reserved before calling compute. Inputs remain bounded to 32 original answers per
+batch, with provider/chunk limits enforced independently. A batch admitted before the time limit can
+finish and checkpoint afterward, so active time may exceed the allowance by one bounded in-flight
+batch. The fenced lease lasts 180 seconds. Normal completion charges elapsed admission-to-checkpoint
+time, rounded up to milliseconds and capped at 180 seconds. Recovery of an expired admitted lease
+conservatively charges 180 seconds; token fencing prevents double charging. Unadmitted leases cost zero.
+
+These counters measure compute admissions and time, not provider tokens, currency or a throughput
+guarantee. Measure actual usage, model quality and latency with the intended provider and workload.
+
+## Read progress and resume
+
+`GET /v1/taxonomy/jobs/{job_id}?tenant_id=DATASET_ID` returns the frozen cutoff, phase, original-answer
+coverage and `budget`: current limits, current/lifetime admitted batches and active milliseconds, and
+`resume_count`. Discovery coverage and classification coverage are separate; neither counts topic links.
+
+After reviewing a processing-budget pause or a failed Refresh/incoming/weekly job, an application-authorized manager can request:
+
+```http
+POST /v1/taxonomy/jobs/00000000-0000-4000-8000-000000000001/resume
+Authorization: Bearer YOUR_HUB_API_KEY
+Content-Type: application/json
+
+{
+  "tenant_id": "example-dataset",
+  "actor_id": "user:example-manager",
+  "expected_revision": 1,
+  "mutation_id": "00000000-0000-4000-8000-000000000002"
+}
+```
+
+The `202` response is the bare job object. Resume grants one new window using the receiving API's
+current deployment limits. It keeps the same job, cutoff, frozen input roster, context and
+completed checkpoints. A budget pause preserves attempts; recovering a failed live-tree job resets
+only failed/incomplete input attempts. Initial and private generation failures use their existing lifecycle recovery. Only unfinished inputs run. Lifetime counters remain; current-window counters
+reset. Reuse the mutation UUID for an identical lost-response retry: it returns current progress without
+granting another window. Another actor, target or payload with the same UUID conflicts. Receipts share
+the job's 10,000-request limit; capacity refusal rolls back the whole grant.
+
+Resume rechecks tree, applied context and frozen source versions under the dataset lock. Changed
+snapshots become stale and return `409`; review the current tree and start fresh work. Deleted inputs
+stay deleted. A failed Knowledge Graph delivery leaves the last applied context intact and does not
+prevent Resume. Concurrent requests serialize. Tenant-scoped lookup prevents foreign job access.
+
+Private Start over jobs remain private: the Formbricks public API/MCP must refuse their job IDs. The
+application's organization-authorized draft lifecycle owns their Resume, Apply and Discard controls.
+Paused draft generation remains building; paused catch-up remains applying with the live tree intact.
+Discard cancels it and fences later Resume/results.
+
+Returned transport, 429/5xx and retrieval outages do not consume semantic record attempts. They still
+charge compute admissions and elapsed time. Consecutive unavailable batches back off for 30, 60, 120,
+240 and then 480 seconds; River snoozes without consuming queue failure attempts. Invalid output and
+invalid evidence retain the five-attempt bound. Interrupted calls retain conservative lease recovery.
+
+## Recovery and backpressure
+
+River recovery inventories queued/running jobs. It never automatically grants a paused window. A
+fresh Refresh for the same frozen snapshot coalesces with paused work. Incoming and weekly schedulers
+defer unchanged paused snapshots, including when later answers arrive outside the frozen cohort.
+Changed tree, applied context or existing source versions can invalidate the old snapshot and permit
+new work. Deferred datasets do not occupy the oldest 500 inventory slots indefinitely.
+
+Apply migrations 047–049 before admitting processing windows. Downgrade 047 refuses while queued,
+running or processing-budget incomplete jobs remain; drain or explicitly invalidate them first.
+
+See [Taxonomy](/core-concepts/taxonomy) for preservation, eligibility and publication semantics.
+
+
+## Automation settings comparisons
+
+Read `GET /v1/tenants/{tenant_id}/settings` before changing `taxonomy_automation_enabled`.
+Send the exact returned `updated_at` as `taxonomy_automation_expected_updated_at`, including
+`null` when no settings row exists. Preserve fractional timestamp precision. The comparison
+is checked atomically with the write; a stale comparison returns HTTP 409 (`conflict`) and
+changes no settings. Reload and review before trying again. Any settings write invalidates
+an earlier comparison; this is independent of tree curation revisions.
+
+For compatibility, an ordinary PUT that omits both automation members preserves the existing
+policy while replacing the regular enrichment settings. A PATCH that omits automation also
+preserves it. Explicitly resetting automation with PATCH null requires the same comparison.
+Deploy this Hub support before the Formbricks comparison adapter. Existing settings data
+already includes `updated_at`; no data migration is needed for the comparison field.
+
+## Upgrade preflight and older histories
+
+Apply all migrations through 052, then inspect each active directory tree before enabling the new
+API and workers. From a checkout with the target database configured, build and run:
+
+```sh
+make build-taxonomy-preflight
+./bin/taxonomy-preflight -tenant-id DATASET_ID -run-id REVIEWED_ACTIVE_RUN_UUID
+```
+
+The release image includes the same utility at `/app/taxonomy-preflight`. Find the identities with
+`SELECT tenant_id, run_id FROM taxonomy_active_runs WHERE scope_type='directory';`. Inspect all source
+imports in each dataset together; field-scoped runs remain on their legacy path. Recheck after older
+writers stop, since their later removal events invalidate adoption readiness.
+
+The command rehearses the exact history adoption and vocabulary checks under the dataset lock,
+then rolls back its savepoint on both success and refusal. It does not retain exclusions, retire
+nodes, change revisions or invoke a provider. JSON output contains only `run_id`, `ready` and
+`remediation`. Exit 0 means the stored vocabulary fits upgrade processing limits; exit 2 means
+`reviewed_start_over` is required; exit 1 means the selected identity, migrations or database need
+attention. This checks stored processing limits, not provider quality, throughput or deployment health.
+
+Older histories can exceed today's 100,000 entries, 8 MiB stored text, 10,000 discovery concepts,
+1,000 aliases per topic, individual label bounds or aggregate encoded transport capacity. Reads retain
+those histories. Curation and admission can refuse until a supported replacement is reviewed; increasing
+worker quotas does not remove a transport limit. Never trim historical arrays, events or exclusions,
+mark failed adoption complete, or automatically delete old trees to bypass this refusal.
+
+Use the application's **Start over** action to build a private replacement from the eligible originals.
+This path does not require adopting the old removal history. Review the draft and explicitly Apply it;
+the prior live tree and assignments stay available until catch-up and atomic publication succeed.
+Start over starts the new lifetime the user approved, so its removal history starts empty. The prior
+run, labels, events and original feedback remain stored. Run preflight again against the new live run,
+then enable automation only after the remaining rollout checks pass. Discarding or failing the draft
+keeps the prior live tree intact. Preserve a backup before feature use and follow the guarded rollback
+instructions in [Taxonomy](/core-concepts/taxonomy#enabling-taxonomy).
+
+
+## Organization AI opt-in
+
+Formbricks' organization AI switch gates initial generation, Refresh, Start over, Apply, Resume and
+new automation. Existing trees, assignments, manual labels and the dataset's automation preference
+survive disabling AI. Reading, editing labels, discarding a draft and turning automation off stay available.
+
+Before each discovery or classification batch reserves work, `hub-worker` reads the current organization
+switch and Topic entitlement from the owning Formbricks instance. This is independent of Knowledge Graph
+context delivery: a failed graph sync still uses the last successfully applied context.
+
+Configure both before starting the upgraded worker:
+
+- `TAXONOMY_ORGANIZATION_POLICY_URL`: the internal Formbricks URL ending in `/api/v1/hub/taxonomy-policy`.
+- `TAXONOMY_ORGANIZATION_POLICY_TOKEN`: a dedicated shared secret, supplied as a secret to Formbricks and Hub.
+
+Deploy the Formbricks callback first; verify authenticated enabled/disabled tenant responses, then deploy
+Hub with the URL and matching secret. Missing configuration refuses worker startup. The five-second
+callback fails closed on network errors, malformed data, redirects, unknown datasets or lost entitlement.
+It is never cached. An organization policy pause snoozes durable jobs for thirty seconds without claiming
+inputs, spending compute allowances or consuming River failure attempts. Enabling AI resumes those same
+jobs automatically; ordinary snapshot freshness guards still apply. A batch admitted before the switch
+changes can finish; no subsequent batch starts while AI is off. Monitor the worker's policy-pause logs
+and the Formbricks callback's availability when work remains queued despite an enabled organization.

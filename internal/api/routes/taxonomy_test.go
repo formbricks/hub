@@ -55,7 +55,9 @@ func TestPublicTaxonomyRoutesMatchOpenAPI(t *testing.T) {
 	openAPIRoutes := make(map[string]struct{})
 
 	for path, pathItem := range document.Paths {
-		if !strings.HasPrefix(path, "/v1/taxonomy") && path != "/v1/feedback-records/{id}/taxonomy" {
+		recordTaxonomy := path == "/v1/feedback-records/{id}/taxonomy" ||
+			strings.HasPrefix(path, "/v1/feedback-records/{id}/taxonomy/")
+		if !strings.HasPrefix(path, "/v1/taxonomy") && !recordTaxonomy {
 			continue
 		}
 

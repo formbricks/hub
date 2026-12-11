@@ -110,6 +110,7 @@ func (b *EmbeddingJobBuilder) jobFor(event Event) (river.InsertManyParams, bool)
 	return river.InsertManyParams{
 		Args: FeedbackEmbeddingArgs{
 			FeedbackRecordID: record.ID,
+			TenantID:         record.TenantID,
 			EventID:          event.ID,
 			Model:            b.model,
 			InputKind:        b.inputKind,
@@ -120,9 +121,8 @@ func (b *EmbeddingJobBuilder) jobFor(event Event) (river.InsertManyParams, bool)
 }
 
 // owesCreate reports whether a record created with this label and text owes this model a job.
-func (b *EmbeddingJobBuilder) owesCreate(fieldLabel, valueText *string) bool {
-	input, _ := BuildEmbeddingInputFromValues(fieldLabel, valueText, nil, b.inputKind, b.docPrefix,
-		TextCap{MaxBytes: b.maxInputBytes})
+func (b *EmbeddingJobBuilder) owesCreate(record *models.FeedbackRecord) bool {
+	input, _ := BuildEmbeddingInputForKind(record, b.inputKind, b.docPrefix, TextCap{MaxBytes: b.maxInputBytes})
 
 	return input != ""
 }
@@ -130,7 +130,7 @@ func (b *EmbeddingJobBuilder) owesCreate(fieldLabel, valueText *string) bool {
 // translationJob returns the taxonomy re-embed a translation write owes, or false for a model
 // whose input does not read the translation. The record's content is read by the worker; the
 // fixed hash keeps the args shape the translation path has always used.
-func (b *EmbeddingJobBuilder) translationJob(feedbackRecordID uuid.UUID) (river.InsertManyParams, bool) {
+func (b *EmbeddingJobBuilder) translationJob(feedbackRecordID uuid.UUID, tenantID string) (river.InsertManyParams, bool) {
 	if !b.inputKind.ReadsTranslation() {
 		return river.InsertManyParams{}, false
 	}
@@ -138,6 +138,7 @@ func (b *EmbeddingJobBuilder) translationJob(feedbackRecordID uuid.UUID) (river.
 	return river.InsertManyParams{
 		Args: FeedbackEmbeddingArgs{
 			FeedbackRecordID: feedbackRecordID,
+			TenantID:         tenantID,
 			Model:            b.model,
 			InputKind:        b.inputKind,
 			ValueTextHash:    ValueTextHashTranslation,
@@ -176,7 +177,8 @@ func (b *EmbeddingJobBuilder) hasEmbeddingRelevantChange(changedFields []string)
 		return true
 	}
 
-	return b.inputKind.ReadsTranslation() && slices.Contains(changedFields, "language")
+	return b.inputKind.ReadsTranslation() && (slices.Contains(changedFields, "language") ||
+		slices.Contains(changedFields, "metadata") || slices.Contains(changedFields, "field_type"))
 }
 
 func recordIDFromEventData(data any) uuid.UUID {
@@ -218,8 +220,22 @@ func BuildEmbeddingInputForKind(
 		return "", false
 	}
 
+	valueText := record.ValueText
+
+	translation := record.ValueTextTranslated
+	if kind.ReadsTranslation() {
+		valueText = record.TaxonomyAnswerText()
+		if valueText == nil {
+			return "", false
+		}
+		// Translation describes value_text, which may be a different source from ranking Other.
+		if record.ValueText == nil || *valueText != *record.ValueText {
+			translation = nil
+		}
+	}
+
 	return BuildEmbeddingInputFromValues(
-		record.FieldLabel, record.ValueText, record.ValueTextTranslated, kind, prefix, inputCap)
+		record.FieldLabel, valueText, translation, kind, prefix, inputCap)
 }
 
 // BuildEmbeddingInputFromValues prepares text for vector embedding from raw record values.

@@ -563,6 +563,7 @@ func TestTaxonomyAPI_CreateRun(t *testing.T) {
 		scope := uniqueTaxonomyScope("tax-api-create-no-embeddings")
 		cleanupTaxonomyTenant(ctx, t, harness.db, scope.TenantID)
 		insertScopeFeedbackRecord(ctx, t, harness.db, scope)
+		insertScopeFeedbackRecord(ctx, t, harness.db, scope)
 
 		body := models.CreateTaxonomyRunRequest{TaxonomyScope: scope}
 		problem := requestTaxonomyProblem(ctx, t, http.MethodPost, runsURL, harness.apiKey, body,
@@ -652,10 +653,10 @@ func TestTaxonomyAPI_CreateRun(t *testing.T) {
 	})
 }
 
-// TestTaxonomyAPI_ServiceAvailability locks in the documented 503 contracts when Hub
-// embeddings or the external taxonomy compute service are not configured.
+// TestTaxonomyAPI_ServiceAvailability keeps counts independent of embedding configuration,
+// while legacy embedding input and external compute retain their availability guards.
 func TestTaxonomyAPI_ServiceAvailability(t *testing.T) {
-	t.Run("missing embedding model rejects public and internal input endpoints", func(t *testing.T) {
+	t.Run("missing embedding model permits counts but rejects legacy internal input", func(t *testing.T) {
 		harness := setupTaxonomyAPIServer(t, withTaxonomyEmbeddingModel(""))
 		ctx := context.Background()
 		scope := uniqueTaxonomyScope("tax-api-unconfigured-embeddings")
@@ -666,8 +667,10 @@ func TestTaxonomyAPI_ServiceAvailability(t *testing.T) {
 			"/v1/taxonomy/fields",
 			url.Values{"tenant_id": {scope.TenantID}},
 		)
-		requestTaxonomyProblem(ctx, t, http.MethodGet, fieldsURL, harness.apiKey, nil,
-			http.StatusServiceUnavailable, response.CodeServiceUnavailable, response.ProblemTypeServiceUnavailable)
+
+		var fields models.TaxonomyFieldsResponse
+		requestTaxonomyJSON(ctx, t, http.MethodGet, fieldsURL, harness.apiKey, nil, http.StatusOK, &fields)
+		require.Empty(t, fields.Data)
 
 		inputURL := harness.server.URL + "/internal/v1/taxonomy/runs/" + runID.String() + "/input"
 		requestTaxonomyProblem(ctx, t, http.MethodGet, inputURL, harness.internalToken, nil,
@@ -858,7 +861,7 @@ func TestTaxonomyAPI_InternalServiceEndpoints(t *testing.T) {
 		assert.Equal(t, original, input.Records[0].ValueText)
 	})
 
-	t.Run("run input includes translated-only records", func(t *testing.T) {
+	t.Run("run input excludes translations without an original answer", func(t *testing.T) {
 		scope := uniqueTaxonomyScope("tax-internal-translated-only-input")
 		cleanupTaxonomyTenant(ctx, t, harness.db, scope.TenantID)
 
@@ -884,16 +887,15 @@ func TestTaxonomyAPI_InternalServiceEndpoints(t *testing.T) {
 
 		recordCount, embeddingCount, _, err := harness.repo.CountScopeInput(ctx, scope, taxonomyEmbeddingModel)
 		require.NoError(t, err)
-		assert.Equal(t, 1, recordCount)
-		assert.Equal(t, 1, embeddingCount)
+		assert.Zero(t, recordCount)
+		assert.Zero(t, embeddingCount)
 
 		runID := startRunForScope(ctx, t, harness, scope)
 		inputURL := harness.server.URL + "/internal/v1/taxonomy/runs/" + runID.String() + "/input"
 
 		var input models.TaxonomyRunInputResponse
 		requestTaxonomyJSON(ctx, t, http.MethodGet, inputURL, harness.internalToken, nil, http.StatusOK, &input)
-		require.Len(t, input.Records, 1)
-		assert.Equal(t, translated, input.Records[0].ValueText)
+		require.Empty(t, input.Records)
 	})
 
 	t.Run("directory run input spans sources and fields", func(t *testing.T) {

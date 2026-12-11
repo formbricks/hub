@@ -112,7 +112,20 @@ func TestPurgeFeedbackRecordsByTenant(t *testing.T) {
 		SourceID:   "survey-1",
 		FieldID:    "field-1",
 	}
+
 	otherIDs := seedTaxonomyGraph(ctx, t, db, otherScope)
+	for _, row := range []struct {
+		tenant     string
+		run, topic uuid.UUID
+	}{
+		{tenantID, ids.RunID, ids.LeafID},
+		{otherTenantID, otherIDs.RunID, otherIDs.LeafID},
+	} {
+		_, err := db.Exec(ctx, `INSERT INTO taxonomy_topic_exclusions(tenant_id,run_id,topic_id,label,label_hash)
+			VALUES ($1,$2,$3,'rejected label',encode(sha256(convert_to('rejected label','UTF8')),'hex'))`, row.tenant, row.run, row.topic)
+		require.NoError(t, err)
+	}
+
 	seedPurgeEmbedding(ctx, t, db, otherIDs.FeedbackRecordID)
 	insertFailureMarker(t, db, otherIDs.FeedbackRecordID, otherTenantID, "sentiment", true, "refusal")
 
@@ -154,8 +167,8 @@ func TestPurgeFeedbackRecordsByTenant(t *testing.T) {
 	})
 
 	// The failure markers carry a tenant_id, so one surviving its records is tenant-scoped data
-	// left behind — a retention problem rather than untidiness. They are the only derived table
-	// this purge leaves to ON DELETE CASCADE, and a cascade reports nothing, so it is invisible
+	// left behind — a retention problem rather than untidiness. Like retired topic vocabulary,
+	// this purge leaves them to ON DELETE CASCADE, and a cascade reports nothing, so it is invisible
 	// unless something looks. Counted by record and as orphans: drop the foreign key and the rows
 	// survive with no record to join to, which the by-record count alone would read as success.
 	t.Run("removes the enrichment failure markers by cascade", func(t *testing.T) {
@@ -182,6 +195,8 @@ func TestPurgeFeedbackRecordsByTenant(t *testing.T) {
 			`SELECT count(*) FROM taxonomy_active_runs WHERE tenant_id = $1`, tenantID))
 		assert.Zero(t, countRows(ctx, t, db,
 			`SELECT count(*) FROM taxonomy_node_events WHERE tenant_id = $1`, tenantID))
+		assert.Zero(t, countRows(ctx, t, db,
+			`SELECT count(*) FROM taxonomy_topic_exclusions WHERE tenant_id = $1`, tenantID))
 	})
 
 	// The line between this purge and the offboarding one. Webhooks are integrator-configured
@@ -208,6 +223,8 @@ func TestPurgeFeedbackRecordsByTenant(t *testing.T) {
 			`SELECT count(*) FROM taxonomy_runs WHERE id = $1`, otherIDs.RunID))
 		assert.Equal(t, 3, countRows(ctx, t, db,
 			`SELECT count(*) FROM taxonomy_nodes WHERE run_id = $1`, otherIDs.RunID))
+		assert.Equal(t, 1, countRows(ctx, t, db,
+			`SELECT count(*) FROM taxonomy_topic_exclusions WHERE tenant_id = $1`, otherTenantID))
 		assert.Equal(t, 1, countRows(ctx, t, db,
 			`SELECT count(*) FROM feedback_record_enrichment_failures WHERE feedback_record_id = $1`,
 			otherIDs.FeedbackRecordID))

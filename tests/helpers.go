@@ -5,9 +5,11 @@ import (
 	"context"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/formbricks/hub/internal/config"
+	"github.com/formbricks/hub/internal/models"
 	"github.com/formbricks/hub/pkg/database"
 )
 
@@ -44,4 +46,15 @@ func CleanupTestData(t *testing.T) {
 	// Be careful with this in production!
 	_, err = db.Exec(ctx, "DELETE FROM feedback_records WHERE source_type = 'formbricks'")
 	require.NoError(t, err)
+}
+
+// embeddingTargetIDs keeps the older selection assertions focused on which records were selected.
+// Ownership is asserted independently at the scoped selectors and the queued worker boundary.
+func embeddingTargetIDs(targets []models.EmbeddingTarget) []uuid.UUID {
+	ids := make([]uuid.UUID, 0, len(targets))
+	for _, target := range targets {
+		ids = append(ids, target.FeedbackRecordID)
+	}
+
+	return ids
 }

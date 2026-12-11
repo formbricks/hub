@@ -34,7 +34,7 @@ const taxonomyEmbeddingModel = "model-name"
 const testInternalToken = "test-internal-token-67890"
 
 // taxonomyMinEmbeddedRecords keeps the StartManualRun embedding threshold low so the
-// happy path only needs a couple of seeded records instead of the production default (20).
+// happy path only needs a couple of seeded records instead of the production answer threshold (200).
 const taxonomyMinEmbeddedRecords = 2
 
 // taxonomyTestDB opens a Postgres pool for DB-backed taxonomy tests, mirroring the
@@ -100,11 +100,16 @@ type taxonomyTestServer struct {
 }
 
 type taxonomyAPIServerConfig struct {
-	embeddingModel string
-	starterEnabled bool
+	embeddingModel  string
+	starterEnabled  bool
+	embeddingClient service.EmbeddingClient
 }
 
 type taxonomyAPIServerOption func(*taxonomyAPIServerConfig)
+
+func withTaxonomyEmbeddingClient(client service.EmbeddingClient) taxonomyAPIServerOption {
+	return func(config *taxonomyAPIServerConfig) { config.embeddingClient = client }
+}
 
 func withTaxonomyEmbeddingModel(model string) taxonomyAPIServerOption {
 	return func(config *taxonomyAPIServerConfig) {
@@ -158,18 +163,40 @@ func setupTaxonomyAPIServer(t *testing.T, options ...taxonomyAPIServerOption) *t
 		runStarter = starter
 	}
 
+	taxonomyJobs := repository.NewTaxonomyJobsRepository(db, cfg.Taxonomy.ProcessingLimits())
+
 	taxonomyService := service.NewTaxonomyService(service.NewTaxonomyServiceParams{
+		OrganizationPolicy:    func(context.Context, string) (bool, error) { return true, nil },
 		Repo:                  repo,
+		GenerationJobs:        taxonomyJobs,
 		Starter:               runStarter,
 		EmbeddingModel:        serverConfig.embeddingModel,
 		MinimumEmbeddingCount: taxonomyMinEmbeddedRecords,
+		MinimumAnswerCount:    taxonomyMinEmbeddedRecords,
 	})
-	taxonomyHandler := handlers.NewTaxonomyHandler(taxonomyService, taxonomyService)
-	taxonomyInternalHandler := handlers.NewTaxonomyInternalHandler(taxonomyService)
+	taxonomyHandler := handlers.NewTaxonomyHandler(handlers.TaxonomyHandlerDependencies{
+		Service: taxonomyService, RecordTaxonomy: taxonomyService,
+		Jobs: service.NewTaxonomyJobsService(taxonomyJobs, serverConfig.starterEnabled),
+		Drafts: service.NewTaxonomyDraftsService(service.NewTaxonomyDraftsServiceParams{
+			Repo: taxonomyJobs, Configured: serverConfig.starterEnabled, MinimumAnswerCount: taxonomyMinEmbeddedRecords,
+		}),
+	})
+	taxonomyInternalHandler := handlers.NewTaxonomyInternalHandler(handlers.TaxonomyInternalHandlerDependencies{
+		Service: taxonomyService,
+		Embeddings: service.NewTaxonomyEmbeddingService(
+			taxonomyJobs, serverConfig.embeddingClient, serverConfig.embeddingModel,
+			func(context.Context, string) (bool, error) { return true, nil },
+		),
+	})
 
 	// Public taxonomy routes (Hub API key auth), using the same registry as cmd/api/app.go.
 	protected := http.NewServeMux()
 	routes.RegisterPublicTaxonomy(protected, taxonomyHandler)
+
+	settings := handlers.NewTenantSettingsHandler(service.NewTenantSettingsService(repository.NewTenantSettingsRepository(db)))
+	protected.HandleFunc("GET /v1/tenants/{tenant_id}/settings", settings.Get)
+	protected.HandleFunc("PUT /v1/tenants/{tenant_id}/settings", settings.Update)
+	protected.HandleFunc("PATCH /v1/tenants/{tenant_id}/settings", settings.Patch)
 	protectedWithAuth := middleware.Auth(cfg.Server.HubAPIKey)(protected)
 
 	// Internal taxonomy routes (separate internal-service token auth).
