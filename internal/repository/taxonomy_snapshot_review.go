@@ -37,5 +37,7 @@ func reviewTaxonomyJobSnapshot(ctx context.Context, transaction tenantWriteTx, j
 		return false, setClassificationJobTerminal(ctx, transaction, job, "stale", "source_version_changed")
 	}
 
-	return true, nil
+	// Erasure may have committed while the source locks waited, discarding staged meanings and
+	// cascading their input/version rows. Recheck metadata after those locks establish the snapshot.
+	return classificationSnapshotCurrent(ctx, transaction, job, run)
 }

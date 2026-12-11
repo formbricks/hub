@@ -1,7 +1,9 @@
 package tests
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -118,6 +120,81 @@ func TestDiscoveryReplyReconcilesErasedSupportBeforeStaging(t *testing.T) {
 			topics, err := fixture.harness.repo.GetTopics(t.Context(), fixture.tenant)
 			require.NoError(t, err)
 			require.Len(t, topics.Root.Children, originals-2)
+		})
+	}
+}
+
+func TestRefreshRechecksDiscoveryErasureAfterWaitingForSourceLocks(t *testing.T) {
+	for _, state := range []string{"running", "incomplete"} {
+		t.Run(state, func(t *testing.T) {
+			fixture := newClassificationJobFixtureWithRecords(t, "refresh-review-erasure-race", 3)
+			client, paths := discoveryPublicationClient(t, fixture.tenant, uuid.New())
+			finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).
+				ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
+			require.NoError(t, err)
+			require.False(t, finished)
+			require.Equal(t, "/v1/discover", <-paths)
+
+			if state == "incomplete" {
+				_, err = fixture.harness.db.Exec(t.Context(), `UPDATE taxonomy_classification_jobs
+ SET state='incomplete',reason='processing_budget' WHERE tenant_id=$1 AND id=$2`, fixture.tenant, fixture.job.ID)
+				require.NoError(t, err)
+			}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+
+			eraser, err := fixture.harness.db.Begin(ctx)
+
+			require.NoError(t, err)
+			defer func() { _ = eraser.Rollback(t.Context()) }()
+
+			var locked bool
+			require.NoError(t, eraser.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock_shared(
+ hashtextextended('tenant_write|'||octet_length($1::text)||':'||$1,0))`, fixture.tenant).Scan(&locked))
+			require.True(t, locked)
+
+			var id uuid.UUID
+			require.NoError(t, eraser.QueryRow(ctx, `SELECT id FROM feedback_records WHERE tenant_id=$1 AND id=$2 FOR UPDATE`,
+				fixture.tenant, fixture.record).Scan(&id))
+
+			var pid int
+			require.NoError(t, eraser.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid))
+
+			type refreshResult struct {
+				job *models.TaxonomyJob
+				err error
+			}
+
+			refreshed := make(chan refreshResult, 1)
+
+			go func() {
+				job, refreshErr := fixture.jobs.CreateRefresh(ctx, models.CreateTaxonomyRefreshRequest{
+					TenantID: fixture.tenant, ActorID: "manager", ExpectedRevision: 1, MutationID: uuid.New(), TreeID: fixture.tree.rootID,
+				})
+				refreshed <- refreshResult{job: job, err: refreshErr}
+			}()
+
+			require.Eventually(t, func() bool {
+				var waiting bool
+
+				err := fixture.harness.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+ WHERE $1=ANY(pg_blocking_pids(pid)) AND wait_event_type='Lock')`, pid).Scan(&waiting)
+
+				return err == nil && waiting
+			}, 2*time.Second, 10*time.Millisecond)
+
+			_, err = eraser.Exec(ctx, `DELETE FROM feedback_records WHERE tenant_id=$1 AND id=$2`, fixture.tenant, fixture.record)
+			require.NoError(t, err)
+			require.NoError(t, eraser.Commit(ctx))
+
+			result := <-refreshed
+			require.NoError(t, result.err)
+			require.NotNil(t, result.job)
+			require.NotEqual(t, fixture.job.ID, result.job.ID, "metadata must be rechecked after the eraser releases its source lock")
+			old, err := fixture.jobs.GetJob(ctx, fixture.tenant, fixture.job.ID)
+			require.NoError(t, err)
+			require.Equal(t, "stale", old.State)
 		})
 	}
 }
