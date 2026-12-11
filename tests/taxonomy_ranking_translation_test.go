@@ -143,7 +143,7 @@ func TestRankingOtherClassificationOmitsUnrelatedTranslation(t *testing.T) {
 			t.Errorf("encode completed classification: %v", encodeErr)
 		}
 	}))
-	finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, job.ID)
+	finished, err := newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, job.ID)
 	require.NoError(t, err)
 	require.True(t, finished)
 

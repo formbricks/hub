@@ -13,7 +13,6 @@ import (
 	"github.com/formbricks/hub/internal/huberrors"
 	"github.com/formbricks/hub/internal/models"
 	"github.com/formbricks/hub/internal/repository"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func TestOversizedLegacyHistoryHasAPreservingReviewedStartOverUpgradePath(t *testing.T) {
@@ -76,7 +75,7 @@ func TestOversizedLegacyHistoryHasAPreservingReviewedStartOverUpgradePath(t *tes
 	draft, err := fixture.jobs.CreateDraft(t.Context(), input)
 	require.NoError(t, err)
 
-	worker := service.NewTaxonomyClassificationJobs(fixture.jobs, fixture.client)
+	worker := newTaxonomyTestJobs(fixture.jobs, fixture.client)
 	for range 2 {
 		_, err = worker.ProcessBatch(t.Context(), fixture.tenant, draft.JobID)
 		require.NoError(t, err)

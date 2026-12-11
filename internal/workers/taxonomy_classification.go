@@ -16,6 +16,7 @@ import (
 const (
 	taxonomyBatchTimeout = 170 * time.Second
 	taxonomyBusySnooze   = 2 * time.Second
+	taxonomyPolicySnooze = 30 * time.Second
 )
 
 // TaxonomyBatchProcessor re-reads the receiving tenant and every guarded snapshot before publishing.
@@ -47,6 +48,10 @@ func (w *TaxonomyClassificationWorker) Work(ctx context.Context, job *river.Job[
 	defer cancel()
 
 	finished, err := w.processor.ProcessBatch(ctx, job.Args.TenantID, job.Args.JobID)
+	if errors.Is(err, service.ErrTaxonomyOrganizationAIPaused) {
+		return river.JobSnooze(taxonomyPolicySnooze) //nolint:wrapcheck // A policy pause never consumes River failure attempts.
+	}
+
 	if errors.Is(err, huberrors.ErrConflict) {
 		return river.JobSnooze(taxonomyBusySnooze) //nolint:wrapcheck // River consumes the snooze sentinel directly.
 	}

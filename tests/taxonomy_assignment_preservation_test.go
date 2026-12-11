@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/formbricks/hub/internal/models"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func finishPreservationRefresh(t *testing.T, fixture classificationJobFixture, revision int64, topic uuid.UUID, model string) {
@@ -38,7 +37,7 @@ func finishPreservationRefresh(t *testing.T, fixture classificationJobFixture, r
 
 		assert.NoError(t, json.NewEncoder(writer).Encode(output))
 	}))
-	finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, job.ID)
+	finished, err := newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, job.ID)
 	require.NoError(t, err)
 	require.True(t, finished)
 }

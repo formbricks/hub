@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/formbricks/hub/internal/models"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func TestTaxonomyWeeklyNoticeAppearsOnlyWithAtomicPublication(t *testing.T) {
@@ -52,7 +51,7 @@ func TestTaxonomyWeeklyNoticeAppearsOnlyWithAtomicPublication(t *testing.T) {
 
 	newTopic := uuid.New()
 	client, paths := discoveryPublicationClient(t, fixture.tenant, newTopic)
-	finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).
+	finished, err := newTaxonomyTestJobs(fixture.jobs, client).
 		ProcessBatch(t.Context(), fixture.tenant, job.ID)
 	require.NoError(t, err)
 	require.False(t, finished)
@@ -70,7 +69,7 @@ func TestTaxonomyWeeklyNoticeAppearsOnlyWithAtomicPublication(t *testing.T) {
 	requestTaxonomyJSON(t.Context(), t, http.MethodGet, endpoint, fixture.harness.apiKey, nil, http.StatusOK, &notice)
 	require.Nil(t, notice.JobID, "staged discovery must never appear in the notice")
 	require.Empty(t, notice.Topics)
-	finished, err = service.NewTaxonomyClassificationJobs(fixture.jobs, client).
+	finished, err = newTaxonomyTestJobs(fixture.jobs, client).
 		ProcessBatch(t.Context(), fixture.tenant, job.ID)
 	require.NoError(t, err)
 	require.True(t, finished)
@@ -124,7 +123,7 @@ func TestTaxonomyWeeklyStaleSnapshotDoesNotConsumeDueWeek(t *testing.T) {
 		calls.Add(1)
 		writer.WriteHeader(http.StatusServiceUnavailable)
 	}))
-	finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).
+	finished, err := newTaxonomyTestJobs(fixture.jobs, client).
 		ProcessBatch(t.Context(), fixture.tenant, job.ID)
 	require.NoError(t, err)
 	require.True(t, finished)

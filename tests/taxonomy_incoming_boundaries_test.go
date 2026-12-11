@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/formbricks/hub/internal/models"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func setTaxonomyAutomation(t *testing.T, fixture classificationJobFixture, enabled bool) {
@@ -82,7 +81,7 @@ func TestTaxonomyIncomingFiniteBatchLeavesLaterArrivals(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, coalesced, "one finite incoming manifest owns a dataset at a time")
 	client, dispatched := observedClassificationClient(t, fixture)
-	worker := service.NewTaxonomyClassificationJobs(fixture.jobs, client)
+	worker := newTaxonomyTestJobs(fixture.jobs, client)
 	finished, err := worker.ProcessBatch(t.Context(), fixture.tenant, job.ID)
 	require.NoError(t, err)
 	require.True(t, finished)
@@ -115,7 +114,7 @@ func TestTaxonomyIncomingAuxiliaryChangesAndNoopWrites(t *testing.T) {
 			setTaxonomyAutomation(t, fixture, true)
 			record := insertIncomingRecord(t, fixture)
 			client, dispatched := observedClassificationClient(t, fixture)
-			worker := service.NewTaxonomyClassificationJobs(fixture.jobs, client)
+			worker := newTaxonomyTestJobs(fixture.jobs, client)
 			job, err := fixture.jobs.PrepareIncomingJob(t.Context(), fixture.tenant)
 			require.NoError(t, err)
 			require.NotNil(t, job)
@@ -156,7 +155,7 @@ func TestTaxonomyIncomingFailureDoesNotRestartProviderForever(t *testing.T) {
 		writer.WriteHeader(http.StatusServiceUnavailable)
 	}))
 
-	worker := service.NewTaxonomyClassificationJobs(fixture.jobs, client)
+	worker := newTaxonomyTestJobs(fixture.jobs, client)
 	for range 5 {
 		_, err = worker.ProcessBatch(t.Context(), fixture.tenant, job.ID)
 		require.NoError(t, err)
@@ -186,7 +185,7 @@ func TestTaxonomyRefreshAcknowledgesOnlyItsFrozenSourceVersions(t *testing.T) {
 	setTaxonomyAutomation(t, fixture, true)
 	later := insertIncomingRecord(t, fixture)
 	client, dispatched := observedClassificationClient(t, fixture)
-	finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
+	finished, err := newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
 	require.NoError(t, err)
 	require.True(t, finished)
 	nextDispatchedClassification(t, dispatched)
@@ -194,7 +193,7 @@ func TestTaxonomyRefreshAcknowledgesOnlyItsFrozenSourceVersions(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, next)
 	require.Equal(t, int64(1), next.RecordCount, "Refresh consumes its snapshot, leaving later arrivals")
-	finished, err = service.NewTaxonomyClassificationJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, next.ID)
+	finished, err = newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, next.ID)
 	require.NoError(t, err)
 	require.True(t, finished)
 	input := nextDispatchedClassification(t, dispatched)
@@ -220,7 +219,7 @@ func TestTaxonomyIncomingSourceChangeDuringComputeIsRequeued(t *testing.T) {
 		assert.NoError(t, updateErr)
 		assert.NoError(t, json.NewEncoder(writer).Encode(completedClassification(input, fixture)))
 	}))
-	finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, job.ID)
+	finished, err := newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, job.ID)
 	require.NoError(t, err)
 	require.True(t, finished)
 	status, err := fixture.jobs.GetJob(t.Context(), fixture.tenant, job.ID)

@@ -10,7 +10,6 @@ import (
 
 	"github.com/formbricks/hub/internal/models"
 	"github.com/formbricks/hub/internal/repository"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func TestTaxonomyConcurrentDiscoveryErasureClearsUnsupportedLabel(t *testing.T) {
@@ -21,7 +20,7 @@ func TestTaxonomyConcurrentDiscoveryErasureClearsUnsupportedLabel(t *testing.T) 
 
 	topic := uuid.New()
 	client, paths := discoveryPublicationClient(t, fixture.tenant, topic)
-	finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).ProcessBatch(ctx, fixture.tenant, fixture.job.ID)
+	finished, err := newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(ctx, fixture.tenant, fixture.job.ID)
 	require.NoError(t, err)
 	require.False(t, finished)
 	require.Equal(t, "/v1/discover", <-paths)
@@ -71,14 +70,14 @@ func TestTaxonomyDiscoveryRejectsExistingIdentitiesThroughHTTP(t *testing.T) {
 				foreign := newClassificationJobFixtureWithRecords(t, "discovery-reserved-identity", 3)
 				id = uuid.New()
 				otherClient, otherPaths := discoveryPublicationClient(t, foreign.tenant, id)
-				_, err := service.NewTaxonomyClassificationJobs(foreign.jobs, otherClient).
+				_, err := newTaxonomyTestJobs(foreign.jobs, otherClient).
 					ProcessBatch(t.Context(), foreign.tenant, foreign.job.ID)
 				require.NoError(t, err)
 				require.Equal(t, "/v1/discover", <-otherPaths)
 			}
 
 			client, paths := discoveryPublicationClient(t, fixture.tenant, id)
-			_, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).
+			_, err := newTaxonomyTestJobs(fixture.jobs, client).
 				ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
 			require.NoError(t, err)
 			require.Equal(t, "/v1/discover", <-paths)
@@ -95,7 +94,7 @@ func TestTaxonomyDiscoveryRejectsExistingIdentitiesThroughHTTP(t *testing.T) {
 			require.Zero(t, status.DiscoveryCompletedCount)
 
 			for attempt := 2; attempt <= 5; attempt++ {
-				finished, processErr := service.NewTaxonomyClassificationJobs(fixture.jobs, client).
+				finished, processErr := newTaxonomyTestJobs(fixture.jobs, client).
 					ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
 				require.NoError(t, processErr)
 				require.Equal(t, attempt == 5, finished)

@@ -9,7 +9,6 @@ import (
 
 	"github.com/formbricks/hub/internal/models"
 	"github.com/formbricks/hub/internal/repository"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func TestAutomationCannotAdmitAnotherWindowUntilThePausedSnapshotChanges(t *testing.T) {
@@ -49,7 +48,7 @@ func TestAutomationCannotAdmitAnotherWindowUntilThePausedSnapshotChanges(t *test
 
 			compute, dispatched := budgetComputeClient(t, 0, completedLimit)
 
-			processor := service.NewTaxonomyClassificationJobs(fixture.jobs, compute)
+			processor := newTaxonomyTestJobs(fixture.jobs, compute)
 			for range 2 {
 				_, err = processor.ProcessBatch(ctx, fixture.tenant, job.ID)
 				require.NoError(t, err)
@@ -133,7 +132,7 @@ func TestPausedIncomingSourceRoundTripCannotCrowdOutRunnableWork(t *testing.T) {
 	require.NotNil(t, job)
 	compute, dispatched := budgetComputeClient(t, 0, 1)
 
-	processor := service.NewTaxonomyClassificationJobs(fixture.jobs, compute)
+	processor := newTaxonomyTestJobs(fixture.jobs, compute)
 	for range 2 {
 		_, err = processor.ProcessBatch(ctx, fixture.tenant, job.ID)
 		require.NoError(t, err)

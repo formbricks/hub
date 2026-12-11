@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/formbricks/hub/internal/models"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func TestTaxonomyWeeklyPauseDuringComputeRejectsLateResults(t *testing.T) {
@@ -65,7 +64,7 @@ func TestTaxonomyWeeklyPauseDuringComputeRejectsLateResults(t *testing.T) {
 					assert.NoError(t, json.NewEncoder(writer).Encode(completedClassification(input, fixture)))
 				}
 			}))
-			finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, job.ID)
+			finished, err := newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, job.ID)
 			require.NoError(t, err)
 			require.True(t, finished, "pausing while HTTP runs must terminate automatic work before checkpoint/publication")
 			status, err := fixture.jobs.GetJob(t.Context(), fixture.tenant, job.ID)

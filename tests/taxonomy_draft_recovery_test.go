@@ -17,7 +17,7 @@ func TestStartOverGenerationAndApplyRecoverIntoRealRiverWorkers(t *testing.T) {
 			fixture := newStartOverFixture(t, "draft-river-"+phase)
 			if phase == "apply" {
 				for range 2 {
-					_, err := service.NewTaxonomyClassificationJobs(fixture.jobs, fixture.client).
+					_, err := newTaxonomyTestJobs(fixture.jobs, fixture.client).
 						ProcessBatch(t.Context(), fixture.tenant, fixture.draft.JobID)
 					require.NoError(t, err)
 				}

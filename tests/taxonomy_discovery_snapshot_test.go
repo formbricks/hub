@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/formbricks/hub/internal/models"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func TestTaxonomyDiscoveryRechecksSourceTreeAndAppliedContextAfterHTTP(t *testing.T) {
@@ -55,7 +54,7 @@ func TestTaxonomyDiscoveryRechecksSourceTreeAndAppliedContextAfterHTTP(t *testin
 
 				assert.NoError(t, json.NewEncoder(writer).Encode(completedDiscovery(input)))
 			}))
-			finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).
+			finished, err := newTaxonomyTestJobs(fixture.jobs, client).
 				ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
 			require.NoError(t, err)
 			status, err := fixture.jobs.GetJob(t.Context(), fixture.tenant, fixture.job.ID)

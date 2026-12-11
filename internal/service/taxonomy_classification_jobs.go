@@ -4,11 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/google/uuid"
 
 	"github.com/formbricks/hub/internal/models"
 )
+
+// TaxonomyOrganizationPolicy checks current organization opt-in before a batch reserves work.
+type TaxonomyOrganizationPolicy func(context.Context, string) (bool, error)
+
+// ErrTaxonomyOrganizationAIPaused leaves durable work untouched until policy is available and enabled.
+var ErrTaxonomyOrganizationAIPaused = errors.New("organization AI is paused or its policy is unavailable")
 
 // TaxonomyComputeClient is the authenticated, validated classification and discovery transport.
 type TaxonomyComputeClient interface {
@@ -18,8 +25,9 @@ type TaxonomyComputeClient interface {
 
 // TaxonomyClassificationJobs processes a finite batch outside a database transaction.
 type TaxonomyClassificationJobs struct {
-	repository TaxonomyClassificationJobRepository
-	compute    TaxonomyComputeClient
+	repository         TaxonomyClassificationJobRepository
+	compute            TaxonomyComputeClient
+	organizationPolicy TaxonomyOrganizationPolicy
 }
 
 // TaxonomyClassificationJobRepository owns the source guards, leases and publication transaction.
@@ -34,9 +42,9 @@ type TaxonomyClassificationJobRepository interface {
 
 // NewTaxonomyClassificationJobs connects durable work to compute.
 func NewTaxonomyClassificationJobs(repository TaxonomyClassificationJobRepository,
-	compute TaxonomyComputeClient,
+	compute TaxonomyComputeClient, organizationPolicy TaxonomyOrganizationPolicy,
 ) *TaxonomyClassificationJobs {
-	return &TaxonomyClassificationJobs{repository: repository, compute: compute}
+	return &TaxonomyClassificationJobs{repository: repository, compute: compute, organizationPolicy: organizationPolicy}
 }
 
 // ProcessBatch checkpoints one bounded batch and publishes only a complete job.
@@ -48,6 +56,21 @@ func (s *TaxonomyClassificationJobs) ProcessBatch(ctx context.Context, tenantID 
 
 	if s.repository == nil || s.compute == nil {
 		return false, ErrTaxonomyServiceNotConfigured
+	}
+
+	if s.organizationPolicy == nil {
+		return false, ErrTaxonomyOrganizationAIPaused
+	}
+
+	allowed, policyErr := s.organizationPolicy(ctx, tenant)
+	if policyErr != nil {
+		slog.WarnContext(ctx, "taxonomy organization policy unavailable; compute is paused", "tenant_id", tenant, "reason", "policy_unavailable")
+
+		return false, ErrTaxonomyOrganizationAIPaused
+	}
+
+	if !allowed {
+		return false, ErrTaxonomyOrganizationAIPaused
 	}
 
 	discovery, err := s.repository.ClaimDiscoveryBatch(ctx, tenant, jobID)

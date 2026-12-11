@@ -136,3 +136,28 @@ run, labels, events and original feedback remain stored. Run preflight again aga
 then enable automation only after the remaining rollout checks pass. Discarding or failing the draft
 keeps the prior live tree intact. Preserve a backup before feature use and follow the guarded rollback
 instructions in [Taxonomy](/core-concepts/taxonomy#enabling-taxonomy).
+
+
+## Organization AI opt-in
+
+Formbricks' organization AI switch gates initial generation, Refresh, Start over, Apply, Resume and
+new automation. Existing trees, assignments, manual labels and the dataset's automation preference
+survive disabling AI. Reading, editing labels, discarding a draft and turning automation off stay available.
+
+Before each discovery or classification batch reserves work, `hub-worker` reads the current organization
+switch and Topic entitlement from the owning Formbricks instance. This is independent of Knowledge Graph
+context delivery: a failed graph sync still uses the last successfully applied context.
+
+Configure both before starting the upgraded worker:
+
+- `TAXONOMY_ORGANIZATION_POLICY_URL`: the internal Formbricks URL ending in `/api/v1/hub/taxonomy-policy`.
+- `TAXONOMY_ORGANIZATION_POLICY_TOKEN`: a dedicated shared secret, supplied as a secret to Formbricks and Hub.
+
+Deploy the Formbricks callback first; verify authenticated enabled/disabled tenant responses, then deploy
+Hub with the URL and matching secret. Missing configuration refuses worker startup. The five-second
+callback fails closed on network errors, malformed data, redirects, unknown datasets or lost entitlement.
+It is never cached. An organization policy pause snoozes durable jobs for thirty seconds without claiming
+inputs, spending compute allowances or consuming River failure attempts. Enabling AI resumes those same
+jobs automatically; ordinary snapshot freshness guards still apply. A batch admitted before the switch
+changes can finish; no subsequent batch starts while AI is off. Monitor the worker's policy-pause logs
+and the Formbricks callback's availability when work remains queued despite an enabled organization.

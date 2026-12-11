@@ -6,7 +6,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/formbricks/hub/internal/huberrors"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func TestResumeUsesSourceRevisionIndependentlyOfIncomingAcknowledgement(t *testing.T) {
@@ -20,7 +19,7 @@ func TestResumeUsesSourceRevisionIndependentlyOfIncomingAcknowledgement(t *testi
 			fixture := pausedProcessingFixture(t)
 			setTaxonomyAutomation(t, fixture, true)
 			compute, _ := budgetComputeClient(t, 0, 0)
-			processor := service.NewTaxonomyClassificationJobs(fixture.jobs, compute)
+			processor := newTaxonomyTestJobs(fixture.jobs, compute)
 			drain := func() {
 				for range 4 {
 					incoming, err := fixture.jobs.PrepareIncomingJob(t.Context(), fixture.tenant)

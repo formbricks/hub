@@ -12,7 +12,6 @@ import (
 
 	"github.com/formbricks/hub/internal/huberrors"
 	"github.com/formbricks/hub/internal/repository"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func switchActiveAdmissionRun(t *testing.T, fixture classificationJobFixture) directoryTree {
@@ -119,7 +118,7 @@ func TestTaxonomyAdmissionRankingOtherDispatchesOriginalText(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, job)
 	client, dispatched := observedClassificationClient(t, fixture)
-	finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, job.ID)
+	finished, err := newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, job.ID)
 	require.NoError(t, err)
 	require.True(t, finished)
 	input := nextDispatchedClassification(t, dispatched)

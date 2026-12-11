@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/formbricks/hub/internal/models"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func TestTaxonomySplitsEncodedDiscoveryAndClassificationBeforeChargingDeferredOriginals(t *testing.T) {
@@ -64,7 +63,7 @@ func TestTaxonomySplitsEncodedDiscoveryAndClassificationBeforeChargingDeferredOr
 		}
 	}))
 
-	worker := service.NewTaxonomyClassificationJobs(fixture.jobs, client)
+	worker := newTaxonomyTestJobs(fixture.jobs, client)
 
 	finished := false
 	for attempt := 0; attempt < 6 && !finished; attempt++ {

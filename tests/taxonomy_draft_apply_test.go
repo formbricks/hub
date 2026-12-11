@@ -7,7 +7,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/formbricks/hub/internal/models"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func TestStartOverApplyCatchesUpToAFreshCutoffAndSwitchesEveryReaderAtomically(t *testing.T) {
@@ -35,7 +34,7 @@ func TestStartOverApplyCatchesUpToAFreshCutoffAndSwitchesEveryReaderAtomically(t
 	later := insertScopeFeedbackRecord(t.Context(), t, fixture.harness.db, models.TaxonomyScope{
 		TenantID: fixture.tenant, SourceType: "api", SourceID: "after-apply-cutoff", FieldID: "feedback",
 	})
-	finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, fixture.client).
+	finished, err := newTaxonomyTestJobs(fixture.jobs, fixture.client).
 		ProcessBatch(t.Context(), fixture.tenant, applying.JobID)
 	require.NoError(t, err)
 	require.True(t, finished)

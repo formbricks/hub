@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/formbricks/hub/internal/models"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func TestStartOverCatchupRechecksLiveEditsAppliedContextAndErasureAfterCompute(t *testing.T) {
@@ -70,7 +69,7 @@ func TestStartOverCatchupRechecksLiveEditsAppliedContextAndErasureAfterCompute(t
 			completed := make(chan outcome, 1)
 
 			go func() {
-				finished, processErr := service.NewTaxonomyClassificationJobs(fixture.jobs, client).
+				finished, processErr := newTaxonomyTestJobs(fixture.jobs, client).
 					ProcessBatch(t.Context(), fixture.tenant, applying.JobID)
 				completed <- outcome{finished, processErr}
 			}()
@@ -156,7 +155,7 @@ func TestStartOverCatchupRechecksLiveEditsAppliedContextAndErasureAfterCompute(t
 				})
 				require.NoError(t, retryErr)
 				require.NotEqual(t, applying.JobID, retried.JobID)
-				finished, retryErr := service.NewTaxonomyClassificationJobs(fixture.jobs, fixture.client).
+				finished, retryErr := newTaxonomyTestJobs(fixture.jobs, fixture.client).
 					ProcessBatch(t.Context(), fixture.tenant, retried.JobID)
 				require.NoError(t, retryErr)
 				require.True(t, finished)

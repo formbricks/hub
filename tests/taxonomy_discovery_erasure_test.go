@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/formbricks/hub/internal/huberrors"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func TestTaxonomyDiscoveryErasureRechecksDistinctSupportBeforePublication(t *testing.T) {
@@ -18,7 +17,7 @@ func TestTaxonomyDiscoveryErasureRechecksDistinctSupportBeforePublication(t *tes
 			fixture := newClassificationJobFixtureWithRecords(t, "discovery-erasure", originals)
 			topicID := uuid.New()
 			client, paths := discoveryPublicationClient(t, fixture.tenant, topicID)
-			worker := service.NewTaxonomyClassificationJobs(fixture.jobs, client)
+			worker := newTaxonomyTestJobs(fixture.jobs, client)
 			finished, err := worker.ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
 			require.NoError(t, err)
 			require.False(t, finished)
@@ -88,7 +87,7 @@ func TestTaxonomyDiscoverySourceErasureDoesNotWaitOnItsBlockedPublisher(t *testi
 	fixture := newClassificationJobFixtureWithRecords(t, "discovery-erasure-publisher", 3)
 	topicID := uuid.New()
 	client, paths := discoveryPublicationClient(t, fixture.tenant, topicID)
-	finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).
+	finished, err := newTaxonomyTestJobs(fixture.jobs, client).
 		ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
 	require.NoError(t, err)
 	require.False(t, finished)

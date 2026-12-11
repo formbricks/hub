@@ -10,14 +10,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/formbricks/hub/internal/models"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func TestDiscoveryPartialReservationCleansOnlyCurrentBatchAndBoundsFailure(t *testing.T) {
 	foreign := newClassificationJobFixtureWithRecords(t, "discovery-bounded-foreign-reservation", 3)
 	reserved := uuid.MustParse("80000000-0000-4000-8000-000000000101")
 	foreignClient, foreignPaths := discoveryPublicationClient(t, foreign.tenant, reserved)
-	_, err := service.NewTaxonomyClassificationJobs(foreign.jobs, foreignClient).ProcessBatch(t.Context(), foreign.tenant, foreign.job.ID)
+	_, err := newTaxonomyTestJobs(foreign.jobs, foreignClient).ProcessBatch(t.Context(), foreign.tenant, foreign.job.ID)
 	require.NoError(t, err)
 	require.Equal(t, "/v1/discover", <-foreignPaths)
 	fixture := newClassificationJobFixtureWithRecords(t, "discovery-bounded-partial-reservation", 35)
@@ -60,7 +59,7 @@ func TestDiscoveryPartialReservationCleansOnlyCurrentBatchAndBoundsFailure(t *te
 
 		assert.NoError(t, json.NewEncoder(w).Encode(output))
 	}))
-	worker := service.NewTaxonomyClassificationJobs(fixture.jobs, client)
+	worker := newTaxonomyTestJobs(fixture.jobs, client)
 	finished, err := worker.ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
 	require.NoError(t, err)
 	require.False(t, finished)

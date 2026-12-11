@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/formbricks/hub/internal/models"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func TestFreshRefreshCannotBypassASpentWindowForTheSameSnapshot(t *testing.T) {
@@ -16,7 +15,7 @@ func TestFreshRefreshCannotBypassASpentWindowForTheSameSnapshot(t *testing.T) {
 	fixture := newProcessingBudgetFixture(t, models.TaxonomyProcessingLimits{MaxComputeBatches: 1, MaxActiveComputeSeconds: 1800})
 	compute, dispatched := budgetComputeClient(t, 0, 0)
 
-	processor := service.NewTaxonomyClassificationJobs(fixture.jobs, compute)
+	processor := newTaxonomyTestJobs(fixture.jobs, compute)
 	for range 2 {
 		_, err := processor.ProcessBatch(ctx, fixture.tenant, fixture.job.ID)
 		require.NoError(t, err)

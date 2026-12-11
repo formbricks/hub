@@ -8,7 +8,6 @@ import (
 
 	"github.com/formbricks/hub/internal/models"
 	"github.com/formbricks/hub/internal/repository"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func TestTaxonomyRefreshFreezesDiscoveryAlongsideItsCompleteHistory(t *testing.T) {
@@ -73,7 +72,7 @@ func TestTaxonomyRefreshStagesDiscoveredTopicsThenPublishesTheirHistoricalAssign
 
 	newTopic := uuid.New()
 	client, paths := discoveryPublicationClient(t, tenant, newTopic)
-	finished, err := service.NewTaxonomyClassificationJobs(jobs, client).ProcessBatch(ctx, tenant, job.ID)
+	finished, err := newTaxonomyTestJobs(jobs, client).ProcessBatch(ctx, tenant, job.ID)
 	require.NoError(t, err)
 	require.False(t, finished)
 	require.Equal(t, "/v1/discover", <-paths)
@@ -90,7 +89,7 @@ func TestTaxonomyRefreshStagesDiscoveredTopicsThenPublishesTheirHistoricalAssign
 	require.EqualValues(t, 3, status.DiscoveryCompletedCount)
 	require.EqualValues(t, 1, status.DiscoveryCandidateCount)
 	// A replacement worker resumes from the committed discovery checkpoint.
-	finished, err = service.NewTaxonomyClassificationJobs(jobs, client).ProcessBatch(ctx, tenant, job.ID)
+	finished, err = newTaxonomyTestJobs(jobs, client).ProcessBatch(ctx, tenant, job.ID)
 	require.NoError(t, err)
 	require.True(t, finished)
 

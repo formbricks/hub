@@ -9,7 +9,6 @@ import (
 
 	"github.com/formbricks/hub/internal/models"
 	"github.com/formbricks/hub/internal/repository"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func TestResumeGrantsOneWindowToOnlyUnfinishedFrozenWork(t *testing.T) {
@@ -18,7 +17,7 @@ func TestResumeGrantsOneWindowToOnlyUnfinishedFrozenWork(t *testing.T) {
 	fixture := newProcessingBudgetFixture(t, models.TaxonomyProcessingLimits{MaxComputeBatches: 1, MaxActiveComputeSeconds: 1800})
 	compute, dispatched := budgetComputeClient(t, 0, 0)
 
-	processor := service.NewTaxonomyClassificationJobs(fixture.jobs, compute)
+	processor := newTaxonomyTestJobs(fixture.jobs, compute)
 	for range 2 {
 		_, err := processor.ProcessBatch(ctx, fixture.tenant, fixture.job.ID)
 		require.NoError(t, err)
@@ -100,7 +99,7 @@ func TestResumeGrantsOneWindowToOnlyUnfinishedFrozenWork(t *testing.T) {
 	require.EqualValues(t, 4, completed.Budget.TotalComputeBatches)
 	require.EqualValues(t, 2, completed.Budget.ResumeCount)
 	// Terminal polling and a replacement repository cannot dispatch completed inputs again.
-	replacement := service.NewTaxonomyClassificationJobs(repository.NewTaxonomyJobsRepository(fixture.harness.db,
+	replacement := newTaxonomyTestJobs(repository.NewTaxonomyJobsRepository(fixture.harness.db,
 		models.DefaultTaxonomyProcessingLimits()), compute)
 	_, err = replacement.ProcessBatch(ctx, fixture.tenant, fixture.job.ID)
 	require.NoError(t, err)

@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/formbricks/hub/internal/models"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func TestTaxonomyRetrievalFailuresRetainTheirCategoryAndDoNotRedispatchCompletedPeers(t *testing.T) {
@@ -48,7 +47,7 @@ func TestTaxonomyRetrievalFailuresRetainTheirCategoryAndDoNotRedispatchCompleted
 
 				assert.NoError(t, json.NewEncoder(writer).Encode(output))
 			}))
-			worker := service.NewTaxonomyClassificationJobs(fixture.jobs, client)
+			worker := newTaxonomyTestJobs(fixture.jobs, client)
 
 			attempts := 5
 			if reason == "retrieval_input_limit" {

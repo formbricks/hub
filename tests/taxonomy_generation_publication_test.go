@@ -12,7 +12,6 @@ import (
 	"github.com/formbricks/hub/internal/huberrors"
 	"github.com/formbricks/hub/internal/models"
 	"github.com/formbricks/hub/internal/repository"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func TestInitialGenerationResumesPrivateBatchesAndPublishesOneCompleteTree(t *testing.T) {
@@ -92,7 +91,7 @@ func TestInitialGenerationResumesPrivateBatchesAndPublishesOneCompleteTree(t *te
 	}))
 	for batch := range 14 {
 		// Each iteration uses a replacement worker; no runtime state carries the snapshot.
-		finished, processErr := service.NewTaxonomyClassificationJobs(
+		finished, processErr := newTaxonomyTestJobs(
 			repository.NewTaxonomyJobsRepository(harness.db, models.DefaultTaxonomyProcessingLimits()), client).
 			ProcessBatch(t.Context(), scope.TenantID, job.ID)
 		require.NoError(t, processErr)

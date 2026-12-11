@@ -71,7 +71,7 @@ func newTaxonomyWorkerQueue(t *testing.T, fixture classificationJobFixture, clie
 
 	bundle := river.NewWorkers()
 	dispatcher := service.NewTaxonomyClassificationDispatcher(fixture.jobs, nil)
-	river.AddWorker(bundle, workers.NewTaxonomyClassificationWorker(service.NewTaxonomyClassificationJobs(fixture.jobs, client), dispatcher))
+	river.AddWorker(bundle, workers.NewTaxonomyClassificationWorker(newTaxonomyTestJobs(fixture.jobs, client), dispatcher))
 
 	queue := newTaxonomyQueue(t, fixture, &river.Config{
 		Workers: bundle, Queues: map[string]river.QueueConfig{service.TaxonomyClassificationQueueName: {MaxWorkers: 1}},
@@ -91,4 +91,11 @@ func startTaxonomyQueue(t *testing.T, queue *river.Client[pgx.Tx]) {
 
 		require.NoError(t, queue.StopAndCancel(ctx))
 	})
+}
+
+// Ordinary fixtures opt in explicitly; organization-policy boundaries supply a live policy instead.
+func newTaxonomyTestJobs(repository service.TaxonomyClassificationJobRepository,
+	compute service.TaxonomyComputeClient,
+) *service.TaxonomyClassificationJobs {
+	return service.NewTaxonomyClassificationJobs(repository, compute, func(context.Context, string) (bool, error) { return true, nil })
 }

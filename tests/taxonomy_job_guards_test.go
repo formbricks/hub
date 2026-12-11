@@ -10,7 +10,6 @@ import (
 
 	"github.com/formbricks/hub/internal/huberrors"
 	"github.com/formbricks/hub/internal/models"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func completedClassification(input models.TaxonomyClassifyRequest, fixture classificationJobFixture) models.TaxonomyClassifyResponse {
@@ -70,7 +69,7 @@ func TestTaxonomyRefreshRejectsChangesDuringCompute(t *testing.T) {
 
 				assert.NoError(t, json.NewEncoder(writer).Encode(completedClassification(input, fixture)))
 			}))
-			finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
+			finished, err := newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
 			require.NoError(t, err)
 			require.True(t, finished)
 			status, err := fixture.jobs.GetJob(t.Context(), fixture.tenant, fixture.job.ID)
@@ -91,7 +90,7 @@ func TestTaxonomyWorkerRejectsForeignJobBeforeCompute(t *testing.T) {
 		t.Error("foreign job reached compute")
 		writer.WriteHeader(http.StatusInternalServerError)
 	}))
-	_, err := service.NewTaxonomyClassificationJobs(owner.jobs, client).ProcessBatch(t.Context(), foreign.tenant, owner.job.ID)
+	_, err := newTaxonomyTestJobs(owner.jobs, client).ProcessBatch(t.Context(), foreign.tenant, owner.job.ID)
 	require.ErrorIs(t, err, huberrors.ErrNotFound)
 	status, err := owner.jobs.GetJob(t.Context(), owner.tenant, owner.job.ID)
 	require.NoError(t, err)
@@ -107,7 +106,7 @@ func TestTaxonomyRefreshEligibilityChangeBeforeComputeBecomesStale(t *testing.T)
 		t.Error("ineligible original reached compute")
 		writer.WriteHeader(http.StatusInternalServerError)
 	}))
-	finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
+	finished, err := newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
 	require.NoError(t, err)
 	require.True(t, finished)
 	status, err := fixture.jobs.GetJob(t.Context(), fixture.tenant, fixture.job.ID)
@@ -128,7 +127,7 @@ func TestTaxonomyRefreshErasedOriginalCannotBeResurrected(t *testing.T) {
 		assert.NoError(t, err)
 		assert.NoError(t, json.NewEncoder(writer).Encode(completedClassification(input, fixture)))
 	}))
-	finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
+	finished, err := newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
 	require.NoError(t, err)
 	require.True(t, finished)
 	status, err := fixture.jobs.GetJob(t.Context(), fixture.tenant, fixture.job.ID)

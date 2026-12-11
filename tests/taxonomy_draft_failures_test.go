@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/formbricks/hub/internal/models"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func TestStartOverCatchupFailureIsBoundedAndAnExplicitApplyRetryKeepsTheReadyDraft(t *testing.T) {
@@ -32,7 +31,7 @@ func TestStartOverCatchupFailureIsBoundedAndAnExplicitApplyRetryKeepsTheReadyDra
 		writer.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	for attempt := range 5 {
-		worker := service.NewTaxonomyClassificationJobs(fixture.jobs, unavailable)
+		worker := newTaxonomyTestJobs(fixture.jobs, unavailable)
 		finished, processErr := worker.ProcessBatch(t.Context(), fixture.tenant, applying.JobID)
 		require.NoError(t, processErr)
 		require.Equal(t, attempt == 4, finished)
@@ -53,7 +52,7 @@ func TestStartOverCatchupFailureIsBoundedAndAnExplicitApplyRetryKeepsTheReadyDra
 	})
 	require.NoError(t, err)
 	require.NotEqual(t, applying.JobID, retried.JobID)
-	finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, fixture.client).
+	finished, err := newTaxonomyTestJobs(fixture.jobs, fixture.client).
 		ProcessBatch(t.Context(), fixture.tenant, retried.JobID)
 	require.NoError(t, err)
 	require.True(t, finished)
@@ -88,7 +87,7 @@ func TestStartOverFinalCompletionFaultRollsBackRoutingAssignmentsAndIncomingAckn
 		_, cleanupErr := fixture.harness.db.Exec(cleanupContext, cleanupSQL)
 		require.NoError(t, cleanupErr)
 	})
-	_, err = service.NewTaxonomyClassificationJobs(fixture.jobs, fixture.client).
+	_, err = newTaxonomyTestJobs(fixture.jobs, fixture.client).
 		ProcessBatch(t.Context(), fixture.tenant, applying.JobID)
 	require.Error(t, err)
 	live, err := fixture.harness.repo.GetTopics(t.Context(), fixture.tenant)

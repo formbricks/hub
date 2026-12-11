@@ -8,7 +8,6 @@ import (
 
 	"github.com/formbricks/hub/internal/huberrors"
 	"github.com/formbricks/hub/internal/models"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func TestStartOverDiscardFencesReadyAndApplyingDraftsWithoutChangingTheLiveTree(t *testing.T) {
@@ -33,7 +32,7 @@ func TestStartOverDiscardFencesReadyAndApplyingDraftsWithoutChangingTheLiveTree(
 			replayed, err := fixture.jobs.DiscardDraft(t.Context(), draft.ID, request)
 			require.NoError(t, err)
 			require.Equal(t, discarded.ID, replayed.ID)
-			finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, fixture.client).
+			finished, err := newTaxonomyTestJobs(fixture.jobs, fixture.client).
 				ProcessBatch(t.Context(), fixture.tenant, draft.JobID)
 			require.NoError(t, err)
 			require.True(t, finished)

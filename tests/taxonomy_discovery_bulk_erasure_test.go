@@ -14,7 +14,6 @@ import (
 
 	"github.com/formbricks/hub/internal/models"
 	"github.com/formbricks/hub/internal/repository"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func stageTwoDiscoveryCandidates(t *testing.T, fixture classificationJobFixture) {
@@ -45,7 +44,7 @@ func stageTwoDiscoveryCandidates(t *testing.T, fixture classificationJobFixture)
 		}
 		assert.NoError(t, json.NewEncoder(writer).Encode(output))
 	}))
-	finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).
+	finished, err := newTaxonomyTestJobs(fixture.jobs, client).
 		ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
 	require.NoError(t, err)
 	require.False(t, finished)

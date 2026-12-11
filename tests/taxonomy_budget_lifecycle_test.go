@@ -24,7 +24,7 @@ func TestProcessingBudgetCompletesAtTheExactBoundaryIncludingErasedRemainingInpu
 			fixture := newProcessingBudgetFixture(t, models.TaxonomyProcessingLimits{MaxComputeBatches: limit, MaxActiveComputeSeconds: 1800})
 			compute, dispatched := budgetComputeClient(t, 0, 0)
 
-			processor := service.NewTaxonomyClassificationJobs(fixture.jobs, compute)
+			processor := newTaxonomyTestJobs(fixture.jobs, compute)
 			for range 3 {
 				_, err := processor.ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
 				require.NoError(t, err)
@@ -143,7 +143,7 @@ func TestProcessingBudgetInitialAndPrivateDraftKeepTheirReceivingTreeUntilResume
 
 			compute, _ := budgetComputeClient(t, 0, 0)
 			for range 2 {
-				_, err = service.NewTaxonomyClassificationJobs(fixture.jobs, compute).ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
+				_, err = newTaxonomyTestJobs(fixture.jobs, compute).ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
 				require.NoError(t, err)
 			}
 

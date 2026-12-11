@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/formbricks/hub/internal/models"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func TestStartOverDiscardFencesInFlightDiscoveryAndCatchup(t *testing.T) {
@@ -22,7 +21,7 @@ func TestStartOverDiscardFencesInFlightDiscoveryAndCatchup(t *testing.T) {
 			fixture := newStartOverFixture(t, "discard-inflight-"+phase)
 			if phase == "catchup" {
 				for range 2 {
-					_, err := service.NewTaxonomyClassificationJobs(fixture.jobs, fixture.client).
+					_, err := newTaxonomyTestJobs(fixture.jobs, fixture.client).
 						ProcessBatch(t.Context(), fixture.tenant, fixture.draft.JobID)
 					require.NoError(t, err)
 				}
@@ -94,7 +93,7 @@ func TestStartOverDiscardFencesInFlightDiscoveryAndCatchup(t *testing.T) {
 			completed := make(chan outcome, 1)
 
 			go func() {
-				finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).
+				finished, err := newTaxonomyTestJobs(fixture.jobs, client).
 					ProcessBatch(t.Context(), fixture.tenant, fixture.draft.JobID)
 				completed <- outcome{finished, err}
 			}()

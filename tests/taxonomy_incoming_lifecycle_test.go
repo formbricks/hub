@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/formbricks/hub/internal/models"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func TestTaxonomyIncomingPauseBeforeClaimMakesNoComputeCall(t *testing.T) {
@@ -21,7 +20,7 @@ func TestTaxonomyIncomingPauseBeforeClaimMakesNoComputeCall(t *testing.T) {
 	require.NotNil(t, job)
 	setTaxonomyAutomation(t, fixture, false)
 	client, dispatched := observedClassificationClient(t, fixture)
-	finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, job.ID)
+	finished, err := newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, job.ID)
 	require.NoError(t, err)
 	require.True(t, finished)
 
@@ -50,7 +49,7 @@ func TestTaxonomyIncomingErasureCannotResurrectReceiptOrAssignment(t *testing.T)
 	_, err = fixture.harness.db.Exec(t.Context(), `DELETE FROM feedback_records WHERE tenant_id=$1 AND id=$2`, fixture.tenant, record)
 	require.NoError(t, err)
 	client, dispatched := observedClassificationClient(t, fixture)
-	finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, job.ID)
+	finished, err := newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, job.ID)
 	require.NoError(t, err)
 	require.True(t, finished)
 	status, err := fixture.jobs.GetJob(t.Context(), fixture.tenant, job.ID)
@@ -127,7 +126,7 @@ func TestTaxonomyIncomingSourceWriterAndClaimDoNotLoseNewVersion(t *testing.T) {
 
 	require.NotNil(t, job, "the committed newer source version must survive the claim race")
 	client, dispatched := observedClassificationClient(t, fixture)
-	finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).ProcessBatch(ctx, fixture.tenant, job.ID)
+	finished, err := newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(ctx, fixture.tenant, job.ID)
 	require.NoError(t, err)
 	require.True(t, finished)
 	input := nextDispatchedClassification(t, dispatched)

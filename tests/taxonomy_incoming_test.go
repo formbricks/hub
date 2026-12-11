@@ -48,7 +48,7 @@ func TestTaxonomyIncomingClassifiesOnlyEnabledLiveDataset(t *testing.T) {
 	require.Equal(t, "incoming", job.Kind)
 	require.Equal(t, int64(1), job.RecordCount)
 	client, dispatched := observedClassificationClient(t, fixture)
-	finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).ProcessBatch(ctx, fixture.tenant, job.ID)
+	finished, err := newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(ctx, fixture.tenant, job.ID)
 	require.NoError(t, err)
 	require.True(t, finished)
 	input := nextDispatchedClassification(t, dispatched)
@@ -111,7 +111,7 @@ func TestTaxonomyIncomingPauseDuringComputeRetainsAndResumesSourceVersion(t *tes
 		assert.NoError(t, pauseErr)
 		assert.NoError(t, json.NewEncoder(writer).Encode(completedClassification(input, fixture)))
 	}))
-	finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).ProcessBatch(ctx, fixture.tenant, job.ID)
+	finished, err := newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(ctx, fixture.tenant, job.ID)
 	require.NoError(t, err)
 	require.True(t, finished)
 

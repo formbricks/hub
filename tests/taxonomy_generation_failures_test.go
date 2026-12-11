@@ -10,7 +10,6 @@ import (
 	"github.com/formbricks/hub/internal/huberrors"
 	"github.com/formbricks/hub/internal/models"
 	"github.com/formbricks/hub/internal/repository"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func TestInitialGenerationFailureIsBoundedVisibleAndNeverPublishesAnEmptyFallback(t *testing.T) {
@@ -39,7 +38,7 @@ func TestInitialGenerationFailureIsBoundedVisibleAndNeverPublishesAnEmptyFallbac
 		writer.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	for attempt := range 5 {
-		finished, processErr := service.NewTaxonomyClassificationJobs(jobs, client).ProcessBatch(t.Context(), scope.TenantID, job.ID)
+		finished, processErr := newTaxonomyTestJobs(jobs, client).ProcessBatch(t.Context(), scope.TenantID, job.ID)
 		require.NoError(t, processErr)
 		require.Equal(t, attempt == 4, finished)
 	}

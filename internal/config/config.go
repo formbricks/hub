@@ -309,6 +309,8 @@ type TenantSettingsCacheConfig struct {
 
 // TaxonomyConfig holds Hub-to-taxonomy service settings.
 type TaxonomyConfig struct {
+	OrganizationPolicyURL      string `env:"TAXONOMY_ORGANIZATION_POLICY_URL"`
+	OrganizationPolicyToken    string `env:"TAXONOMY_ORGANIZATION_POLICY_TOKEN"`
 	ProcessingMaxBatches       int64  `env:"TAXONOMY_PROCESSING_MAX_BATCHES"        env-default:"1000"`
 	ProcessingMaxActiveSeconds int64  `env:"TAXONOMY_PROCESSING_MAX_ACTIVE_SECONDS" env-default:"1800"`
 	ClassificationConcurrency  int    `env:"TAXONOMY_CLASSIFICATION_CONCURRENCY"    env-default:"4"`

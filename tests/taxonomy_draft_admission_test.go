@@ -126,7 +126,7 @@ func newReadyStartOverFixture(t *testing.T, name string) startOverFixture {
 
 	fixture := newStartOverFixture(t, name)
 	for range 2 {
-		_, err := service.NewTaxonomyClassificationJobs(fixture.jobs, fixture.client).
+		_, err := newTaxonomyTestJobs(fixture.jobs, fixture.client).
 			ProcessBatch(t.Context(), fixture.tenant, fixture.draft.JobID)
 		require.NoError(t, err)
 	}

@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/formbricks/hub/internal/models"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func TestInterruptedOriginalDoesNotInheritUnsupportedPeerReason(t *testing.T) {
@@ -41,7 +40,7 @@ func TestInterruptedOriginalDoesNotInheritUnsupportedPeerReason(t *testing.T) {
 
 		assert.NoError(t, json.NewEncoder(w).Encode(output))
 	}))
-	finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
+	finished, err := newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
 	require.NoError(t, err)
 	require.True(t, finished)
 	job, err := fixture.jobs.GetJob(t.Context(), fixture.tenant, fixture.job.ID)

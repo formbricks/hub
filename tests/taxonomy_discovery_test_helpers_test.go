@@ -32,7 +32,7 @@ func finishDiscoveryWithoutAdditions(t *testing.T, fixture classificationJobFixt
 		}))
 	}))
 
-	worker := service.NewTaxonomyClassificationJobs(fixture.jobs, client)
+	worker := newTaxonomyTestJobs(fixture.jobs, client)
 	for batch := 0; batch <= len(fixture.records)/models.TaxonomyClassifyRecordLimit+1; batch++ {
 		status, err := fixture.jobs.GetJob(t.Context(), fixture.tenant, fixture.job.ID)
 		require.NoError(t, err)

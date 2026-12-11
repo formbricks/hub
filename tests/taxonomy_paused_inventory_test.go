@@ -11,7 +11,6 @@ import (
 
 	"github.com/formbricks/hub/internal/models"
 	"github.com/formbricks/hub/internal/repository"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func pausedClaimedIncoming(t *testing.T) classificationJobFixture {
@@ -34,7 +33,7 @@ func pausedClaimedIncoming(t *testing.T) classificationJobFixture {
 	require.NotNil(t, fixture.job)
 	compute, _ := budgetComputeClient(t, 0, 1)
 
-	worker := service.NewTaxonomyClassificationJobs(fixture.jobs, compute)
+	worker := newTaxonomyTestJobs(fixture.jobs, compute)
 	for range 2 {
 		_, err = worker.ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
 		require.NoError(t, err)
@@ -106,7 +105,7 @@ func TestPausedDiscoveryErasureRemainsReachableFromWeeklyInventory(t *testing.T)
 			require.NotNil(t, fixture.job)
 			client, _ := discoveryPublicationClient(t, fixture.tenant, uuid.New())
 
-			worker := service.NewTaxonomyClassificationJobs(fixture.jobs, client)
+			worker := newTaxonomyTestJobs(fixture.jobs, client)
 			for range 2 {
 				_, err = worker.ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
 				require.NoError(t, err)

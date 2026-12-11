@@ -54,7 +54,7 @@ func TestTaxonomyRetrievalAcceptsOnlyTheVocabularyRevisionDispatchedWithStagedAd
 	})
 	require.NoError(t, err)
 	compute, _ := discoveryPublicationClient(t, fixture.tenant, uuid.New())
-	_, err = service.NewTaxonomyClassificationJobs(fixture.jobs, compute).ProcessBatch(t.Context(), fixture.tenant, job.ID)
+	_, err = newTaxonomyTestJobs(fixture.jobs, compute).ProcessBatch(t.Context(), fixture.tenant, job.ID)
 	require.NoError(t, err)
 	batch, err := fixture.jobs.ClaimClassificationBatch(t.Context(), fixture.tenant, job.ID)
 	require.NoError(t, err)

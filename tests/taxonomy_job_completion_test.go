@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/formbricks/hub/internal/models"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func TestTaxonomyRefreshFailedFinalBatchRetainsPublishedAssignments(t *testing.T) {
@@ -34,7 +33,7 @@ func TestTaxonomyRefreshFailedFinalBatchRetainsPublishedAssignments(t *testing.T
 
 		assert.NoError(t, json.NewEncoder(writer).Encode(completedClassification(input, fixture)))
 	}))
-	worker := service.NewTaxonomyClassificationJobs(fixture.jobs, client)
+	worker := newTaxonomyTestJobs(fixture.jobs, client)
 	finished, err := worker.ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
 	require.NoError(t, err)
 	require.False(t, finished)
@@ -98,7 +97,7 @@ func TestTaxonomyRefreshDistinguishesUnmatchedUnsupportedAndIncomplete(t *testin
 
 				assert.NoError(t, json.NewEncoder(writer).Encode(output))
 			}))
-			finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
+			finished, err := newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
 			require.NoError(t, err)
 			require.True(t, finished)
 			status, err := fixture.jobs.GetJob(t.Context(), fixture.tenant, fixture.job.ID)

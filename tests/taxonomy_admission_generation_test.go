@@ -9,7 +9,6 @@ import (
 	"github.com/formbricks/hub/internal/huberrors"
 	"github.com/formbricks/hub/internal/models"
 	"github.com/formbricks/hub/internal/repository"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func TestLateIncomingFailureCannotDeferNewerSuccessfulAdmissionOnTheSameRun(t *testing.T) {
@@ -34,7 +33,7 @@ func TestLateIncomingFailureCannotDeferNewerSuccessfulAdmissionOnTheSameRun(t *t
 	require.NoError(t, err)
 	require.NotNil(t, admitted)
 	client, _ := observedClassificationClient(t, fixture)
-	finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).
+	finished, err := newTaxonomyTestJobs(fixture.jobs, client).
 		ProcessBatch(t.Context(), fixture.tenant, admitted.ID)
 	require.NoError(t, err)
 	require.True(t, finished)
@@ -50,7 +49,7 @@ func TestLateIncomingFailureCannotDeferNewerSuccessfulAdmissionOnTheSameRun(t *t
 	require.NoError(t, err)
 	require.NotNil(t, newer)
 	require.NotEqual(t, admitted.ID, newer.ID)
-	finished, err = service.NewTaxonomyClassificationJobs(fixture.jobs, client).
+	finished, err = newTaxonomyTestJobs(fixture.jobs, client).
 		ProcessBatch(t.Context(), fixture.tenant, newer.ID)
 	require.NoError(t, err)
 	require.True(t, finished)

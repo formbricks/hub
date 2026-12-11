@@ -112,7 +112,7 @@ func TestProcessingBudgetPausesFrozenWorkWithoutPublishingOrRedispatchingComplet
 	var err error
 
 	compute, dispatched := budgetComputeClient(t, 0, 0)
-	processor := service.NewTaxonomyClassificationJobs(jobs, compute)
+	processor := newTaxonomyTestJobs(jobs, compute)
 	_, err = processor.ProcessBatch(ctx, fixture.tenant, job.ID)
 	require.NoError(t, err)
 	_, err = processor.ProcessBatch(ctx, fixture.tenant, job.ID)
@@ -141,7 +141,7 @@ func TestActiveComputeBudgetAccountsForCompletedAndInterruptedAdmissions(t *test
 			fixture := newProcessingBudgetFixture(t, models.TaxonomyProcessingLimits{MaxComputeBatches: 1000, MaxActiveComputeSeconds: 1})
 			if scenario == "completed" {
 				compute, dispatched := budgetComputeClient(t, 1100*time.Millisecond, 0)
-				_, err := service.NewTaxonomyClassificationJobs(fixture.jobs, compute).ProcessBatch(ctx, fixture.tenant, fixture.job.ID)
+				_, err := newTaxonomyTestJobs(fixture.jobs, compute).ProcessBatch(ctx, fixture.tenant, fixture.job.ID)
 				require.NoError(t, err)
 				require.Len(t, dispatched, 1)
 			} else {

@@ -110,7 +110,7 @@ func TestTaxonomyRefreshPublishesOnlyAfterAllBatches(t *testing.T) {
 	}, compute.Client())
 	require.NoError(t, err)
 
-	worker := service.NewTaxonomyClassificationJobs(jobs, client)
+	worker := newTaxonomyTestJobs(jobs, client)
 	finished, err := worker.ProcessBatch(ctx, tenant, job.ID)
 	require.NoError(t, err)
 	require.False(t, finished)
@@ -153,7 +153,7 @@ func TestTaxonomyRefreshPublishesOnlyAfterAllBatches(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(32), status.CompletedCount)
 	// A new worker instance resumes from the durable checkpoint.
-	finished, err = service.NewTaxonomyClassificationJobs(jobs, client).ProcessBatch(ctx, tenant, job.ID)
+	finished, err = newTaxonomyTestJobs(jobs, client).ProcessBatch(ctx, tenant, job.ID)
 	require.NoError(t, err)
 	require.True(t, finished)
 
@@ -193,7 +193,7 @@ func TestTaxonomyRefreshDeduplicatesExistingLegacyMatch(t *testing.T) {
 
 		assert.NoError(t, json.NewEncoder(writer).Encode(completedClassification(input, fixture)))
 	}))
-	finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
+	finished, err := newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
 	require.NoError(t, err)
 	require.True(t, finished)
 	assignments, err := fixture.harness.repo.GetFeedbackRecordTopicAssignments(t.Context(), fixture.record, fixture.tenant)

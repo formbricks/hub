@@ -12,7 +12,6 @@ import (
 	"github.com/formbricks/hub/internal/huberrors"
 	"github.com/formbricks/hub/internal/models"
 	"github.com/formbricks/hub/internal/repository"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func completedDiscovery(input models.TaxonomyDiscoverRequest) models.TaxonomyDiscoverResponse {
@@ -144,7 +143,7 @@ func TestTaxonomyDiscoveryFailuresRetainLastPublishedAssignments(t *testing.T) {
 				assert.NoError(t, json.NewEncoder(writer).Encode(output))
 			}))
 			for attempt := 1; attempt <= scenario.attempts; attempt++ {
-				finished, processErr := service.NewTaxonomyClassificationJobs(fixture.jobs, client).
+				finished, processErr := newTaxonomyTestJobs(fixture.jobs, client).
 					ProcessBatch(ctx, fixture.tenant, fixture.job.ID)
 				require.NoError(t, processErr)
 				require.Equal(t, attempt == scenario.attempts, finished)
@@ -163,7 +162,7 @@ func TestTaxonomyDiscoveryFailuresRetainLastPublishedAssignments(t *testing.T) {
 				require.Equal(t, fixture.tree.leafID, assignments.Assignments[0].TopicID)
 			}
 
-			finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).ProcessBatch(ctx, fixture.tenant, fixture.job.ID)
+			finished, err := newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(ctx, fixture.tenant, fixture.job.ID)
 			require.NoError(t, err)
 			require.True(t, finished)
 			require.EqualValues(t, scenario.attempts, calls.Load())

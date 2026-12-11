@@ -101,12 +101,12 @@ func TestDiscoveryPartialReservationPreservesEarlierBatchAndRecovers(t *testing.
 
 		assert.NoError(t, json.NewEncoder(w).Encode(output))
 	}))
-	worker := service.NewTaxonomyClassificationJobs(fixture.jobs, client)
+	worker := newTaxonomyTestJobs(fixture.jobs, client)
 	finished, err := worker.ProcessBatch(ctx, fixture.tenant, fixture.job.ID)
 	require.NoError(t, err)
 	require.False(t, finished)
 	foreignClient, foreignPaths := discoveryPublicationClient(t, foreign.tenant, collision)
-	finished, err = service.NewTaxonomyClassificationJobs(foreign.jobs, foreignClient).ProcessBatch(ctx, foreign.tenant, foreign.job.ID)
+	finished, err = newTaxonomyTestJobs(foreign.jobs, foreignClient).ProcessBatch(ctx, foreign.tenant, foreign.job.ID)
 	require.NoError(t, err)
 	require.False(t, finished)
 	require.Equal(t, "/v1/discover", <-foreignPaths)
@@ -258,8 +258,8 @@ func TestDiscoveryConcurrentReservationsHaveOneCompleteWinner(t *testing.T) {
 			assert.NoError(t, json.NewEncoder(w).Encode(output))
 		}))
 	}
-	firstWorker := service.NewTaxonomyClassificationJobs(first.jobs, makeClient(false))
-	secondWorker := service.NewTaxonomyClassificationJobs(second.jobs, makeClient(true))
+	firstWorker := newTaxonomyTestJobs(first.jobs, makeClient(false))
+	secondWorker := newTaxonomyTestJobs(second.jobs, makeClient(true))
 
 	type result struct {
 		finished bool

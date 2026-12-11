@@ -10,7 +10,6 @@ import (
 
 	"github.com/formbricks/hub/internal/huberrors"
 	"github.com/formbricks/hub/internal/models"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func pausedProcessingFixture(t *testing.T) classificationJobFixture {
@@ -19,7 +18,7 @@ func pausedProcessingFixture(t *testing.T) classificationJobFixture {
 
 	compute, _ := budgetComputeClient(t, 0, 0)
 	for range 2 {
-		_, err := service.NewTaxonomyClassificationJobs(fixture.jobs, compute).ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
+		_, err := newTaxonomyTestJobs(fixture.jobs, compute).ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
 		require.NoError(t, err)
 	}
 

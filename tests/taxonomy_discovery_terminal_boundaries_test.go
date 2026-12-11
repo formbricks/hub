@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/formbricks/hub/internal/models"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func TestReturnedTerminalDiscoverySettlesElapsedTimeAndErasedOriginals(t *testing.T) {
@@ -59,7 +58,7 @@ func TestReturnedTerminalDiscoverySettlesElapsedTimeAndErasedOriginals(t *testin
 func TestRefreshDoesNotCoalesceDiscardedRunningDiscovery(t *testing.T) {
 	fixture := newClassificationJobFixtureWithRecords(t, "refresh-discarded-running", 3)
 	client, paths := discoveryPublicationClient(t, fixture.tenant, uuid.New())
-	finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).
+	finished, err := newTaxonomyTestJobs(fixture.jobs, client).
 		ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
 	require.NoError(t, err)
 	require.False(t, finished)
@@ -109,7 +108,7 @@ func TestDiscoveryReplyReconcilesErasedSupportBeforeStaging(t *testing.T) {
 			}
 
 			compute, _ := budgetComputeClient(t, 0, 0)
-			finished, err = service.NewTaxonomyClassificationJobs(fixture.jobs, compute).
+			finished, err = newTaxonomyTestJobs(fixture.jobs, compute).
 				ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
 			require.NoError(t, err)
 			require.True(t, finished)
@@ -129,7 +128,7 @@ func TestRefreshRechecksDiscoveryErasureAfterWaitingForSourceLocks(t *testing.T)
 		t.Run(state, func(t *testing.T) {
 			fixture := newClassificationJobFixtureWithRecords(t, "refresh-review-erasure-race", 3)
 			client, paths := discoveryPublicationClient(t, fixture.tenant, uuid.New())
-			finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).
+			finished, err := newTaxonomyTestJobs(fixture.jobs, client).
 				ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
 			require.NoError(t, err)
 			require.False(t, finished)

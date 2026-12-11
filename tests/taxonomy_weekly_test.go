@@ -141,7 +141,7 @@ func TestTaxonomyWeeklyPauseBeforeClaimRecoversWhenReenabled(t *testing.T) {
 		calls.Add(1)
 		writer.WriteHeader(http.StatusServiceUnavailable)
 	}))
-	finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, job.ID)
+	finished, err := newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, job.ID)
 	require.NoError(t, err)
 	require.True(t, finished)
 	require.Zero(t, calls.Load(), "paused automatic discovery must not call a provider")

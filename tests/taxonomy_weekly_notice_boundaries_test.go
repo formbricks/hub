@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/formbricks/hub/internal/models"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func TestTaxonomyWeeklyNoticePagesCurrentNamesWithoutRevivingRemovedTopics(t *testing.T) {
@@ -64,7 +63,7 @@ func TestTaxonomyWeeklyNoticePagesCurrentNamesWithoutRevivingRemovedTopics(t *te
 		assert.NoError(t, json.NewEncoder(writer).Encode(completedClassification(input, fixture)))
 	}))
 	for batch := range 2 {
-		finished, processErr := service.NewTaxonomyClassificationJobs(fixture.jobs, client).
+		finished, processErr := newTaxonomyTestJobs(fixture.jobs, client).
 			ProcessBatch(t.Context(), fixture.tenant, job.ID)
 		require.NoError(t, processErr)
 		require.Equal(t, batch == 1, finished)

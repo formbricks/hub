@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/formbricks/hub/internal/models"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func TestStartOverActivationRecoversPostCutoffIncomingWorkOnTheOldTree(t *testing.T) {
@@ -38,7 +37,7 @@ func TestStartOverActivationRecoversPostCutoffIncomingWorkOnTheOldTree(t *testin
 				assert.NoError(t, json.NewEncoder(writer).Encode(completedClassification(input, fixture.classificationJobFixture)))
 			}))
 			if state == "completed" {
-				finished, processErr := service.NewTaxonomyClassificationJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, old.ID)
+				finished, processErr := newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, old.ID)
 				require.NoError(t, processErr)
 				require.True(t, finished)
 
@@ -48,7 +47,7 @@ func TestStartOverActivationRecoversPostCutoffIncomingWorkOnTheOldTree(t *testin
 				require.Zero(t, receipts, "the old live tree already acknowledged this arrival")
 			}
 
-			processor := service.NewTaxonomyClassificationJobs(fixture.jobs, fixture.client)
+			processor := newTaxonomyTestJobs(fixture.jobs, fixture.client)
 			finished, err := processor.ProcessBatch(t.Context(), fixture.tenant, applying.JobID)
 			require.NoError(t, err)
 			require.True(t, finished)
@@ -63,7 +62,7 @@ func TestStartOverActivationRecoversPostCutoffIncomingWorkOnTheOldTree(t *testin
 			require.True(t, pending, "activation itself must re-pend the arrival before any obsolete worker runs")
 
 			if state == "queued" {
-				finished, err = service.NewTaxonomyClassificationJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, old.ID)
+				finished, err = newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, old.ID)
 				require.NoError(t, err)
 				require.True(t, finished, "old-run workers must finish stale without consuming replacement receipts")
 			}

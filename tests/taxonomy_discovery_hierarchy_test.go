@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/formbricks/hub/internal/models"
-	"github.com/formbricks/hub/internal/service"
 )
 
 func TestTaxonomyDiscoveryCarriesPrivateParentsAcrossBatchesAndPublishesOnce(t *testing.T) {
@@ -84,7 +83,7 @@ func TestTaxonomyDiscoveryCarriesPrivateParentsAcrossBatchesAndPublishesOnce(t *
 		assert.NoError(t, json.NewEncoder(writer).Encode(output))
 	}))
 	for batch := range 4 {
-		finished, err := service.NewTaxonomyClassificationJobs(fixture.jobs, client).
+		finished, err := newTaxonomyTestJobs(fixture.jobs, client).
 			ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
 		require.NoError(t, err)
 		require.Equal(t, batch == 3, finished)

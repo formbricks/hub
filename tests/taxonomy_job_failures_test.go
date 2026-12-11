@@ -93,7 +93,7 @@ func TestTaxonomyRefreshUnavailableIsBoundedAndNeverUnmatched(t *testing.T) {
 		writer.WriteHeader(http.StatusServiceUnavailable)
 	}))
 
-	worker := service.NewTaxonomyClassificationJobs(fixture.jobs, client)
+	worker := newTaxonomyTestJobs(fixture.jobs, client)
 	for attempt := 1; attempt <= 5; attempt++ {
 		finished, err := worker.ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
 		require.NoError(t, err)
