@@ -128,6 +128,16 @@ func finishDiscoveryInputs(ctx context.Context, transaction tenantWriteTx, job *
 			state, reason = "incomplete", "processing_incomplete"
 		}
 
+		// Erasure reconciles the complete frozen roster, not only the discovery sample.
+		progress, err := readClassificationProgress(ctx, transaction, job)
+		if err != nil {
+			return err
+		}
+
+		if err := saveClassificationProgress(ctx, transaction, job, progress, true); err != nil {
+			return err
+		}
+
 		return setClassificationJobTerminal(ctx, transaction, job, state, reason)
 	}
 

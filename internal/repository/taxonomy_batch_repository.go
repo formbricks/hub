@@ -63,9 +63,18 @@ func (r *TaxonomyJobsRepository) ClaimClassificationBatch(ctx context.Context, t
 		}
 
 		if len(request.Records) == 0 {
-			_, err := finishClassificationInputs(ctx, transaction, job, run)
+			finished, err := finishClassificationInputs(ctx, transaction, job, run)
+			if err != nil {
+				return err
+			}
 
-			return err
+			if !finished {
+				// The selected page can disappear during source locking while later inputs survive.
+				// Roll back this unadmitted lease so the worker can immediately retry that work.
+				return huberrors.NewConflictError("the selected originals were erased; retry the remaining work")
+			}
+
+			return nil
 		}
 
 		admitted, err := reserveTaxonomyComputeBatch(ctx, transaction, job, token)

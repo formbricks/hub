@@ -68,6 +68,12 @@ func (r *TaxonomyJobsRepository) CheckpointDiscoveryBatch(ctx context.Context,
 			return setClassificationJobTerminal(ctx, transaction, job, "stale", "discovery_source_changed")
 		}
 
+		// This compute response returned normally. Settle its actual elapsed time before any
+		// terminal cleanup, which reserves the conservative charge for abandoned admissions.
+		if err := releaseTaxonomyBatch(ctx, transaction, job, batch.Token); err != nil {
+			return err
+		}
+
 		usage, err := json.Marshal(response.Usage)
 		if err != nil {
 			return fmt.Errorf("encode discovery usage: %w", err)
@@ -81,6 +87,11 @@ func (r *TaxonomyJobsRepository) CheckpointDiscoveryBatch(ctx context.Context,
 		}
 
 		if response.Status == models.TaxonomyClassifyCompleted {
+			response.Candidates, err = reconcileDiscoverySupport(ctx, transaction, job, batch.Request, response.Candidates)
+			if err != nil {
+				return err
+			}
+
 			if len(batch.Request.Topics)+len(response.Candidates) > models.MaxCuratedTaxonomyTopics {
 				finished = true
 
@@ -123,7 +134,7 @@ func (r *TaxonomyJobsRepository) CheckpointDiscoveryBatch(ctx context.Context,
 
 		finished = job.State != "queued" && job.State != "running"
 
-		return releaseTaxonomyBatch(ctx, transaction, job, batch.Token)
+		return nil
 	})
 	if err != nil {
 		return false, fmt.Errorf("checkpoint taxonomy discovery: %w", err)

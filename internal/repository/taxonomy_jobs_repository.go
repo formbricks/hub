@@ -122,7 +122,7 @@ func (r *TaxonomyJobsRepository) CreateRefresh(ctx context.Context, req models.C
 
 			sameSnapshot := sameVocabulary && existing.TreeID == rootID && existing.TreeRevision == run.CurationRevision &&
 				existing.Context.ConfigurationRevision == applied.ConfigurationRevision
-			if sameSnapshot && existing.State == "incomplete" {
+			if sameSnapshot {
 				sameSnapshot, err = reviewTaxonomyJobSnapshot(ctx, transaction, existing, run)
 				if err != nil {
 					return err
