@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"log/slog"
 	"os"
@@ -35,8 +36,8 @@ func run() int {
 		return 1
 	}
 
-	cfg, err := config.Load()
-	if err != nil || cfg.Database.URL == "" || cfg.Database.URL == config.DefaultDatabaseURL {
+	cfg, err := loadPreflightConfig()
+	if err != nil {
 		slog.Error("valid configuration with an explicit DATABASE_URL is required")
 
 		return 1
@@ -71,4 +72,15 @@ func run() int {
 	}
 
 	return 0
+}
+
+var errPreflightConfiguration = errors.New("valid configuration with an explicit DATABASE_URL is required")
+
+func loadPreflightConfig() (*config.Config, error) {
+	cfg, err := config.Load()
+	if err != nil || cfg.Database.URL == "" || strings.TrimSpace(os.Getenv("DATABASE_URL")) == "" {
+		return nil, errPreflightConfiguration
+	}
+
+	return cfg, nil
 }
