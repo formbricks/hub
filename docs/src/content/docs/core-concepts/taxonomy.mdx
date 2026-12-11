@@ -85,11 +85,11 @@ Read `GET /v1/taxonomy/topics?tenant_id=TENANT_ID` for the shared live tree and 
 | Merge     | `POST /v1/taxonomy/topics/{topic_id}/merge` | Keeps `target_id`, combines assignments without duplicates, preserves children and redirects the source ID. |
 | Remove    | `DELETE /v1/taxonomy/topics/{topic_id}`     | Retires the whole subtree and hides its assignments immediately, preserving feedback.                       |
 
-Every request carries `tenant_id`, the application-authorized `actor_id` and `expected_revision`. Every curated edit, including rename, also requires a UUID `mutation_id`: reuse it only for the identical retry. The edit and receipt commit atomically. A stale revision for a change or reuse with different input returns `409`. Add rejects existing sibling labels. Move and merge reject cycles, child conflicts and excessive depth.
+Every request carries `tenant_id`, the application-authorized `actor_id` and `expected_revision`. Every curated edit, including rename, also requires a UUID `mutation_id`: reuse it only for the identical retry within the same live tree lifetime. Applying a Start over draft starts a new lifetime; old mutation receipts do not carry over. The edit and receipt commit atomically. A stale revision for a change or reuse with different input returns `409`. Add rejects existing sibling labels. Move and merge reject cycles, child conflicts and excessive depth.
 
 Each live tree retains at most 10,000 curation retry receipts, with a 4 MiB result limit and 64 MiB total stored JSON budget. A new request that exceeds a budget returns `400` and rolls back its entire edit and revision. Existing identical retries remain available at capacity. These write-processing limits do not truncate stored labels or tree reads.
 
-Merged names remain matching synonyms until the destination is explicitly renamed. Removal retains current names, original names, prior rename vocabulary and merged-source history for this tree lifetime. Existing legacy removals adopt their historical names and descendants before edits are enabled; merged-source retirement alone does not reject a meaning. A known rejected label cannot be recreated through add or either rename endpoint. Labels compare using Unicode normalization and case folding. Retained feedback whose match was removed becomes pending for further classification rather than being reported as a successful unmatched answer.
+Merged names remain matching synonyms until the destination label actually changes. Repeating its exact current label preserves synonyms and the curation revision. Removal retains current names, original names, prior rename vocabulary and merged-source history for this tree lifetime. Existing legacy removals adopt their historical names and descendants before edits are enabled; merged-source retirement alone does not reject a meaning. A known rejected label cannot be recreated through add or either rename endpoint. Labels compare using Unicode normalization and case folding. Retained feedback whose match was removed becomes pending for further classification rather than being reported as a successful unmatched answer.
 
 Removal history processing is bounded to 100,000 stored vocabulary entries and 8 MiB of label text per tree. Exceeding the supported budget rejects the whole removal and retains the live tree, its assignments and curation revision. Tenant data purge removes this derived history along with the tree.
 
@@ -492,3 +492,12 @@ change after use, even though migration syntax has guarded Down sections.
 - [Self-Hosted Embeddings](/guides/hub-self-hosted-embeddings) - Configure the embeddings taxonomy builds on
 - [Environment Variables](/reference/environment-variables#taxonomy) - Configure the taxonomy service
 - [API Reference](/api) - Every taxonomy endpoint in detail
+
+
+### Context text measures
+
+Graph identity accepts up to 255 Unicode code points, independent of its UTF-8 byte length.
+Document IDs, names and descriptions use UTF-16 code units (100, 200 and 8000 respectively);
+an astral character uses two units. Content IDs are nonempty and globally unique within the
+document, names are nonblank, and every text value prohibits NUL. The complete canonical UTF-8
+JSON document must also fit the 262144-byte limit. These checks apply atomically before storage.

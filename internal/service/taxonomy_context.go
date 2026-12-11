@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/formbricks/hub/internal/huberrors"
 	"github.com/formbricks/hub/internal/models"
@@ -34,7 +35,7 @@ func (s *TaxonomyService) ApplyContext(
 	}
 
 	input.TenantID = tenant
-	if strings.TrimSpace(input.GraphID) == "" || len(input.GraphID) > 255 || strings.ContainsRune(input.GraphID, 0) ||
+	if strings.TrimSpace(input.GraphID) == "" || utf8.RuneCountInString(input.GraphID) > 255 || strings.ContainsRune(input.GraphID, 0) ||
 		input.ConfigurationRevision < 1 || input.ConfigurationRevision > models.TaxonomyContextMaxRevision ||
 		input.GraphRevision < 1 || input.GraphRevision > models.TaxonomyContextMaxRevision {
 		return nil, huberrors.NewValidationError("context", "a graph identity and positive configuration and graph revisions are required")

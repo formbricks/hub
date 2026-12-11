@@ -2795,7 +2795,7 @@ paths:
             tags:
                 - Taxonomy
             summary: Rename a curated topic
-            description: Changes future matching vocabulary, preserves topic identity and assignments, and rejects a stale tree revision. An identical mutation ID retry returns its original result even after another edit. Reuse with another actor, target or payload returns 409.
+            description: Changes future matching vocabulary, preserves topic identity and assignments, and rejects a stale tree revision. An identical mutation ID retry returns its original result even after another edit within the same live tree lifetime. Applying a Start over draft creates a new lifetime and does not carry over old mutation receipts. Reuse with another actor, target or payload returns 409.
             operationId: rename-taxonomy-topic
             parameters:
                 - name: topic_id
@@ -3441,7 +3441,7 @@ paths:
             tags:
                 - Taxonomy
             summary: Count feedback records per taxonomy node
-            description: Returns the feedback-record count for every visible node in a taxonomy run. Each count is a subtree total, so a topic (branch) reports the sum of its subtopics and the root reports the run total. Tenant-scoped; returns 404 if the run does not belong to the tenant.
+            description: Returns the feedback-record count for every visible node in a taxonomy run. Each count is distinct original answers assigned to that node or its descendants. An answer matching two siblings counts once in their common ancestor, so sibling counts are not summed. The root reports distinct assigned answers, excluding unmatched answers. Tenant-scoped; returns 404 if the run does not belong to the tenant.
             operationId: count-taxonomy-node-records
             parameters:
                 - name: run_id
@@ -4129,7 +4129,7 @@ components:
         KnowledgeGraphContextDocument:
             type: object
             additionalProperties: false
-            description: Complete version-one context content, with unique content IDs and at most 2000 total items. Contains no graph, workspace or credential identity.
+            description: Complete version-one context content, with globally unique nonempty content IDs and at most 2000 total items. IDs, names and descriptions prohibit NUL; names must be nonblank. Text limits are additionally enforced in UTF-16 code units (IDs 100, names 200, descriptions 8000), with astral characters using two units. Contains no graph, workspace or credential identity.
             required: [schemaVersion, sections]
             properties:
                 schemaVersion: {type: integer, const: 1}
@@ -5513,7 +5513,7 @@ components:
                 matching_synonyms:
                     type: array
                     maxItems: 10000
-                    description: Active merged names used for future matching. An explicit rename clears them while retaining edit history.
+                    description: Active merged names used for future matching. An actual label change clears them while retaining edit history; repeating the exact current label preserves them.
                     items:
                         type: string
                         maxLength: 2048
