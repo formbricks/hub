@@ -113,11 +113,21 @@ func embeddingEligibleTextSQL(kind models.EmbeddingInputKind) string {
 // prefix and EMBEDDING_MAX_INPUT_BYTES are deployment settings, not record content, and are not
 // covered: changing either does not mark existing vectors stale.
 func embeddingSourceHashSQL(kind models.EmbeddingInputKind) string {
-	columns := []string{"fr.field_label", "fr.value_text"}
-	if kind.ReadsTranslation() {
-		columns = append(columns, "fr.value_text_translated", "("+taxonomyOriginalAnswerTextSQL+")")
+	columns := []string{"fr.field_label", "fr.value_text", "fr.value_text_translated", "(" + taxonomyOriginalAnswerTextSQL + ")"}
+	if !kind.ReadsTranslation() {
+		return lengthPrefixedEmbeddingHashSQL(columns[:2])
 	}
 
+	legacyHash := lengthPrefixedEmbeddingHashSQL(columns[:3])
+	selectedOriginalHash := lengthPrefixedEmbeddingHashSQL(columns)
+
+	// Ordinary originals retain the predecessor hash: deploying new provenance must not enqueue
+	// every unchanged vector. A newly selected write-in differs from the old value_text input.
+	return "CASE WHEN (" + taxonomyOriginalAnswerTextSQL + `) COLLATE "C" IS NOT DISTINCT FROM fr.value_text COLLATE "C" THEN ` +
+		legacyHash + " ELSE " + selectedOriginalHash + " END"
+}
+
+func lengthPrefixedEmbeddingHashSQL(columns []string) string {
 	const partsPerColumn = 2 // length prefix, value
 
 	parts := make([]string, 0, partsPerColumn*len(columns))
