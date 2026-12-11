@@ -43,6 +43,11 @@ func pausedClaimedIncoming(t *testing.T) classificationJobFixture {
 	require.NoError(t, err)
 	require.Equal(t, "incomplete", paused.State)
 
+	// Rehearse retained paused receipts created before terminal claim release was introduced.
+	_, err = fixture.harness.db.Exec(t.Context(), `UPDATE taxonomy_classification_changes SET claimed_job_id=$2
+ WHERE tenant_id=$1`, fixture.tenant, fixture.job.ID)
+	require.NoError(t, err)
+
 	var unclaimed, claimed int
 	require.NoError(t, fixture.harness.db.QueryRow(t.Context(), `SELECT count(*) FILTER(WHERE claimed_job_id IS NULL),
  count(*) FILTER(WHERE claimed_job_id=$2) FROM taxonomy_classification_changes WHERE tenant_id=$1`,

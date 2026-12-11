@@ -135,7 +135,7 @@ func TestPausedIncomingSourceRoundTripCannotCrowdOutRunnableWork(t *testing.T) {
 	processor := newTaxonomyTestJobs(fixture.jobs, compute)
 	for range 2 {
 		_, err = processor.ProcessBatch(ctx, fixture.tenant, job.ID)
-		require.NoError(t, err)
+		requireTaxonomyCheckpoint(t, err)
 	}
 
 	first := <-dispatched

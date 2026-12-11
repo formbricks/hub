@@ -925,7 +925,11 @@ func (r *TaxonomyRepository) StoreResultAndActivate(
               WHERE id=$1 AND tenant_id=$2 AND status='running'`, runID, tenantID)
 		}
 
-		return fmt.Errorf("terminalize stale taxonomy callback: %w", err)
+		if err != nil {
+			return fmt.Errorf("store taxonomy callback: %w", err)
+		}
+
+		return nil
 	})
 	if err != nil {
 		return nil, err
