@@ -38,12 +38,19 @@ type TaxonomyDraft struct {
 	UpdatedAt    time.Time `json:"updated_at"`
 }
 
+// TaxonomyDraftTree exposes the private preview's current revision without changing legacy run JSON.
+type TaxonomyDraftTree struct {
+	Run      TaxonomyRun   `json:"run"`
+	Root     *TaxonomyNode `json:"root"`
+	Revision int64         `json:"revision"`
+}
+
 // TaxonomyDraftReview is served only through the application's organization-admin draft workflow.
 type TaxonomyDraftReview struct {
-	RequiresRebuild bool                  `json:"requires_rebuild"`
-	Draft           *TaxonomyDraft        `json:"draft"`
-	Job             *TaxonomyJob          `json:"job"`
-	Tree            *TaxonomyTreeResponse `json:"tree"`
+	RequiresRebuild bool               `json:"requires_rebuild"`
+	Draft           *TaxonomyDraft     `json:"draft"`
+	Job             *TaxonomyJob       `json:"job"`
+	Tree            *TaxonomyDraftTree `json:"tree"`
 }
 
 // TaxonomyDraftActionRequest records an administrator's retry-safe Apply or Discard decision.

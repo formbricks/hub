@@ -73,7 +73,7 @@ func readDraftReview(ctx context.Context, transaction pgx.Tx, draft *models.Taxo
 		return nil, err
 	}
 
-	review.Tree = &models.TaxonomyTreeResponse{Run: *run, Root: buildTaxonomyTree(nodes)}
+	review.Tree = &models.TaxonomyDraftTree{Run: *run, Root: buildTaxonomyTree(nodes), Revision: run.CurationRevision}
 
 	return review, nil
 }

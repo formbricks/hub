@@ -4202,6 +4202,15 @@ components:
                 created_at: {type: string, format: date-time}
                 updated_at: {type: string, format: date-time}
             required: [id, tenant_id, run_id, base_run_id, base_tree_id, base_revision, job_id, state, created_at, updated_at]
+        TaxonomyDraftTree:
+            type: object
+            additionalProperties: false
+            description: Private reviewed tree with its explicit current curation revision; the legacy run representation is unchanged.
+            required: [run, root, revision]
+            properties:
+                run: {$ref: '#/components/schemas/TaxonomyRunData'}
+                root: {$ref: '#/components/schemas/TaxonomyNodeData'}
+                revision: {type: integer, format: int64, minimum: 1}
         TaxonomyDraftReview:
             type: object
             additionalProperties: false
@@ -4211,7 +4220,7 @@ components:
                 requires_rebuild: {type: boolean}
                 tree:
                     oneOf:
-                        - {$ref: '#/components/schemas/TaxonomyTreeOutputBody'}
+                        - {$ref: '#/components/schemas/TaxonomyDraftTree'}
                         - {type: 'null'}
             required: [draft, job, requires_rebuild, tree]
         ResumeTaxonomyJobInputBody:
