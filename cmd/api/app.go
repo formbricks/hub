@@ -502,7 +502,22 @@ func NewApp(cfg *config.Config, db *pgxpool.Pool) (*App, error) {
 
 	taxonomyJobs := repository.NewTaxonomyJobsRepository(db, cfg.Taxonomy.ProcessingLimits())
 
+	var taxonomyPolicy service.TaxonomyOrganizationPolicy
+
+	if taxonomyStarter != nil {
+		var policyErr error
+
+		taxonomyPolicy, policyErr = service.NewTaxonomyOrganizationPolicy(cfg.Taxonomy.OrganizationPolicyURL,
+			cfg.Taxonomy.OrganizationPolicyToken)
+		if policyErr != nil {
+			cleanupNewAppStartupFailure(context.Background(), messageManager, riverClient, tracerProvider, meterProvider)
+
+			return nil, fmt.Errorf("configure taxonomy organization policy: %w", policyErr)
+		}
+	}
+
 	taxonomyService := service.NewTaxonomyService(service.NewTaxonomyServiceParams{
+		OrganizationPolicy:    taxonomyPolicy,
 		Repo:                  taxonomyRepo,
 		GenerationJobs:        taxonomyJobs,
 		Starter:               taxonomyStarter,
@@ -529,7 +544,7 @@ func NewApp(cfg *config.Config, db *pgxpool.Pool) (*App, error) {
 			return nil, fmt.Errorf("configure taxonomy retrieval: %w", retrievalErr)
 		}
 
-		taxonomyEmbeddings = service.NewTaxonomyEmbeddingService(taxonomyJobs, retrievalClient, embeddingModel)
+		taxonomyEmbeddings = service.NewTaxonomyEmbeddingService(taxonomyJobs, retrievalClient, embeddingModel, taxonomyPolicy)
 	}
 
 	taxonomyInternalHandler := handlers.NewTaxonomyInternalHandler(handlers.TaxonomyInternalHandlerDependencies{

@@ -16,7 +16,7 @@ import (
 	"github.com/formbricks/hub/internal/models"
 )
 
-func TestTaxonomyClassifyHTTPRejectsUntrustedResponsesAtomically(t *testing.T) {
+func TestTaxonomyClassifyHTTPFencesEnvelopeAndIsolatesIdentifiedRecordFailures(t *testing.T) {
 	cases := []struct {
 		name   string
 		mutate func(map[string]any)
@@ -175,19 +175,32 @@ func TestTaxonomyClassifyHTTPRejectsUntrustedResponsesAtomically(t *testing.T) {
 			classifyReplyRecord(response)["credentials"] = "DO_NOT_LEAK"
 		}},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, scenario := range cases {
+		t.Run(scenario.name, func(t *testing.T) {
 			input := classifyClientInput()
 			reply := classifyClientReply(input)
-			tc.mutate(reply)
+			scenario.mutate(reply)
 
 			client := newClassifyHTTPClient(t, func(w http.ResponseWriter, _ *http.Request) {
 				assert.NoError(t, json.NewEncoder(w).Encode(reply))
 			})
 			result, err := client.ClassifyAnswers(context.Background(), input)
-			require.ErrorIs(t, err, ErrTaxonomyComputeInvalidResponse)
-			require.Nil(t, result)
-			require.NotContains(t, err.Error(), "DO_NOT_LEAK")
+
+			switch scenario.name {
+			case "foreign tenant", "foreign job", "foreign tree", "stale tree", "mixed graph identity", "mixed graph revision",
+				"missing nullable graph identity", "missing records", "null records", "missing record", "foreign record", "missing record ID":
+				require.ErrorIs(t, err, ErrTaxonomyComputeInvalidResponse)
+				require.Nil(t, result)
+				require.NotContains(t, err.Error(), "DO_NOT_LEAK")
+			default:
+				require.NoError(t, err)
+				require.Len(t, result.Records, 1)
+				require.Equal(t, models.TaxonomyClassifyFailed, result.Records[0].Status)
+				require.Equal(t, "invalid_output", *result.Records[0].Reason)
+				require.Empty(t, result.Records[0].Assignments)
+				require.Empty(t, result.Records[0].Usage)
+				require.Empty(t, result.Records[0].Provider)
+			}
 		})
 	}
 }
@@ -240,8 +253,9 @@ func TestTaxonomyClassifyHTTPRejectsRedundantDirectAncestors(t *testing.T) {
 		assert.NoError(t, json.NewEncoder(w).Encode(classifyClientReply(input)))
 	})
 	result, err := client.ClassifyAnswers(context.Background(), input)
-	require.ErrorIs(t, err, ErrTaxonomyComputeInvalidResponse)
-	require.Nil(t, result)
+	require.NoError(t, err)
+	require.Equal(t, models.TaxonomyClassifyFailed, result.Records[0].Status)
+	require.Empty(t, result.Records[0].Assignments)
 }
 
 func TestTaxonomyClassifyHTTPRejectsMalformedUnicodeAndDuplicateMembers(t *testing.T) {
@@ -266,4 +280,25 @@ func TestTaxonomyClassifyHTTPRejectsMalformedUnicodeAndDuplicateMembers(t *testi
 			require.Nil(t, result)
 		})
 	}
+}
+
+func TestTaxonomyClassifyHTTPKeepsValidPeersOfMalformedIdentifiedOutput(t *testing.T) {
+	input := classifyClientInput()
+	peer := input.Records[0]
+	peer.ID = uuid.New()
+	input.Records = append(input.Records, peer)
+	reply := classifyClientReply(input)
+	classifyReplySpan(reply)["end"] = -1
+	client := newClassifyHTTPClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		assert.NoError(t, json.NewEncoder(w).Encode(reply))
+	})
+	output, err := client.ClassifyAnswers(t.Context(), input)
+	require.NoError(t, err)
+	require.Len(t, output.Records, 2)
+	require.Equal(t, models.TaxonomyClassifyFailed, output.Records[0].Status)
+	require.Empty(t, output.Records[0].Assignments)
+	require.Equal(t, peer.ID, output.Records[1].ID)
+	require.Equal(t, models.TaxonomyClassifyCompleted, output.Records[1].Status)
+	require.Len(t, output.Records[1].Assignments, 2)
+	require.EqualValues(t, 7, output.Records[1].Usage["input_tokens"])
 }

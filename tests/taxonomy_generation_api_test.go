@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -30,7 +31,8 @@ func TestInitialGenerationAPIAdmitsOriginalsWithoutAnEmbeddingModelOrInlineCompu
 
 	jobs := repository.NewTaxonomyJobsRepository(harness.db, models.DefaultTaxonomyProcessingLimits())
 	svc := service.NewTaxonomyService(service.NewTaxonomyServiceParams{
-		Repo: harness.repo, Starter: harness.starter, GenerationJobs: jobs,
+		OrganizationPolicy: func(context.Context, string) (bool, error) { return true, nil },
+		Repo:               harness.repo, Starter: harness.starter, GenerationJobs: jobs,
 	})
 	mux := http.NewServeMux()
 	routes.RegisterPublicTaxonomy(mux, handlers.NewTaxonomyHandler(handlers.TaxonomyHandlerDependencies{

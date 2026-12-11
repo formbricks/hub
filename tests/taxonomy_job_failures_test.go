@@ -86,6 +86,13 @@ func classificationHTTPClient(t *testing.T, handler http.Handler) *service.Taxon
 func TestTaxonomyRefreshUnavailableIsBoundedAndNeverUnmatched(t *testing.T) {
 	fixture := newClassificationJobFixture(t, "provider-failure")
 
+	_, err := fixture.harness.db.Exec(t.Context(),
+		`UPDATE taxonomy_classification_jobs SET budget_compute_batch_limit=5
+ WHERE tenant_id=$1
+ AND id=$2`,
+		fixture.tenant, fixture.job.ID)
+	require.NoError(t, err)
+
 	var calls atomic.Int32
 
 	client := classificationHTTPClient(t, http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
@@ -94,23 +101,24 @@ func TestTaxonomyRefreshUnavailableIsBoundedAndNeverUnmatched(t *testing.T) {
 	}))
 
 	worker := newTaxonomyTestJobs(fixture.jobs, client)
-	for attempt := 1; attempt <= 5; attempt++ {
+	for attempt := 1; attempt <= 6; attempt++ {
 		finished, err := worker.ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
-		require.NoError(t, err)
-		require.Equal(t, attempt == 5, finished)
+		requireTaxonomyCheckpoint(t, err)
+		require.Equal(t, attempt == 6, finished)
 	}
 
 	require.Equal(t, int32(5), calls.Load())
 	status, err := fixture.jobs.GetJob(t.Context(), fixture.tenant, fixture.job.ID)
 	require.NoError(t, err)
-	require.Equal(t, "failed", status.State)
-	require.Equal(t, int64(1), status.FailedCount)
+	require.Equal(t, "incomplete", status.State)
+	require.Equal(t, "processing_budget", *status.Reason)
+	require.Zero(t, status.FailedCount)
 	assignments, err := fixture.harness.repo.GetFeedbackRecordTopicAssignments(t.Context(), fixture.record, fixture.tenant)
 	require.NoError(t, err)
-	require.Equal(t, "failed", assignments.Status)
+	require.NotEqual(t, "unmatched", assignments.Status)
 	require.Empty(t, assignments.Assignments)
 	finished, err := worker.ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
-	require.NoError(t, err)
+	requireTaxonomyCheckpoint(t, err)
 	require.True(t, finished)
 	require.Equal(t, int32(5), calls.Load(), "terminal jobs never call the provider again")
 }

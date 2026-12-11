@@ -3,10 +3,12 @@ package tests
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
 
+	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -34,6 +36,13 @@ func TestTaxonomyIncomingCompletionDrainsFiniteBatchesWithoutAnotherSweep(t *tes
 		assert.NoError(t, json.NewEncoder(writer).Encode(completedClassification(input, fixture)))
 	}))
 	queue := newTaxonomyWorkerQueue(t, fixture, client)
+	// A real default-queue job from another fixture must never reach this worker's provider.
+	other := newClassificationJobFixture(t, "incoming-queued-other-fixture")
+	finishDiscoveryWithoutAdditions(t, other)
+	otherQueue := newTaxonomyQueue(t, other, &river.Config{})
+	_, err = otherQueue.Insert(t.Context(), service.TaxonomyClassificationArgs{TenantID: other.tenant, JobID: other.job.ID}, nil)
+	require.NoError(t, err)
+
 	dispatcher := service.NewTaxonomyClassificationDispatcher(fixture.jobs, queue)
 	inserted, err := dispatcher.Sweep(t.Context())
 	require.NoError(t, err)
@@ -51,6 +60,24 @@ WHERE tenant_id=$1`, fixture.tenant).Scan(&count)
 
 		return err == nil && count == 0
 	}, 8*time.Second, 20*time.Millisecond, "all65 answers must drain after one initial recovery sweep")
+
+	if len(dispatched) != 3 {
+		observed := []string{}
+
+		for len(dispatched) > 0 {
+			input := <-dispatched
+
+			ids := make([]string, 0, len(input.Records))
+			for _, record := range input.Records {
+				ids = append(ids, record.ID.String())
+			}
+
+			observed = append(observed, fmt.Sprintf("tenant=%s job=%s records=%v", input.TenantID, input.JobID, ids))
+		}
+
+		require.Len(t, observed, 3, "unexpected compute identities: %v", observed)
+	}
+
 	require.Len(t, dispatched, 3)
 
 	jobs := map[string]bool{}
@@ -63,6 +90,15 @@ WHERE tenant_id=$1`, fixture.tenant).Scan(&count)
 	}
 
 	require.Len(t, jobs, 3, "every admission freezes a finite32-answer cutoff")
+
+	var foreignAttempts int
+	require.NoError(t, fixture.harness.db.QueryRow(t.Context(),
+		`SELECT attempt
+ FROM river_job
+ WHERE kind='taxonomy_classification'
+ AND args->>'tenant_id'=$1`,
+		other.tenant).Scan(&foreignAttempts))
+	require.Zero(t, foreignAttempts, "a fixture must not consume another fixture's global queue work")
 
 	var foreignJobs int
 	require.NoError(t, fixture.harness.db.QueryRow(t.Context(), `SELECT count(*) FROM taxonomy_classification_jobs

@@ -15,14 +15,17 @@ import (
 
 // TaxonomyEmbeddingService reuses the deployment's embedding provider and usage recorder.
 type TaxonomyEmbeddingService struct {
-	jobs   TaxonomyJobsRepository
-	client EmbeddingClient
-	model  string
+	organizationPolicy TaxonomyOrganizationPolicy
+	jobs               TaxonomyJobsRepository
+	client             EmbeddingClient
+	model              string
 }
 
 // NewTaxonomyEmbeddingService never creates a second provider configuration.
-func NewTaxonomyEmbeddingService(jobs TaxonomyJobsRepository, client EmbeddingClient, model string) *TaxonomyEmbeddingService {
-	return &TaxonomyEmbeddingService{jobs: jobs, client: client, model: model}
+func NewTaxonomyEmbeddingService(jobs TaxonomyJobsRepository,
+	client EmbeddingClient, model string, policy TaxonomyOrganizationPolicy,
+) *TaxonomyEmbeddingService {
+	return &TaxonomyEmbeddingService{organizationPolicy: policy, jobs: jobs, client: client, model: model}
 }
 
 // EmbedClassificationTexts performs no provider I/O until tenant and running job checks pass.
@@ -63,6 +66,10 @@ func (s *TaxonomyEmbeddingService) EmbedClassificationTexts(ctx context.Context,
 
 	if job.State != "running" || job.TreeID != req.TreeID || dispatchedRevision != req.TreeRevision {
 		return nil, huberrors.NewConflictError("classification job is not running against the requested tree")
+	}
+
+	if err := requireTaxonomyOrganizationAI(ctx, s.organizationPolicy, tenant); err != nil {
+		return nil, err
 	}
 
 	var vectors [][]float32

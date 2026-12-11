@@ -166,6 +166,7 @@ func setupTaxonomyAPIServer(t *testing.T, options ...taxonomyAPIServerOption) *t
 	taxonomyJobs := repository.NewTaxonomyJobsRepository(db, cfg.Taxonomy.ProcessingLimits())
 
 	taxonomyService := service.NewTaxonomyService(service.NewTaxonomyServiceParams{
+		OrganizationPolicy:    func(context.Context, string) (bool, error) { return true, nil },
 		Repo:                  repo,
 		GenerationJobs:        taxonomyJobs,
 		Starter:               runStarter,
@@ -184,6 +185,7 @@ func setupTaxonomyAPIServer(t *testing.T, options ...taxonomyAPIServerOption) *t
 		Service: taxonomyService,
 		Embeddings: service.NewTaxonomyEmbeddingService(
 			taxonomyJobs, serverConfig.embeddingClient, serverConfig.embeddingModel,
+			func(context.Context, string) (bool, error) { return true, nil },
 		),
 	})
 

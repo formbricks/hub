@@ -121,10 +121,16 @@ func (r *TaxonomyJobsRepository) CheckpointDiscoveryBatch(ctx context.Context,
 			state = "pending"
 		}
 
+		transient := response.Status == models.TaxonomyClassifyFailed && response.Reason != nil && *response.Reason == "provider_unavailable"
+		if err := checkpointTaxonomyProviderRetry(ctx, transaction, job, transient); err != nil {
+			return err
+		}
+
 		if _, err := transaction.Exec(ctx, `UPDATE taxonomy_discovery_inputs SET
- state=CASE WHEN $4='pending' AND attempts >= $5 THEN 'failed' ELSE $4 END,updated_at=NOW()
+ state=CASE WHEN $4='pending' AND NOT $6 AND attempts >= $5 THEN 'failed' ELSE $4 END,
+ attempts=attempts-CASE WHEN $6 THEN 1 ELSE 0 END,updated_at=NOW()
  WHERE tenant_id=$1 AND job_id=$2 AND feedback_record_id=ANY($3)`, job.TenantID, job.ID, ids, state,
-			models.TaxonomyJobMaxAttempts); err != nil {
+			models.TaxonomyJobMaxAttempts, transient); err != nil {
 			return fmt.Errorf("checkpoint discovery input states: %w", err)
 		}
 

@@ -215,9 +215,11 @@ func TestFeedbackEmbeddingWorkerRecordsFailures(t *testing.T) {
 			&mockEmbeddingClient{err: errors.New("provider unavailable")},
 			"", nil, time.Minute, failures, nil, 0, nil)
 
+		worker.SetTaxonomyOrganizationPolicy(func(context.Context, string) (bool, error) { return true, nil })
 		require.Error(t, worker.Work(context.Background(), taxonomyEmbeddingJob(1)))
 		assert.Empty(t, failures.calls)
 
+		worker.SetTaxonomyOrganizationPolicy(func(context.Context, string) (bool, error) { return true, nil })
 		require.Error(t, worker.Work(context.Background(), taxonomyEmbeddingJob(5)))
 		require.Len(t, failures.calls, 1)
 		failure := failures.calls[0]
@@ -240,6 +242,7 @@ func TestFeedbackEmbeddingWorkerRecordsFailures(t *testing.T) {
 				huberrors.TerminalReasonContentFilter, errors.New("blocked"))},
 			"", nil, time.Minute, failures, nil, 0, nil)
 
+		worker.SetTaxonomyOrganizationPolicy(func(context.Context, string) (bool, error) { return true, nil })
 		err := worker.Work(context.Background(), taxonomyEmbeddingJob(1))
 
 		var cancelErr *river.JobCancelError
@@ -257,6 +260,7 @@ func TestFeedbackEmbeddingWorkerRecordsFailures(t *testing.T) {
 			&mockEmbeddingClient{embedding: []float32{0.1}},
 			"", nil, time.Minute, failures, nil, 0, nil)
 
+		worker.SetTaxonomyOrganizationPolicy(func(context.Context, string) (bool, error) { return true, nil })
 		require.Error(t, worker.Work(context.Background(), taxonomyEmbeddingJob(5)))
 		require.Len(t, failures.calls, 1)
 		assert.False(t, failures.calls[0].Terminal)
@@ -391,6 +395,8 @@ func TestFeedbackEmbeddingWorker_Work_TaxonomyInputUsesTranslatedText(t *testing
 	worker := NewFeedbackEmbeddingWorker(svc, client, "", nil)
 	job := embeddingJob()
 	job.Args.InputKind = models.EmbeddingInputKindTaxonomyTranslated
+
+	worker.SetTaxonomyOrganizationPolicy(func(context.Context, string) (bool, error) { return true, nil })
 
 	if err := worker.Work(context.Background(), job); err != nil {
 		t.Fatalf("Work() error = %v, want nil", err)

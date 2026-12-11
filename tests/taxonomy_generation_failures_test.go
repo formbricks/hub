@@ -35,7 +35,8 @@ func TestInitialGenerationFailureIsBoundedVisibleAndNeverPublishesAnEmptyFallbac
 
 	client := classificationHTTPClient(t, http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
-		writer.WriteHeader(http.StatusServiceUnavailable)
+		writer.WriteHeader(http.StatusOK)
+		_, _ = writer.Write([]byte(`{}`))
 	}))
 	for attempt := range 5 {
 		finished, processErr := newTaxonomyTestJobs(jobs, client).ProcessBatch(t.Context(), scope.TenantID, job.ID)

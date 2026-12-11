@@ -150,7 +150,7 @@ func NewWorkerApp(cfg *config.Config, db *pgxpool.Pool) (*WorkerApp, error) {
 
 	providerName, embeddingModel := embeddingProviderAndModel(cfg)
 
-	taxonomyDispatcher, taxonomyProcessor, err := newTaxonomyJobServices(cfg, db)
+	taxonomyDispatcher, taxonomyProcessor, taxonomyPolicy, err := newTaxonomyJobServices(cfg, db)
 	if err != nil {
 		shutdownObservability(context.Background(), meterProvider, tracerProvider)
 
@@ -159,6 +159,7 @@ func NewWorkerApp(cfg *config.Config, db *pgxpool.Pool) (*WorkerApp, error) {
 
 	if taxonomyDispatcher != nil {
 		deps.TaxonomyBatchProcessor = taxonomyProcessor
+		deps.TaxonomyOrganizationPolicy = taxonomyPolicy
 		deps.TaxonomyJobDispatcher = taxonomyDispatcher
 	}
 

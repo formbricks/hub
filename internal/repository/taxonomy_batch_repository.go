@@ -16,7 +16,14 @@ import (
 func (r *TaxonomyJobsRepository) ClaimClassificationBatch(ctx context.Context, tenantID string,
 	jobID uuid.UUID,
 ) (*models.TaxonomyClassificationBatch, error) {
+	// Commit interrupted-attempt reconciliation before a later source lock can be acquired.
+	if err := r.reconcileInterruptedClassification(ctx, tenantID, jobID); err != nil {
+		return nil, err
+	}
+
 	var batch *models.TaxonomyClassificationBatch
+
+	checkCompletion := false
 
 	err := withTenantWritePoolTx(ctx, r.db, []string{tenantID}, func(transaction tenantWriteTx) error {
 		job, run, err := lockClassificationJob(ctx, transaction, tenantID, jobID)
@@ -42,13 +49,6 @@ func (r *TaxonomyJobsRepository) ClaimClassificationBatch(ctx context.Context, t
 			return err
 		}
 
-		// A crashed provider call consumes an attempt too; repeated crashes cannot loop forever.
-		if _, err := transaction.Exec(ctx, `UPDATE taxonomy_classification_inputs SET state='failed',updated_at=NOW()
- WHERE tenant_id=$1 AND job_id=$2 AND state='pending' AND attempts >= $3`, tenantID, jobID,
-			models.TaxonomyJobMaxAttempts); err != nil {
-			return fmt.Errorf("bound interrupted classification attempts: %w", err)
-		}
-
 		request, _, err := readTaxonomyJobVocabulary(ctx, transaction, job, run)
 		if err != nil || request == nil {
 			return err
@@ -67,18 +67,9 @@ func (r *TaxonomyJobsRepository) ClaimClassificationBatch(ctx context.Context, t
 		}
 
 		if len(request.Records) == 0 {
-			finished, err := finishClassificationInputs(ctx, transaction, job, run)
-			if err != nil {
-				return err
-			}
+			checkCompletion = true
 
-			if !finished {
-				// The selected page can disappear during source locking while later inputs survive.
-				// Roll back this unadmitted lease so the worker can immediately retry that work.
-				return huberrors.NewConflictError("the selected originals were erased; retry the remaining work")
-			}
-
-			return nil
+			return releaseTaxonomyBatch(ctx, transaction, job, token)
 		}
 
 		admitted, err := reserveTaxonomyComputeBatch(ctx, transaction, job, token)
@@ -93,7 +84,16 @@ func (r *TaxonomyJobsRepository) ClaimClassificationBatch(ctx context.Context, t
 
 		if _, err := transaction.Exec(ctx, `UPDATE taxonomy_classification_inputs SET attempts=attempts+1,updated_at=NOW()
  WHERE tenant_id=$1 AND job_id=$2 AND feedback_record_id=ANY($3)`, tenantID, jobID, ids); err != nil {
-			return fmt.Errorf("record classification attempt: %w", err)
+			return fmt.Errorf("record compute attempt: %w", err)
+		}
+
+		var attempt int
+		if err := transaction.QueryRow(ctx, `SELECT provider_retry_count+1
+ FROM taxonomy_classification_jobs
+ WHERE tenant_id=$1
+ AND id=$2`,
+			tenantID, jobID).Scan(&attempt); err != nil {
+			return fmt.Errorf("read provider retry ordinal: %w", err)
 		}
 
 		if _, err := transaction.Exec(ctx, `UPDATE taxonomy_classification_jobs SET state='running',updated_at=NOW()
@@ -101,7 +101,7 @@ func (r *TaxonomyJobsRepository) ClaimClassificationBatch(ctx context.Context, t
 			return fmt.Errorf("start classification batch: %w", err)
 		}
 
-		batch = &models.TaxonomyClassificationBatch{Token: token, Request: *request}
+		batch = &models.TaxonomyClassificationBatch{Token: token, Attempt: attempt, Request: *request}
 
 		return nil
 	})
@@ -109,7 +109,41 @@ func (r *TaxonomyJobsRepository) ClaimClassificationBatch(ctx context.Context, t
 		return nil, fmt.Errorf("claim taxonomy batch: %w", err)
 	}
 
+	if checkCompletion {
+		finished, err := r.finalizeClassificationJob(ctx, tenantID, jobID)
+		if err != nil {
+			return nil, err
+		}
+
+		if !finished {
+			return nil, huberrors.NewConflictError("the selected originals were erased; retry the remaining work")
+		}
+	}
+
 	return batch, nil
+}
+
+func (r *TaxonomyJobsRepository) reconcileInterruptedClassification(ctx context.Context, tenantID string, jobID uuid.UUID) error {
+	return withTenantWritePoolTx(ctx, r.db, []string{tenantID}, func(transaction tenantWriteTx) error {
+		job, _, err := lockClassificationJob(ctx, transaction, tenantID, jobID)
+		if err != nil {
+			return err
+		}
+
+		if job.State != "queued" && job.State != "running" {
+			return nil
+		}
+		// A crashed provider call consumes an attempt too; repeated crashes cannot loop forever.
+		if _, err := transaction.Exec(ctx, `UPDATE taxonomy_classification_inputs SET state='failed',updated_at=NOW()
+ WHERE tenant_id=$1 AND job_id=$2 AND state='pending' AND attempts >= $3
+ AND NOT EXISTS(SELECT 1 FROM taxonomy_classification_leases lease WHERE lease.tenant_id=$1
+ AND lease.job_id=$2 AND lease.expires_at>clock_timestamp())`, tenantID, jobID,
+			models.TaxonomyJobMaxAttempts); err != nil {
+			return fmt.Errorf("bound interrupted classification attempts: %w", err)
+		}
+
+		return nil
+	})
 }
 
 func lockClassificationJob(ctx context.Context, transaction tenantWriteTx, tenantID string,
@@ -300,11 +334,11 @@ func setClassificationJobTerminal(ctx context.Context, transaction tenantWriteTx
 		return err
 	}
 
-	if state == "stale" && job.Kind == "incoming" {
+	if state != "completed" && job.Kind == "incoming" {
 		// No source row is acquired after this receipt update. Source writers lock their source first.
 		if _, err := transaction.Exec(ctx, `UPDATE taxonomy_classification_changes SET claimed_job_id=NULL
  WHERE tenant_id=$1 AND claimed_job_id=$2`, job.TenantID, job.ID); err != nil {
-			return fmt.Errorf("release stale incoming changes: %w", err)
+			return fmt.Errorf("release unfinished incoming changes: %w", err)
 		}
 	}
 

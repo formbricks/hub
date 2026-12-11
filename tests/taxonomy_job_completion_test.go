@@ -26,7 +26,8 @@ func TestTaxonomyRefreshFailedFinalBatchRetainsPublishedAssignments(t *testing.T
 		}
 
 		if len(input.Records) == 1 {
-			writer.WriteHeader(http.StatusServiceUnavailable)
+			writer.WriteHeader(http.StatusOK)
+			_, _ = writer.Write([]byte(`{}`))
 
 			return
 		}
@@ -35,12 +36,12 @@ func TestTaxonomyRefreshFailedFinalBatchRetainsPublishedAssignments(t *testing.T
 	}))
 	worker := newTaxonomyTestJobs(fixture.jobs, client)
 	finished, err := worker.ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
-	require.NoError(t, err)
+	requireTaxonomyCheckpoint(t, err)
 	require.False(t, finished)
 
 	for attempt := 1; attempt <= 5; attempt++ {
 		finished, err = worker.ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
-		require.NoError(t, err)
+		requireTaxonomyCheckpoint(t, err)
 		require.Equal(t, attempt == 5, finished)
 	}
 
@@ -98,7 +99,7 @@ func TestTaxonomyRefreshDistinguishesUnmatchedUnsupportedAndIncomplete(t *testin
 				assert.NoError(t, json.NewEncoder(writer).Encode(output))
 			}))
 			finished, err := newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
-			require.NoError(t, err)
+			requireTaxonomyCheckpoint(t, err)
 			require.True(t, finished)
 			status, err := fixture.jobs.GetJob(t.Context(), fixture.tenant, fixture.job.ID)
 			require.NoError(t, err)

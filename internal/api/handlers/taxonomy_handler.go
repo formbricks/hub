@@ -392,7 +392,11 @@ func respondTaxonomyError(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 
-	if errors.Is(err, service.ErrTaxonomyServiceNotConfigured) || errors.Is(err, service.ErrTaxonomyServiceStartFailed) {
+	if errors.Is(err, service.ErrTaxonomyOrganizationAIPaused) ||
+		errors.Is(err,
+			service.ErrTaxonomyServiceNotConfigured) ||
+		errors.Is(err,
+			service.ErrTaxonomyServiceStartFailed) {
 		response.RespondServiceUnavailable(w, r, "Taxonomy service is not available.")
 
 		return

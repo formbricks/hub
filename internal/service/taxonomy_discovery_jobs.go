@@ -14,6 +14,10 @@ func (s *TaxonomyClassificationJobs) processDiscovery(ctx context.Context,
 	response, computeErr := s.compute.DiscoverTopics(ctx, batch.Request)
 	if computeErr != nil || response == nil {
 		status, reason := models.TaxonomyClassifyFailed, "provider_unavailable"
+		if errors.Is(computeErr, ErrTaxonomyComputeInvalidResponse) {
+			reason = "invalid_output"
+		}
+
 		if errors.Is(computeErr, ErrTaxonomyComputeInputLimit) || errors.Is(computeErr, ErrTaxonomyComputeInvalidInput) {
 			status, reason = models.TaxonomyClassifyUnsupported, "processing_limit"
 		}
@@ -29,9 +33,16 @@ func (s *TaxonomyClassificationJobs) processDiscovery(ctx context.Context,
 		}
 	}
 
-	finished, err := s.repository.CheckpointDiscoveryBatch(ctx, batch, *response)
+	checkpointCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), taxonomyCheckpointTimeout)
+	defer cancel()
+
+	finished, err := s.repository.CheckpointDiscoveryBatch(checkpointCtx, batch, *response)
 	if err != nil {
 		return false, fmt.Errorf("checkpoint discovery work: %w", err)
+	}
+
+	if !finished && ctx.Err() == nil && response.Reason != nil && *response.Reason == "provider_unavailable" {
+		return false, newTaxonomyComputeRetryError(batch.Attempt)
 	}
 
 	return finished, nil

@@ -125,6 +125,10 @@ func (s *TenantSettingsService) UpdateSettings(
 			"read the current settings timestamp before changing Topic automation")
 	}
 
+	if req.TaxonomyAutomationExpectedUpdatedAt.Present && !req.TaxonomyAutomationEnabled.Present {
+		return nil, huberrors.NewValidationError("taxonomy_automation_enabled", "include the automation value with its comparison timestamp")
+	}
+
 	replacement := models.EnrichmentSettings{
 		TargetLanguage:            targetLanguage,
 		SentimentEnabled:          req.SentimentEnabled,

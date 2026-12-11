@@ -10,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/formbricks/hub/internal/models"
 )
 
 func TestTaxonomyOrganizationPolicyReadsFreshTenantScopedOptIn(t *testing.T) {
@@ -84,7 +86,10 @@ func TestTaxonomyOrganizationPolicyRefusesUnavailableOrMalformedAuthority(t *tes
 	require.False(t, allowed)
 
 	for _, endpoint := range []string{
-		"", "relative", "ftp://policy.example", "https://user:secret@policy.example", "https://policy.example?secret=value",
+		"http://policy.example.com", "http://8.8.8.8/policy",
+		"", "relative", "ftp://policy.example",
+		"https://user:secret@policy.example",
+		"https://policy.example?secret=value",
 	} {
 		_, err := NewTaxonomyOrganizationPolicy(endpoint, "synthetic-policy-only")
 		require.Error(t, err)
@@ -92,4 +97,21 @@ func TestTaxonomyOrganizationPolicyRefusesUnavailableOrMalformedAuthority(t *tes
 
 	_, err = NewTaxonomyOrganizationPolicy(target.URL, "")
 	require.Error(t, err)
+}
+
+func TestLegacyTaxonomyGenerationRequiresCurrentOrganizationPolicy(t *testing.T) {
+	for name, policy := range map[string]TaxonomyOrganizationPolicy{
+		"missing":     nil,
+		"disabled":    func(context.Context, string) (bool, error) { return false, nil },
+		"unavailable": func(context.Context, string) (bool, error) { return true, ErrTaxonomyOrganizationAIPaused },
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := NewTaxonomyService(NewTaxonomyServiceParams{Starter: successfulTaxonomyStarter{}, OrganizationPolicy: policy})
+			_, err := svc.StartManualRun(t.Context(), models.CreateTaxonomyRunRequest{
+				TenantID: "dataset", ScopeType: models.TaxonomyScopeTypeField,
+				SourceType: "csv", SourceID: "import", FieldID: "answer",
+			})
+			require.ErrorIs(t, err, ErrTaxonomyOrganizationAIPaused)
+		})
+	}
 }

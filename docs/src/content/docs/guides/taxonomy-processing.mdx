@@ -39,7 +39,7 @@ guarantee. Measure actual usage, model quality and latency with the intended pro
 coverage and `budget`: current limits, current/lifetime admitted batches and active milliseconds, and
 `resume_count`. Discovery coverage and classification coverage are separate; neither counts topic links.
 
-After reviewing processing-budget incomplete work, an application-authorized manager can request:
+After reviewing a processing-budget pause or a failed Refresh/incoming/weekly job, an application-authorized manager can request:
 
 ```http
 POST /v1/taxonomy/jobs/00000000-0000-4000-8000-000000000001/resume
@@ -55,8 +55,9 @@ Content-Type: application/json
 ```
 
 The `202` response is the bare job object. Resume grants one new window using the receiving API's
-current deployment limits. It keeps the same job, cutoff, frozen input roster, attempts, context and
-completed checkpoints. Only unfinished inputs run. Lifetime counters remain; current-window counters
+current deployment limits. It keeps the same job, cutoff, frozen input roster, context and
+completed checkpoints. A budget pause preserves attempts; recovering a failed live-tree job resets
+only failed/incomplete input attempts. Initial and private generation failures use their existing lifecycle recovery. Only unfinished inputs run. Lifetime counters remain; current-window counters
 reset. Reuse the mutation UUID for an identical lost-response retry: it returns current progress without
 granting another window. Another actor, target or payload with the same UUID conflicts. Receipts share
 the job's 10,000-request limit; capacity refusal rolls back the whole grant.
@@ -70,6 +71,11 @@ Private Start over jobs remain private: the Formbricks public API/MCP must refus
 application's organization-authorized draft lifecycle owns their Resume, Apply and Discard controls.
 Paused draft generation remains building; paused catch-up remains applying with the live tree intact.
 Discard cancels it and fences later Resume/results.
+
+Returned transport, 429/5xx and retrieval outages do not consume semantic record attempts. They still
+charge compute admissions and elapsed time. Consecutive unavailable batches back off for 30, 60, 120,
+240 and then 480 seconds; River snoozes without consuming queue failure attempts. Invalid output and
+invalid evidence retain the five-attempt bound. Interrupted calls retain conservative lease recovery.
 
 ## Recovery and backpressure
 

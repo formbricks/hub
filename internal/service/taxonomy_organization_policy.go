@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -28,6 +29,10 @@ func NewTaxonomyOrganizationPolicy(endpoint, token string) (TaxonomyOrganization
 	target, err := url.Parse(strings.TrimSpace(endpoint))
 	if err != nil || target.Host == "" || (target.Scheme != "https" && target.Scheme != "http") ||
 		target.User != nil || target.RawQuery != "" || target.Fragment != "" {
+		return nil, errTaxonomyOrganizationPolicyURL
+	}
+
+	if target.Scheme == "http" && !internalOrganizationPolicyHost(target.Hostname()) {
 		return nil, errTaxonomyOrganizationPolicyURL
 	}
 
@@ -82,4 +87,28 @@ func NewTaxonomyOrganizationPolicy(endpoint, token string) (TaxonomyOrganization
 
 		return *policy.Enabled, nil
 	}, nil
+}
+
+// Cleartext is limited to explicit internal service names/private addresses; public callbacks require TLS.
+func internalOrganizationPolicyHost(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.IsLoopback() || ip.IsPrivate()
+	}
+
+	return host == "localhost" || (!strings.Contains(host, ".") && host != "") ||
+		strings.HasSuffix(host, ".svc") || strings.HasSuffix(host, ".svc.cluster.local")
+}
+
+func requireTaxonomyOrganizationAI(ctx context.Context, policy TaxonomyOrganizationPolicy, tenant string) error {
+	if policy == nil {
+		return ErrTaxonomyOrganizationAIPaused
+	}
+
+	allowed, err := policy(ctx, tenant)
+	if err != nil || !allowed {
+		return ErrTaxonomyOrganizationAIPaused
+	}
+
+	return nil
 }

@@ -258,6 +258,10 @@ func (r *TaxonomyRepository) AddTopic(
 			return err
 		}
 
+		if err := promoteCuratedDestination(ctx, transaction, run, parent); err != nil {
+			return err
+		}
+
 		node, err := queryTaxonomyNode(ctx, transaction, `WITH taxonomy_nodes AS (
 			INSERT INTO taxonomy_nodes (run_id, parent_id, node_type, label, original_label, level, sort_order)
 			SELECT $1, $2, 'branch', $3, $3, $4, COALESCE(MAX(sort_order), -1) + 1
@@ -290,4 +294,21 @@ func (r *TaxonomyRepository) AddTopic(
 	}
 
 	return result, nil
+}
+
+// Adding a child promotes only its destination; direct assignments and node identity survive.
+func promoteCuratedDestination(ctx context.Context, transaction tenantWriteTx, run *models.TaxonomyRun, parent *models.TaxonomyNode) error {
+	if parent.NodeType != models.TaxonomyNodeTypeLeaf {
+		return nil
+	}
+
+	_, err := transaction.Exec(ctx, `UPDATE taxonomy_nodes SET node_type='branch',updated_at=NOW()
+ WHERE run_id=$1
+ AND id=$2`,
+		run.ID, parent.ID)
+	if err != nil {
+		return fmt.Errorf("promote curated destination: %w", err)
+	}
+
+	return nil
 }

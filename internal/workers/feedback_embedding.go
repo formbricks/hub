@@ -32,9 +32,13 @@ type FeedbackEmbeddingWorker struct {
 	trimmedMetrics   observability.EnrichmentTrimmedMetrics
 	preflight        *service.EmbeddingPreflight
 	preflightSnooze  time.Duration
+	taxonomyPolicy   service.TaxonomyOrganizationPolicy
 }
 
-const defaultEmbeddingJobTimeout = 60 * time.Second
+const (
+	defaultEmbeddingJobTimeout    = 60 * time.Second
+	taxonomyEmbeddingPolicySnooze = 30 * time.Second
+)
 
 // feedbackEmbeddingService is the minimal interface needed by the worker.
 type feedbackEmbeddingService interface {
@@ -100,6 +104,11 @@ func NewFeedbackEmbeddingWorkerWithOptions(
 func (w *FeedbackEmbeddingWorker) SetPreflight(preflight *service.EmbeddingPreflight, snooze time.Duration) {
 	w.preflight = preflight
 	w.preflightSnooze = snooze
+}
+
+// SetTaxonomyOrganizationPolicy applies the current organization switch to taxonomy-specific vectors.
+func (w *FeedbackEmbeddingWorker) SetTaxonomyOrganizationPolicy(policy service.TaxonomyOrganizationPolicy) {
+	w.taxonomyPolicy = policy
 }
 
 // Timeout limits how long a single embedding job can run.
@@ -196,6 +205,17 @@ func (w *FeedbackEmbeddingWorker) Work(ctx context.Context, job *river.Job[servi
 
 	if text == "" {
 		return w.handleEmptyText(ctx, job, record, log, start, stillCurrent)
+	}
+
+	if inputKind == models.EmbeddingInputKindTaxonomyTranslated {
+		allowed := false
+		if w.taxonomyPolicy != nil {
+			allowed, err = w.taxonomyPolicy(ctx, record.TenantID)
+		}
+
+		if err != nil || !allowed {
+			return river.JobSnooze(taxonomyEmbeddingPolicySnooze) //nolint:wrapcheck // River must receive its snooze sentinel
+		}
 	}
 
 	// The record must be loaded first: empty edits clear stale vectors even while the provider is

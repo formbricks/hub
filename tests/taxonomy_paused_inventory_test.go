@@ -36,7 +36,7 @@ func pausedClaimedIncoming(t *testing.T) classificationJobFixture {
 	worker := newTaxonomyTestJobs(fixture.jobs, compute)
 	for range 2 {
 		_, err = worker.ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
-		require.NoError(t, err)
+		requireTaxonomyCheckpoint(t, err)
 	}
 
 	paused, err := fixture.jobs.GetJob(t.Context(), fixture.tenant, fixture.job.ID)

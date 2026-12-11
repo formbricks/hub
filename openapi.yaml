@@ -2393,9 +2393,11 @@ paths:
             tags: [Taxonomy]
             summary: Resume unfinished frozen taxonomy processing
             description: |
-                Grants one new deployment-bounded processing window to a processing_budget incomplete job.
+                Grants one new deployment-bounded processing window to processing_budget incomplete work,
+                or a failed classification_failed/discovery_failed Refresh, incoming or weekly job.
                 Rechecks its complete frozen tree, source and applied context; it retains the same cutoff,
-                completed inputs and attempts. An actor-bound mutation retry never grants another window.
+                completed inputs. Budget pauses retain attempts; failed live-tree recovery resets only failed/incomplete
+                input attempts. An actor-bound mutation retry never grants another window.
                 The calling application must enforce workspace management; private drafts remain app-only.
             parameters:
                 - name: job_id

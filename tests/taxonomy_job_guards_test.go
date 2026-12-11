@@ -35,7 +35,7 @@ func completedClassification(input models.TaxonomyClassifyRequest, fixture class
 }
 
 func TestTaxonomyRefreshRejectsChangesDuringCompute(t *testing.T) {
-	for _, change := range []string{"original", "question", "translation", "tree", "legacy_rename", "applied_context"} {
+	for _, change := range []string{"original", "question", "tree", "legacy_rename", "applied_context"} {
 		t.Run(change, func(t *testing.T) {
 			fixture := newClassificationJobFixture(t, "stale-"+change)
 			client := classificationHTTPClient(t, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {

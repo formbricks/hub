@@ -13,27 +13,27 @@ import (
 )
 
 func newTaxonomyJobServices(cfg *config.Config, db *pgxpool.Pool) (
-	*service.TaxonomyClassificationDispatcher, *service.TaxonomyClassificationJobs, error,
+	*service.TaxonomyClassificationDispatcher, *service.TaxonomyClassificationJobs, service.TaxonomyOrganizationPolicy, error,
 ) {
 	if cfg.Taxonomy.ServiceURL == "" {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 
 	client, err := service.NewTaxonomyClient(service.TaxonomyClientConfig{
 		ServiceURL: cfg.Taxonomy.ServiceURL, ServiceToken: cfg.Taxonomy.ServiceToken,
 	}, nil)
 	if err != nil {
-		return nil, nil, fmt.Errorf("configure taxonomy classification: %w", err)
+		return nil, nil, nil, fmt.Errorf("configure taxonomy classification: %w", err)
 	}
 
 	policy, err := service.NewTaxonomyOrganizationPolicy(cfg.Taxonomy.OrganizationPolicyURL, cfg.Taxonomy.OrganizationPolicyToken)
 	if err != nil {
-		return nil, nil, fmt.Errorf("configure taxonomy organization policy: %w", err)
+		return nil, nil, nil, fmt.Errorf("configure taxonomy organization policy: %w", err)
 	}
 
 	jobs := repository.NewTaxonomyJobsRepository(db, cfg.Taxonomy.ProcessingLimits())
 
-	return service.NewTaxonomyClassificationDispatcher(jobs, nil), service.NewTaxonomyClassificationJobs(jobs, client, policy), nil
+	return service.NewTaxonomyClassificationDispatcher(jobs, nil), service.NewTaxonomyClassificationJobs(jobs, client, policy), policy, nil
 }
 
 // Recovery is level-triggered: a missed tick cannot lose committed jobs or frozen input membership.

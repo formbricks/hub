@@ -48,6 +48,11 @@ func (w *TaxonomyClassificationWorker) Work(ctx context.Context, job *river.Job[
 	defer cancel()
 
 	finished, err := w.processor.ProcessBatch(ctx, job.Args.TenantID, job.Args.JobID)
+
+	if retry, ok := errors.AsType[*service.TaxonomyComputeRetryError](err); ok {
+		return river.JobSnooze(retry.After) //nolint:wrapcheck // River must receive the snooze sentinel unwrapped
+	}
+
 	if errors.Is(err, service.ErrTaxonomyOrganizationAIPaused) {
 		return river.JobSnooze(taxonomyPolicySnooze) //nolint:wrapcheck // A policy pause never consumes River failure attempts.
 	}

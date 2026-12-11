@@ -83,7 +83,16 @@ func (r *TaxonomyJobsRepository) ClaimDiscoveryBatch(ctx context.Context, tenant
 
 		if _, err := transaction.Exec(ctx, `UPDATE taxonomy_discovery_inputs SET attempts=attempts+1,updated_at=NOW()
  WHERE tenant_id=$1 AND job_id=$2 AND feedback_record_id=ANY($3)`, tenantID, jobID, ids); err != nil {
-			return fmt.Errorf("record discovery attempt: %w", err)
+			return fmt.Errorf("record compute attempt: %w", err)
+		}
+
+		var attempt int
+		if err := transaction.QueryRow(ctx, `SELECT provider_retry_count+1
+ FROM taxonomy_classification_jobs
+ WHERE tenant_id=$1
+ AND id=$2`,
+			tenantID, jobID).Scan(&attempt); err != nil {
+			return fmt.Errorf("read provider retry ordinal: %w", err)
 		}
 
 		if _, err := transaction.Exec(ctx, `UPDATE taxonomy_classification_jobs SET state='running',updated_at=NOW()
@@ -92,7 +101,7 @@ func (r *TaxonomyJobsRepository) ClaimDiscoveryBatch(ctx context.Context, tenant
 		}
 
 		batch = &models.TaxonomyDiscoveryBatch{
-			Token: token, CandidateHash: hash,
+			Token: token, Attempt: attempt, CandidateHash: hash,
 			Request: models.TaxonomyDiscoverRequest{TaxonomyClassifyRequest: *request, ExcludedConcepts: exclusions},
 		}
 

@@ -41,6 +41,15 @@ func TestTaxonomyAutomationRequiresExplicitTenantSetting(t *testing.T) {
 			"taxonomy_automation_expected_updated_at": nil,
 		}, http.StatusOK, &enabled)
 	require.Equal(t, true, enabled.Settings["taxonomy_automation_enabled"])
+	requestTaxonomyJSON(t.Context(), t, http.MethodPut, endpoint, harness.apiKey,
+		map[string]any{"taxonomy_automation_expected_updated_at": currentAutomationTimestamp(t.Context(), t, endpoint, harness.apiKey)},
+		http.StatusBadRequest, nil)
+
+	var retained struct {
+		Settings map[string]any `json:"settings"`
+	}
+	requestTaxonomyJSON(t.Context(), t, http.MethodGet, endpoint, harness.apiKey, nil, http.StatusOK, &retained)
+	require.Equal(t, true, retained.Settings["taxonomy_automation_enabled"], "timestamp-only PUT must not clear automation")
 
 	var patched struct {
 		Settings map[string]any `json:"settings"`

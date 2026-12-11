@@ -107,7 +107,17 @@ func TestTaxonomyDiscoveryFailuresRetainLastPublishedAssignments(t *testing.T) {
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			fixture := newClassificationJobFixtureWithRecords(t, "discovery-"+scenario.name, 3)
+
 			ctx := t.Context()
+			if scenario.name == "unavailable" {
+				_, err := fixture.harness.db.Exec(ctx,
+					`UPDATE taxonomy_classification_jobs SET budget_compute_batch_limit=5
+ WHERE tenant_id=$1
+ AND id=$2`,
+					fixture.tenant, fixture.job.ID)
+				require.NoError(t, err)
+			}
+
 			_, err := fixture.harness.db.Exec(ctx, `INSERT INTO taxonomy_topic_assignments
  (run_id,tenant_id,feedback_record_id,topic_id,provenance,source_hash)
  SELECT $1::uuid,$2::varchar(255),id,$3::uuid,'legacy',encode(sha256(convert_to(taxonomy_original_answer_text(fr),'UTF8')),'hex')
@@ -142,16 +152,24 @@ func TestTaxonomyDiscoveryFailuresRetainLastPublishedAssignments(t *testing.T) {
 				output.Reason = &reason
 				assert.NoError(t, json.NewEncoder(writer).Encode(output))
 			}))
-			for attempt := 1; attempt <= scenario.attempts; attempt++ {
+			for attempt := 1; attempt <= scenario.attempts+map[bool]int{true: 1}[scenario.name == "unavailable"]; attempt++ {
 				finished, processErr := newTaxonomyTestJobs(fixture.jobs, client).
 					ProcessBatch(ctx, fixture.tenant, fixture.job.ID)
-				require.NoError(t, processErr)
-				require.Equal(t, attempt == scenario.attempts, finished)
+				requireTaxonomyCheckpoint(t, processErr)
+				require.Equal(t, attempt == scenario.attempts+map[bool]int{true: 1}[scenario.name == "unavailable"], finished)
 			}
 
 			status, err := fixture.jobs.GetJob(ctx, fixture.tenant, fixture.job.ID)
 			require.NoError(t, err)
-			require.Equal(t, string(scenario.status), status.State)
+
+			expected := string(scenario.status)
+			if scenario.name == "unavailable" {
+				expected = "incomplete"
+
+				require.Equal(t, "processing_budget", *status.Reason)
+			}
+
+			require.Equal(t, expected, status.State)
 			require.Zero(t, status.DiscoveryCompletedCount)
 			require.Zero(t, status.CompletedCount)
 

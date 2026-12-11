@@ -104,6 +104,7 @@ type TaxonomyRunStarter interface {
 
 // TaxonomyService coordinates taxonomy run lifecycle and edits.
 type TaxonomyService struct {
+	organizationPolicy    TaxonomyOrganizationPolicy
 	repo                  TaxonomyRepository
 	generationJobs        TaxonomyGenerationJobs
 	starter               TaxonomyRunStarter
@@ -115,6 +116,7 @@ type TaxonomyService struct {
 
 // NewTaxonomyServiceParams configures a TaxonomyService.
 type NewTaxonomyServiceParams struct {
+	OrganizationPolicy    TaxonomyOrganizationPolicy
 	Repo                  TaxonomyRepository
 	GenerationJobs        TaxonomyGenerationJobs
 	Starter               TaxonomyRunStarter
@@ -138,6 +140,7 @@ func NewTaxonomyService(params NewTaxonomyServiceParams) *TaxonomyService {
 	}
 
 	return &TaxonomyService{
+		organizationPolicy:    params.OrganizationPolicy,
 		repo:                  params.Repo,
 		generationJobs:        params.GenerationJobs,
 		starter:               params.Starter,
@@ -182,6 +185,10 @@ func (s *TaxonomyService) StartManualRun(
 
 	scope, err := normalizeTaxonomyScope(req.TaxonomyScope)
 	if err != nil {
+		return nil, err
+	}
+
+	if err := requireTaxonomyOrganizationAI(ctx, s.organizationPolicy, scope.TenantID); err != nil {
 		return nil, err
 	}
 
@@ -424,6 +431,10 @@ func (s *TaxonomyService) GetRunInput(
 	run, err := s.repo.GetRunForInternalService(ctx, runID)
 	if err != nil {
 		return nil, fmt.Errorf("get taxonomy run: %w", err)
+	}
+
+	if err := requireTaxonomyOrganizationAI(ctx, s.organizationPolicy, run.TenantID); err != nil {
+		return nil, err
 	}
 
 	input, err := s.repo.GetRunInput(ctx, runID, run.TenantID, s.embeddingModel)

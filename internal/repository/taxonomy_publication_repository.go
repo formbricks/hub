@@ -13,8 +13,10 @@ func publishClassificationAssignments(ctx context.Context, transaction tenantWri
 	// Capture the established compatibility choice before adding any new direct links.
 	if _, err := transaction.Exec(ctx, `INSERT INTO taxonomy_record_selections(run_id,tenant_id,feedback_record_id,topic_id)
  SELECT run_id,tenant_id,feedback_record_id,leaf_node_id FROM taxonomy_current_record_topics
- WHERE run_id=$1 AND tenant_id=$2 ON CONFLICT(run_id,feedback_record_id) DO UPDATE SET topic_id=EXCLUDED.topic_id
- WHERE taxonomy_record_selections.topic_id IS DISTINCT FROM EXCLUDED.topic_id`, run.ID, job.TenantID); err != nil {
+ WHERE run_id=$1 AND tenant_id=$2 AND feedback_record_id IN (
+ SELECT feedback_record_id FROM taxonomy_classification_inputs WHERE tenant_id=$2 AND job_id=$3
+ ) ON CONFLICT(run_id,feedback_record_id) DO UPDATE SET topic_id=EXCLUDED.topic_id
+ WHERE taxonomy_record_selections.topic_id IS DISTINCT FROM EXCLUDED.topic_id`, run.ID, job.TenantID, job.ID); err != nil {
 		return fmt.Errorf("retain compatibility topic selections: %w", err)
 	}
 
@@ -47,12 +49,14 @@ func publishClassificationAssignments(ctx context.Context, transaction tenantWri
 	if _, err := transaction.Exec(ctx, `INSERT INTO taxonomy_record_selections(run_id,tenant_id,feedback_record_id,topic_id)
  SELECT run_id,tenant_id,feedback_record_id,topic_id FROM (
  SELECT DISTINCT ON(feedback_record_id) run_id,tenant_id,feedback_record_id,topic_id
- FROM taxonomy_visible_assignments WHERE run_id=$1 AND tenant_id=$2 ORDER BY feedback_record_id,topic_id
+ FROM taxonomy_visible_assignments WHERE run_id=$1 AND tenant_id=$2 AND feedback_record_id IN (
+ SELECT feedback_record_id FROM taxonomy_classification_inputs WHERE tenant_id=$2 AND job_id=$3
+ ) ORDER BY feedback_record_id,topic_id
  ) chosen ON CONFLICT(run_id,feedback_record_id) DO UPDATE SET topic_id=EXCLUDED.topic_id
  WHERE NOT EXISTS(SELECT 1 FROM taxonomy_visible_assignments current
  WHERE current.run_id=taxonomy_record_selections.run_id AND current.tenant_id=taxonomy_record_selections.tenant_id
  AND current.feedback_record_id=taxonomy_record_selections.feedback_record_id
- AND current.topic_id=taxonomy_record_selections.topic_id)`, run.ID, job.TenantID); err != nil {
+ AND current.topic_id=taxonomy_record_selections.topic_id)`, run.ID, job.TenantID, job.ID); err != nil {
 		return fmt.Errorf("choose stable compatibility topics: %w", err)
 	}
 

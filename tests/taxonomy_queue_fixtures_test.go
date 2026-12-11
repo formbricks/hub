@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 
 	"github.com/formbricks/hub/internal/service"
@@ -73,8 +74,10 @@ func newTaxonomyWorkerQueue(t *testing.T, fixture classificationJobFixture, clie
 	dispatcher := service.NewTaxonomyClassificationDispatcher(fixture.jobs, nil)
 	river.AddWorker(bundle, workers.NewTaxonomyClassificationWorker(newTaxonomyTestJobs(fixture.jobs, client), dispatcher))
 
+	queueName := "taxonomy_test_" + uuid.NewString()
 	queue := newTaxonomyQueue(t, fixture, &river.Config{
-		Workers: bundle, Queues: map[string]river.QueueConfig{service.TaxonomyClassificationQueueName: {MaxWorkers: 1}},
+		Plugins: []rivertype.Plugin{&taxonomyTestQueue{queue: queueName}},
+		Workers: bundle, Queues: map[string]river.QueueConfig{queueName: {MaxWorkers: 1}},
 		FetchPollInterval: 100 * time.Millisecond,
 	})
 	dispatcher.SetInserter(queue)
@@ -98,4 +101,36 @@ func newTaxonomyTestJobs(repository service.TaxonomyClassificationJobRepository,
 	compute service.TaxonomyComputeClient,
 ) *service.TaxonomyClassificationJobs {
 	return service.NewTaxonomyClassificationJobs(repository, compute, func(context.Context, string) (bool, error) { return true, nil })
+}
+
+// Provider backoff is a successful durable checkpoint with a scheduling signal, not a lost result.
+func requireTaxonomyCheckpoint(t *testing.T, err error) {
+	t.Helper()
+
+	if err == nil {
+		return
+	}
+
+	var retry *service.TaxonomyComputeRetryError
+	require.ErrorAs(t, err, &retry, "unexpected checkpoint failure: %v", err)
+	require.GreaterOrEqual(t, retry.After, 30*time.Second)
+	require.LessOrEqual(t, retry.After, 480*time.Second)
+}
+
+// Each fixture consumes only its own jobs, even when another fixture left recoverable River work.
+type taxonomyTestQueue struct {
+	river.MiddlewareDefaults
+
+	queue string
+}
+
+func (m *taxonomyTestQueue) InsertMany(ctx context.Context,
+	params []*rivertype.JobInsertParams, next func(context.Context) ([]*rivertype.JobInsertResult,
+		error),
+) ([]*rivertype.JobInsertResult, error) {
+	for _, param := range params {
+		param.Queue = m.queue
+	}
+
+	return next(ctx)
 }

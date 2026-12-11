@@ -98,6 +98,10 @@ func (s *TaxonomyClassificationJobs) ProcessBatch(ctx context.Context, tenantID 
 		results = response.Records
 	} else {
 		status, reason := models.TaxonomyClassifyFailed, "provider_unavailable"
+		if errors.Is(computeErr, ErrTaxonomyComputeInvalidResponse) {
+			reason = "invalid_output"
+		}
+
 		if errors.Is(computeErr, ErrTaxonomyComputeInputLimit) || errors.Is(computeErr, ErrTaxonomyComputeInvalidInput) {
 			status, reason = models.TaxonomyClassifyUnsupported, "processing_limit"
 		}
@@ -110,9 +114,32 @@ func (s *TaxonomyClassificationJobs) ProcessBatch(ctx context.Context, tenantID 
 		}
 	}
 
-	finished, err := s.repository.CheckpointClassificationBatch(ctx, *batch, results)
+	checkpointCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), taxonomyCheckpointTimeout)
+	defer cancel()
+
+	finished, err := s.repository.CheckpointClassificationBatch(checkpointCtx, *batch, results)
 	if err != nil {
 		return false, fmt.Errorf("checkpoint classification work: %w", err)
+	}
+
+	if !finished && ctx.Err() == nil {
+		transient := computeErr != nil &&
+			!errors.Is(computeErr,
+				ErrTaxonomyComputeInvalidResponse) &&
+			!errors.Is(computeErr,
+				ErrTaxonomyComputeInvalidInput) &&
+			!errors.Is(computeErr,
+				ErrTaxonomyComputeInputLimit)
+		for _, result := range results {
+			transient = transient ||
+				(result.Reason != nil &&
+					(*result.Reason == "provider_unavailable" ||
+						*result.Reason == "retrieval_unavailable"))
+		}
+
+		if transient {
+			return false, newTaxonomyComputeRetryError(batch.Attempt)
+		}
 	}
 
 	return finished, nil

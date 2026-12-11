@@ -83,7 +83,7 @@ func TestTaxonomyIncomingFiniteBatchLeavesLaterArrivals(t *testing.T) {
 	client, dispatched := observedClassificationClient(t, fixture)
 	worker := newTaxonomyTestJobs(fixture.jobs, client)
 	finished, err := worker.ProcessBatch(t.Context(), fixture.tenant, job.ID)
-	require.NoError(t, err)
+	requireTaxonomyCheckpoint(t, err)
 	require.True(t, finished)
 	first := nextDispatchedClassification(t, dispatched)
 	require.Len(t, first.Records, models.TaxonomyClassifyRecordLimit)
@@ -97,7 +97,7 @@ func TestTaxonomyIncomingFiniteBatchLeavesLaterArrivals(t *testing.T) {
 	require.NotNil(t, next)
 	require.Equal(t, int64(2), next.RecordCount)
 	finished, err = worker.ProcessBatch(t.Context(), fixture.tenant, next.ID)
-	require.NoError(t, err)
+	requireTaxonomyCheckpoint(t, err)
 	require.True(t, finished)
 	second := nextDispatchedClassification(t, dispatched)
 	require.Len(t, second.Records, 2)
@@ -119,7 +119,7 @@ func TestTaxonomyIncomingAuxiliaryChangesAndNoopWrites(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, job)
 			finished, err := worker.ProcessBatch(t.Context(), fixture.tenant, job.ID)
-			require.NoError(t, err)
+			requireTaxonomyCheckpoint(t, err)
 			require.True(t, finished)
 			nextDispatchedClassification(t, dispatched)
 			_, err = fixture.harness.db.Exec(t.Context(), `UPDATE feedback_records SET updated_at=clock_timestamp()
@@ -134,8 +134,13 @@ func TestTaxonomyIncomingAuxiliaryChangesAndNoopWrites(t *testing.T) {
 			require.NoError(t, err)
 			next, err := fixture.jobs.PrepareIncomingJob(t.Context(), fixture.tenant)
 			require.NoError(t, err)
-			require.NotNil(t, next)
-			require.Equal(t, int64(1), next.RecordCount)
+
+			if field == "value_text_translated" {
+				require.Nil(t, next, "translation enrichment cannot create new classification work")
+			} else {
+				require.NotNil(t, next)
+				require.Equal(t, int64(1), next.RecordCount)
+			}
 		})
 	}
 }
@@ -152,13 +157,14 @@ func TestTaxonomyIncomingFailureDoesNotRestartProviderForever(t *testing.T) {
 
 	client := classificationHTTPClient(t, http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
-		writer.WriteHeader(http.StatusServiceUnavailable)
+		writer.WriteHeader(http.StatusOK)
+		_, _ = writer.Write([]byte(`{}`))
 	}))
 
 	worker := newTaxonomyTestJobs(fixture.jobs, client)
 	for range 5 {
 		_, err = worker.ProcessBatch(t.Context(), fixture.tenant, job.ID)
-		require.NoError(t, err)
+		requireTaxonomyCheckpoint(t, err)
 	}
 
 	status, err := fixture.jobs.GetJob(t.Context(), fixture.tenant, job.ID)
@@ -186,7 +192,7 @@ func TestTaxonomyRefreshAcknowledgesOnlyItsFrozenSourceVersions(t *testing.T) {
 	later := insertIncomingRecord(t, fixture)
 	client, dispatched := observedClassificationClient(t, fixture)
 	finished, err := newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
-	require.NoError(t, err)
+	requireTaxonomyCheckpoint(t, err)
 	require.True(t, finished)
 	nextDispatchedClassification(t, dispatched)
 	next, err := fixture.jobs.PrepareIncomingJob(t.Context(), fixture.tenant)
@@ -194,7 +200,7 @@ func TestTaxonomyRefreshAcknowledgesOnlyItsFrozenSourceVersions(t *testing.T) {
 	require.NotNil(t, next)
 	require.Equal(t, int64(1), next.RecordCount, "Refresh consumes its snapshot, leaving later arrivals")
 	finished, err = newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, next.ID)
-	require.NoError(t, err)
+	requireTaxonomyCheckpoint(t, err)
 	require.True(t, finished)
 	input := nextDispatchedClassification(t, dispatched)
 	require.Len(t, input.Records, 1)
@@ -220,7 +226,7 @@ func TestTaxonomyIncomingSourceChangeDuringComputeIsRequeued(t *testing.T) {
 		assert.NoError(t, json.NewEncoder(writer).Encode(completedClassification(input, fixture)))
 	}))
 	finished, err := newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, job.ID)
-	require.NoError(t, err)
+	requireTaxonomyCheckpoint(t, err)
 	require.True(t, finished)
 	status, err := fixture.jobs.GetJob(t.Context(), fixture.tenant, job.ID)
 	require.NoError(t, err)

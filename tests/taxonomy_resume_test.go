@@ -1,10 +1,12 @@
 package tests
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/formbricks/hub/internal/models"
@@ -107,4 +109,68 @@ func TestResumeGrantsOneWindowToOnlyUnfinishedFrozenWork(t *testing.T) {
 
 	request["actor_id"] = "another-manager"
 	requestTaxonomyJSON(ctx, t, http.MethodPost, endpoint, fixture.harness.apiKey, request, http.StatusConflict, nil)
+}
+
+func TestResumeFailedRefreshRetainsCompletedPeersAndPublishesAtomically(t *testing.T) {
+	fixture := newClassificationJobFixtureWithRecords(t, "resume-failed-peers", 3)
+	finishDiscoveryWithoutAdditions(t, fixture)
+	erased := fixture.records[2]
+	_, eraseErr := fixture.harness.db.Exec(t.Context(), `DELETE FROM feedback_records WHERE tenant_id=$1 AND id=$2`, fixture.tenant, erased)
+	require.NoError(t, eraseErr)
+
+	failedRecord := fixture.records[1]
+
+	failing := classificationHTTPClient(t, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		var input models.TaxonomyClassifyRequest
+		assert.NoError(t, json.NewDecoder(request.Body).Decode(&input))
+
+		output := completedClassification(input, fixture)
+		for index, record := range input.Records {
+			if record.ID == failedRecord {
+				reason := "invalid_evidence"
+				output.Records[index].Status = models.TaxonomyClassifyFailed
+				output.Records[index].Reason = &reason
+				output.Records[index].Assignments = []models.TaxonomyClassifyAssignment{}
+			}
+		}
+
+		assert.NoError(t, json.NewEncoder(writer).Encode(output))
+	}))
+	for range 5 {
+		_, err := newTaxonomyTestJobs(fixture.jobs, failing).ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
+		require.NoError(t, err)
+	}
+
+	job, err := fixture.jobs.GetJob(t.Context(), fixture.tenant, fixture.job.ID)
+	require.NoError(t, err)
+	require.Equal(t, "failed", job.State)
+	require.EqualValues(t, 1, job.CompletedCount)
+	require.EqualValues(t, 1, job.ExcludedCount)
+	before, err := fixture.harness.repo.GetFeedbackRecordTopicAssignments(t.Context(), fixture.records[0], fixture.tenant)
+	require.NoError(t, err)
+	require.Empty(t, before.Assignments, "an incomplete job must not partially publish its valid peers")
+	resumed, err := fixture.jobs.ResumeJob(t.Context(), job.ID, resumeRequest(fixture))
+	require.NoError(t, err)
+	require.EqualValues(t, 1, resumed.CompletedCount)
+	require.Equal(t, job.Cutoff, resumed.Cutoff)
+	client, dispatched := observedClassificationClient(t, fixture)
+	finished, err := newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, job.ID)
+	require.NoError(t, err)
+	require.True(t, finished)
+	request := nextDispatchedClassification(t, dispatched)
+	require.Len(t, request.Records, 1)
+	require.Equal(t, failedRecord, request.Records[0].ID, "Resume must never rebill the completed peer")
+	completed, err := fixture.jobs.GetJob(t.Context(), fixture.tenant, job.ID)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, completed.ExcludedCount, "Resume must reconcile an erased original only once")
+
+	for _, record := range fixture.records {
+		if record == erased {
+			continue
+		}
+
+		saved, readErr := fixture.harness.repo.GetFeedbackRecordTopicAssignments(t.Context(), record, fixture.tenant)
+		require.NoError(t, readErr)
+		require.NotEmpty(t, saved.Assignments)
+	}
 }

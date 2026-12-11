@@ -273,6 +273,7 @@ func TestEmbeddingRepairHealsStaleAndOrphanedVectors(t *testing.T) {
 	provider := &countingEmbeddingClient{}
 	worker := workers.NewFeedbackEmbeddingWorkerWithOptions(
 		recordsService, provider, "", nil, time.Minute, repository.NewEnrichmentFailuresRepository(db), nil, 0, nil)
+	worker.SetTaxonomyOrganizationPolicy(func(context.Context, string) (bool, error) { return true, nil })
 
 	riverClient, err := river.NewClient(riverpgxv5.New(db), &river.Config{})
 	require.NoError(t, err)
@@ -506,6 +507,7 @@ func TestEmbeddingWorkerCrashBoundaries(t *testing.T) {
 		record := fixtures.seed(ctx, t, models.FieldTypeCategorical, &answer, nil)
 		provider := &countingEmbeddingClient{}
 		worker := workers.NewFeedbackEmbeddingWorker(recordsService, provider, "", nil)
+		worker.SetTaxonomyOrganizationPolicy(func(context.Context, string) (bool, error) { return true, nil })
 
 		require.NoError(t, worker.Work(ctx, job(record.ID, 1)))
 		require.NoError(t, worker.Work(ctx, job(record.ID, 2)), "River re-runs a job it never saw complete")
@@ -523,6 +525,7 @@ func TestEmbeddingWorkerCrashBoundaries(t *testing.T) {
 		provider := &scriptedEmbeddingClient{err: errors.New("provider unavailable")}
 		worker := workers.NewFeedbackEmbeddingWorkerWithOptions(
 			recordsService, provider, "", nil, time.Minute, failingFailureRecorder{}, nil, 0, nil)
+		worker.SetTaxonomyOrganizationPolicy(func(context.Context, string) (bool, error) { return true, nil })
 
 		require.Error(t, worker.Work(ctx, job(record.ID, 5)), "the final attempt fails")
 

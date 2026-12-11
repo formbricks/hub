@@ -23,11 +23,12 @@ type RiverDeps struct {
 	WebhookMetrics     observability.WebhookMetrics
 
 	// Embedding worker (optional; if EmbeddingClient is nil, embedding worker is not registered)
-	EmbeddingService   feedbackEmbeddingService
-	EmbeddingClient    service.EmbeddingClient
-	EmbeddingDocPrefix string
-	EmbeddingMetrics   observability.EmbeddingMetrics
-	EmbeddingPreflight *service.EmbeddingPreflight
+	EmbeddingService           feedbackEmbeddingService
+	EmbeddingClient            service.EmbeddingClient
+	EmbeddingDocPrefix         string
+	EmbeddingMetrics           observability.EmbeddingMetrics
+	EmbeddingPreflight         *service.EmbeddingPreflight
+	TaxonomyOrganizationPolicy service.TaxonomyOrganizationPolicy
 	// EmbeddingReconcileSweeper is non-nil only when automatic embedding repair is enabled.
 	EmbeddingReconcileSweeper EmbeddingReconcileSweeper
 
@@ -140,6 +141,7 @@ func NewRiverWorkersAndQueues(
 			deps.TrimmedMetrics,
 		)
 		embeddingWorker.SetPreflight(deps.EmbeddingPreflight, cfg.Embedding.PreflightSnooze.Duration())
+		embeddingWorker.SetTaxonomyOrganizationPolicy(deps.TaxonomyOrganizationPolicy)
 		river.AddWorker(workers, embeddingWorker)
 
 		queues[service.EmbeddingsQueueName] = river.QueueConfig{MaxWorkers: maxEmbedding}

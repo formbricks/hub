@@ -56,8 +56,8 @@ func TestTaxonomyRetrievalFailuresRetainTheirCategoryAndDoNotRedispatchCompleted
 
 			for attempt := range attempts {
 				finished, err := worker.ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
-				require.NoError(t, err)
-				require.Equal(t, attempt == attempts-1, finished)
+				requireTaxonomyCheckpoint(t, err)
+				require.Equal(t, attempt == attempts-1 && reason != "retrieval_unavailable", finished)
 
 				ids := <-dispatched
 				if attempt == 0 {
@@ -71,10 +71,27 @@ func TestTaxonomyRetrievalFailuresRetainTheirCategoryAndDoNotRedispatchCompleted
 			require.NoError(t, err)
 			require.EqualValues(t, 1, job.CompletedCount)
 
-			if reason == "retrieval_input_limit" {
+			switch reason {
+			case "retrieval_input_limit":
 				require.Equal(t, "unsupported", job.State)
-			} else {
+			case "retrieval_unavailable":
+				require.Equal(t, "running", job.State)
+			default:
 				require.Equal(t, "failed", job.State)
+			}
+
+			if reason == "retrieval_unavailable" {
+				var savedReason string
+				require.NoError(t, fixture.harness.db.QueryRow(t.Context(),
+					`SELECT result->>'reason'
+ FROM taxonomy_classification_inputs
+ WHERE tenant_id=$1
+ AND job_id=$2
+ AND feedback_record_id=$3`,
+					fixture.tenant, fixture.job.ID, failedRecord).Scan(&savedReason))
+				require.Equal(t, reason, savedReason)
+
+				return
 			}
 
 			assignment, readErr := fixture.harness.repo.GetFeedbackRecordTopicAssignments(t.Context(), failedRecord, fixture.tenant)

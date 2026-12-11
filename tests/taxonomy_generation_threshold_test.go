@@ -24,7 +24,8 @@ func TestGenerationRequiresTwoHundredEligibleOriginalAnswers(t *testing.T) {
 	seedEmbeddedFeedback(ctx, t, harness, scope, 199)
 	// Use the production answer threshold; the shared harness lowers only its own fixture threshold.
 	svc := service.NewTaxonomyService(service.NewTaxonomyServiceParams{
-		Repo: harness.repo, Starter: harness.starter, EmbeddingModel: taxonomyEmbeddingModel,
+		OrganizationPolicy: func(context.Context, string) (bool, error) { return true, nil },
+		Repo:               harness.repo, Starter: harness.starter, EmbeddingModel: taxonomyEmbeddingModel,
 		MinimumEmbeddingCount: 2,
 		GenerationJobs:        repository.NewTaxonomyJobsRepository(harness.db, models.DefaultTaxonomyProcessingLimits()),
 	})

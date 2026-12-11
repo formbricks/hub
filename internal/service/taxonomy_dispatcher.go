@@ -21,8 +21,9 @@ type TaxonomyClassificationDispatcher struct {
 }
 
 const (
-	taxonomyAdmissionTimeout     = 5 * time.Second
-	taxonomyRetryDeferralTimeout = time.Second
+	taxonomyAdmissionTimeout        = 5 * time.Second
+	taxonomyHistoryAdmissionTimeout = 30 * time.Second
+	taxonomyRetryDeferralTimeout    = time.Second
 )
 
 // TaxonomyDispatchRepository exposes only bounded scheduling identities to the operator sweep.
@@ -143,7 +144,12 @@ func (d *TaxonomyClassificationDispatcher) prepareWeekly(ctx context.Context, te
 func (d *TaxonomyClassificationDispatcher) prepareAutomatic(ctx context.Context, tenantID string,
 	admission taxonomyAutomaticAdmission,
 ) {
-	admissionCtx, cancel := context.WithTimeout(ctx, taxonomyAdmissionTimeout)
+	timeout := taxonomyAdmissionTimeout
+	if admission.kind == "weekly" {
+		timeout = taxonomyHistoryAdmissionTimeout
+	}
+
+	admissionCtx, cancel := context.WithTimeout(ctx, timeout)
 	_, err := admission.prepare(admissionCtx, tenantID)
 
 	cancel()

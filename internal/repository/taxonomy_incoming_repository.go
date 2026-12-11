@@ -185,7 +185,11 @@ func freezeIncomingChanges(ctx context.Context, transaction tenantWriteTx, tenan
 	var included, excluded int64
 
 	err := transaction.QueryRow(ctx, `WITH selected AS MATERIALIZED (
- SELECT feedback_record_id,version FROM taxonomy_classification_changes WHERE tenant_id=$1 AND claimed_job_id IS NULL
+ SELECT feedback_record_id,version FROM taxonomy_classification_changes change WHERE tenant_id=$1 AND claimed_job_id IS NULL
+ AND NOT EXISTS(SELECT 1 FROM taxonomy_classification_inputs previous
+ JOIN taxonomy_classification_jobs job ON job.id=previous.job_id AND job.tenant_id=previous.tenant_id
+ WHERE previous.tenant_id=change.tenant_id AND previous.feedback_record_id=change.feedback_record_id
+ AND previous.change_version=change.version AND job.kind='incoming' AND job.state IN ('failed','unsupported','incomplete'))
  ORDER BY version,feedback_record_id LIMIT $3
  ), sources AS MATERIALIZED (
  SELECT fr.id,fr.tenant_id,selected.version,`+taxonomyEligibleOriginalTextSQL+` IS NOT NULL AS eligible,

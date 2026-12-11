@@ -97,12 +97,14 @@ type TaxonomyJob struct {
 
 // TaxonomyClassificationBatch is private worker data, never an API response or queue payload.
 type TaxonomyClassificationBatch struct {
+	Attempt int
 	Token   uuid.UUID
 	Request TaxonomyClassifyRequest
 }
 
 // TaxonomyDiscoveryBatch freezes the current staged vocabulary as well as the receiving snapshot.
 type TaxonomyDiscoveryBatch struct {
+	Attempt       int
 	Token         uuid.UUID
 	CandidateHash string
 	Request       TaxonomyDiscoverRequest

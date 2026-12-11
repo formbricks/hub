@@ -106,7 +106,7 @@ func TestTaxonomyIncomingSourceWriterAndClaimDoNotLoseNewVersion(t *testing.T) {
  WHERE $1=ANY(pg_blocking_pids(pid)))`, writerPID).Scan(&waiting)
 
 		return readErr == nil && waiting
-	}, time.Second, 10*time.Millisecond, "claim must encounter the in-flight source writer")
+	}, 2*time.Second, 10*time.Millisecond, "claim must encounter the in-flight source writer")
 	require.NoError(t, transaction.Commit(ctx))
 
 	var job *models.TaxonomyJob

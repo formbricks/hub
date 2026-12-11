@@ -68,6 +68,14 @@ func publishDiscoveryCandidates(ctx context.Context, transaction tenantWriteTx,
 	}
 
 	for _, addition := range additions {
+		if _, err := transaction.Exec(ctx, `UPDATE taxonomy_nodes SET node_type='branch',updated_at=NOW()
+ WHERE run_id=$1
+ AND id=$2
+ AND node_type='leaf'`,
+			run.ID, addition.parentID); err != nil {
+			return false, fmt.Errorf("promote discovered topic destination: %w", err)
+		}
+
 		if err := ensureSiblingAppendCapacity(ctx, transaction, run.ID, addition.parentID, 1); err != nil {
 			return false, err
 		}

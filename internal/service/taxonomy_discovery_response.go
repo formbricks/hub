@@ -140,7 +140,12 @@ func readDiscoveryCandidates(ctx context.Context, wire []discoveryWireCandidate,
 			return nil, ErrTaxonomyComputeInvalidResponse
 		}
 
-		key := discoveryMeaningKey(*candidate.Label)
+		label, labelErr := normalizeTopicLabel(*candidate.Label)
+		if labelErr != nil {
+			return nil, ErrTaxonomyComputeInvalidResponse
+		}
+
+		key := discoveryMeaningKey(label)
 		if _, exists := blocked[key]; exists {
 			return nil, ErrTaxonomyComputeInvalidResponse
 		}
@@ -158,9 +163,9 @@ func readDiscoveryCandidates(ctx context.Context, wire []discoveryWireCandidate,
 		}
 
 		result = append(result, models.TaxonomyDiscoveryCandidate{
-			ID: *candidate.ID, ParentID: parentID, Label: *candidate.Label, Support: support,
+			ID: *candidate.ID, ParentID: parentID, Label: label, Support: support,
 		})
-		topics = append(topics, models.TaxonomyClassifyTopic{ID: *candidate.ID, ParentID: parentID, Label: *candidate.Label})
+		topics = append(topics, models.TaxonomyClassifyTopic{ID: *candidate.ID, ParentID: parentID, Label: label})
 	}
 
 	remaining := models.TaxonomyClassifyBodyBytes

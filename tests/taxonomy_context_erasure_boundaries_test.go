@@ -243,7 +243,8 @@ func TestClassificationCompletionContinuesStaleAndPausedWorkSafely(t *testing.T)
 				record = insertIncomingRecord(t, fixture)
 			case "terminal-failed":
 				failingClient := classificationHTTPClient(t, http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-					writer.WriteHeader(http.StatusServiceUnavailable)
+					writer.WriteHeader(http.StatusOK)
+					_, _ = writer.Write([]byte(`{}`))
 				}))
 
 				failingProcessor := newTaxonomyTestJobs(fixture.jobs, failingClient)

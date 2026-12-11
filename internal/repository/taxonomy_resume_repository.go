@@ -45,8 +45,13 @@ func (r *TaxonomyJobsRepository) ResumeJob(ctx context.Context, jobID uuid.UUID,
 			return err
 		}
 
-		if job.State != "incomplete" || job.Reason == nil || *job.Reason != "processing_budget" {
-			return huberrors.NewConflictError("only processing-budget incomplete work can be resumed")
+		budgetPaused := job.State == "incomplete" && job.Reason != nil && *job.Reason == "processing_budget"
+
+		recoverableFailure := job.State == "failed" && job.Reason != nil &&
+			(*job.Reason == "classification_failed" || *job.Reason == "discovery_failed") &&
+			(job.Kind == "refresh" || job.Kind == "incoming" || job.Kind == "weekly")
+		if !budgetPaused && !recoverableFailure {
+			return huberrors.NewConflictError("only paused or failed recoverable live-tree work can be resumed")
 		}
 
 		if request.ExpectedRevision != job.TreeRevision {
@@ -75,9 +80,19 @@ func (r *TaxonomyJobsRepository) ResumeJob(ctx context.Context, jobID uuid.UUID,
 			return huberrors.NewConflictError("another job of this kind is active for the dataset")
 		}
 
+		if recoverableFailure {
+			for _, table := range []string{"taxonomy_classification_inputs", "taxonomy_discovery_inputs"} {
+				// Table names are fixed here; neither request data nor identifiers enter SQL.
+				if _, err := transaction.Exec(ctx, `UPDATE `+table+` SET state='pending',attempts=0,updated_at=NOW()
+                  WHERE tenant_id=$1 AND job_id=$2 AND state IN ('failed','incomplete')`, job.TenantID, job.ID); err != nil {
+					return fmt.Errorf("reset unfinished taxonomy checkpoints: %w", err)
+				}
+			}
+		}
+
 		if _, err := transaction.Exec(ctx, `UPDATE taxonomy_classification_jobs
  SET state='queued',reason=NULL,budget_compute_batch_limit=$3,budget_active_milliseconds_limit=$4,
- budget_compute_batches=0,budget_active_milliseconds=0,resume_count=resume_count+1,updated_at=NOW()
+ provider_retry_count=0,budget_compute_batches=0,budget_active_milliseconds=0,resume_count=resume_count+1,updated_at=NOW()
  WHERE tenant_id=$1 AND id=$2`, job.TenantID, job.ID, r.limits.MaxComputeBatches, r.limits.ActiveComputeMilliseconds()); err != nil {
 			return fmt.Errorf("grant taxonomy processing window: %w", err)
 		}

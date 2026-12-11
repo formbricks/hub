@@ -92,6 +92,10 @@ func (r *TaxonomyRepository) MoveTopic(
 			return err
 		}
 
+		if err := promoteCuratedDestination(ctx, transaction, run, parent); err != nil {
+			return err
+		}
+
 		if _, err := transaction.Exec(ctx, `WITH RECURSIVE subtree AS (
 			SELECT id FROM taxonomy_nodes WHERE id = $1 AND run_id = $2 AND removed_at IS NULL
 			UNION ALL

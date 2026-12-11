@@ -85,6 +85,8 @@ func TestTaxonomyWorkerStoresVectorForWrittenRankingContent(t *testing.T) {
 
 	provider := &taxonomyProvenanceEmbeddingClient{}
 	worker := workers.NewFeedbackEmbeddingWorker(svc, provider, "", nil)
+	worker.SetTaxonomyOrganizationPolicy(func(context.Context, string) (bool, error) { return true, nil })
+
 	job := &river.Job[service.FeedbackEmbeddingArgs]{
 		JobRow: &rivertype.JobRow{Attempt: 1, MaxAttempts: 3},
 		Args: service.FeedbackEmbeddingArgs{
@@ -114,6 +116,8 @@ func TestEmbeddingWorkerRejectsAnotherTenantsDispatchedRecord(t *testing.T) {
 
 	provider := &taxonomyProvenanceEmbeddingClient{}
 	worker := workers.NewFeedbackEmbeddingWorker(svc, provider, "", nil)
+	worker.SetTaxonomyOrganizationPolicy(func(context.Context, string) (bool, error) { return true, nil })
+
 	job := &river.Job[service.FeedbackEmbeddingArgs]{
 		JobRow: &rivertype.JobRow{Attempt: 1, MaxAttempts: 3},
 		Args: service.FeedbackEmbeddingArgs{

@@ -310,6 +310,8 @@ embeddings; legacy field generation still requires [Embeddings](#embeddings).
 | Variable                                 | Default | Description                                                                                                                              |
 | ---------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | `TAXONOMY_SERVICE_URL`                   | -       | Absolute `http(s)` URL Hub calls to run clustering. Unset disables taxonomy.                                                             |
+| `TAXONOMY_ORGANIZATION_POLICY_URL` | - | Required with Taxonomy on both API and worker: current Formbricks organization opt-in endpoint. Public callbacks require HTTPS; HTTP is allowed only for private/loopback addresses or internal Kubernetes service names. |
+| `TAXONOMY_ORGANIZATION_POLICY_TOKEN` | - | Dedicated callback token shared with Formbricks. Missing policy pauses processing; it never falls back to enabled. |
 | `TAXONOMY_SERVICE_TOKEN`                 | -       | Bearer token Hub sends to the taxonomy service.                                                                                          |
 | `TAXONOMY_CLASSIFICATION_CONCURRENCY`    | `4`     | Maximum concurrent background classification batches across datasets; each dataset has one fenced lease.                                 |
 | `TAXONOMY_PROCESSING_MAX_BATCHES`        | `1000`  | Nonempty compute admissions per explicit window, 1–100000; API and worker must agree.                                                    |

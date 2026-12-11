@@ -69,7 +69,7 @@ A taxonomy tree has three kinds of node:
 
 - **root** — one per run; the whole scope.
 - **topic** (branch) — an intermediate grouping.
-- **subtopic** (leaf) — a terminal cluster that feedback records actually belong to.
+- **subtopic** (leaf) — a terminal cluster that feedback records actually belong to. Adding or moving a child beneath it promotes that destination to a branch while preserving its identity and direct assignments.
 
 Read the full tree with `GET /v1/taxonomy/runs/{run_id}/tree`, or drill into a node's feedback with `GET /v1/taxonomy/nodes/{node_id}/records`.
 
@@ -377,9 +377,10 @@ Later arrivals remain pending for the next job. A completed Refresh also consume
 only the source versions it covered, preventing duplicate automatic work.
 
 Pausing or editing a source while compute runs rejects the stale result. Enabling
-again or processing the newer source version resumes pending work. Exhausted
-provider retries report failure and do not automatically restart the same version;
-use Refresh to retry. Erasure removes the receipt and staged input atomically.
+again or processing the newer source version resumes pending work. Transient provider outages
+preserve semantic attempts while spending the finite compute window. Exhausted invalid-output retries
+report failure; Resume retries unfinished live-tree work without repeating completed peers, or use Refresh
+for a new snapshot. Erasure removes the receipt and staged input atomically.
 Migration creates no historical automatic backlog; use Refresh for existing history
 before progressively enabling incoming work.
 
@@ -507,3 +508,10 @@ Document IDs, names and descriptions use UTF-16 code units (100, 200 and 8000 re
 an astral character uses two units. Content IDs are nonempty and globally unique within the
 document, names are nonblank, and every text value prohibits NUL. The complete canonical UTF-8
 JSON document must also fit the 262144-byte limit. These checks apply atomically before storage.
+
+
+The excluded-original count on the eligibility screen is a display count cached for up to 30 seconds
+per API process (at most 256 datasets). A cold read uses the excluded-original index. Generation and
+Refresh admissions always read fresh counts and membership; this display cache cannot authorize work
+or omit records from a job. During ingestion, the displayed exclusion total may briefly lag the next
+job's frozen totals.

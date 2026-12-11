@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/hashicorp/golang-lru/v2/expirable"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -35,7 +36,8 @@ const taxonomyRunInputChangedMessage = "a selected feedback record was deleted o
 
 // TaxonomyRepository stores taxonomy runs, artifacts, and edit events.
 type TaxonomyRepository struct {
-	db *pgxpool.Pool
+	db             *pgxpool.Pool
+	excludedCounts *expirable.LRU[string, int]
 }
 
 // CreateTaxonomyRunParams contains the data needed to create a taxonomy run.
@@ -49,8 +51,17 @@ type CreateTaxonomyRunParams struct {
 }
 
 // NewTaxonomyRepository creates a taxonomy repository.
+const (
+	taxonomyExcludedCountCacheEntries = 256
+	taxonomyExcludedCountCacheTTL     = 30 * time.Second
+)
+
+// NewTaxonomyRepository creates tenant-scoped taxonomy persistence.
 func NewTaxonomyRepository(db *pgxpool.Pool) *TaxonomyRepository {
-	return &TaxonomyRepository{db: db}
+	return &TaxonomyRepository{
+		db:             db,
+		excludedCounts: expirable.NewLRU[string, int](taxonomyExcludedCountCacheEntries, nil, taxonomyExcludedCountCacheTTL),
+	}
 }
 
 // ListFieldOptions returns taxonomy-capable feedback fields for a tenant.
@@ -896,17 +907,32 @@ func (r *TaxonomyRepository) StoreResultAndActivate(
 	tenantID string,
 	req models.TaxonomyRunResultRequest,
 ) (*models.TaxonomyRun, error) {
-	var updated *models.TaxonomyRun
+	var (
+		updated *models.TaxonomyRun
+		refusal error
+	)
 
 	err := withTenantWritePoolTx(ctx, r.db, []string{tenantID}, func(dbTx tenantWriteTx) error {
 		var err error
 
 		updated, err = storeResultAndActivateInTx(ctx, dbTx, runID, tenantID, req)
+		if errors.Is(err, errTaxonomyPublicationBaseStale) {
+			refusal = huberrors.NewConflictError(errTaxonomyPublicationBaseStale.Error())
+			// Commit this fenced terminal state before returning the callback's conflict.
+			// The compute worker's best-effort failure callback is no longer needed to free the slot.
+			_, err = dbTx.Exec(ctx, `UPDATE taxonomy_runs SET status='failed',error_code='generation_failed',
+              error='The live topic tree changed after dispatch',finished_at=NOW(),updated_at=NOW()
+              WHERE id=$1 AND tenant_id=$2 AND status='running'`, runID, tenantID)
+		}
 
-		return err
+		return fmt.Errorf("terminalize stale taxonomy callback: %w", err)
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	if refusal != nil {
+		return nil, refusal
 	}
 
 	return updated, nil

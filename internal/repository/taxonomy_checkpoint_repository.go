@@ -10,7 +10,8 @@ import (
 	"github.com/formbricks/hub/internal/models"
 )
 
-// CheckpointClassificationBatch fences expired workers and atomically publishes the final batch.
+// CheckpointClassificationBatch commits the bounded checkpoint before atomic final publication.
+// No source lock may follow a progress-counter update in the same transaction.
 func (r *TaxonomyJobsRepository) CheckpointClassificationBatch(ctx context.Context,
 	batch models.TaxonomyClassificationBatch, results []models.TaxonomyClassifyRecordResult,
 ) (bool, error) {
@@ -56,6 +57,8 @@ func (r *TaxonomyJobsRepository) CheckpointClassificationBatch(ctx context.Conte
 			return err
 		}
 
+		transient := false
+
 		for _, result := range results {
 			encoded, err := json.Marshal(result)
 			if err != nil {
@@ -67,27 +70,38 @@ func (r *TaxonomyJobsRepository) CheckpointClassificationBatch(ctx context.Conte
 				state = "pending"
 			}
 
+			retry := result.Status == models.TaxonomyClassifyFailed && result.Reason != nil &&
+				(*result.Reason == "provider_unavailable" || *result.Reason == "retrieval_unavailable")
+
+			transient = transient || retry
 			if _, err := transaction.Exec(ctx, `UPDATE taxonomy_classification_inputs
- SET state=CASE WHEN $4='pending' AND attempts >= $7 THEN 'failed' ELSE $4 END,result=$5::jsonb,updated_at=NOW()
+ SET state=CASE WHEN $4='pending' AND NOT $8 AND attempts >= $7 THEN 'failed' ELSE $4 END,
+ attempts=attempts-CASE WHEN $8 THEN 1 ELSE 0 END,result=$5::jsonb,updated_at=NOW()
  WHERE tenant_id=$1 AND job_id=$2 AND feedback_record_id=$3 AND source_hash=$6`, job.TenantID, job.ID,
-				result.ID, state, encoded, result.SourceHash, models.TaxonomyJobMaxAttempts); err != nil {
+				result.ID, state, encoded, result.SourceHash, models.TaxonomyJobMaxAttempts, retry); err != nil {
 				return fmt.Errorf("save classification checkpoint: %w", err)
 			}
+		}
+
+		if err := checkpointTaxonomyProviderRetry(ctx, transaction, job, transient); err != nil {
+			return err
 		}
 
 		if err := releaseTaxonomyBatch(ctx, transaction, job, batch.Token); err != nil {
 			return err
 		}
 
-		finished, err = finishClassificationInputs(ctx, transaction, job, run)
-
-		return err
+		return nil
 	})
 	if err != nil {
 		return false, fmt.Errorf("checkpoint taxonomy batch: %w", err)
 	}
 
-	return finished, nil
+	if finished {
+		return true, nil
+	}
+
+	return r.finalizeClassificationJob(ctx, batch.Request.TenantID, jobID)
 }
 
 // A nil ID list checks the entire finite manifest at publication; deleted originals have already

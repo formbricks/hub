@@ -43,6 +43,11 @@ func TestCuratedTreeRejectsPublicationComputedBeforeRename(t *testing.T) {
 
 	require.Equal(t, http.StatusConflict, response.StatusCode)
 
+	terminal, err := harness.repo.GetRunForTenant(ctx, runID, scope.TenantID)
+	require.NoError(t, err)
+	require.Equal(t, models.TaxonomyRunStatusFailed,
+		terminal.Status, "callback conflict must commit terminalization without a worker failure callback")
+
 	var tree models.TaxonomyTopicsResponse
 	requestTaxonomyJSON(ctx, t, http.MethodGet,
 		taxonomyURL(harness.server.URL, "/v1/taxonomy/topics", url.Values{"tenant_id": {scope.TenantID}}),

@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/formbricks/hub/internal/models"
@@ -68,6 +70,8 @@ func TestRankingOtherEmbeddingDoesNotUseRetainedLabelTranslation(t *testing.T) {
 		openai.WithDimensions(models.EmbeddingVectorDimensions),
 	)
 	worker := workers.NewFeedbackEmbeddingWorkerWithOptions(records, client, "", nil, 10*time.Second, nil, nil, 0, nil)
+	worker.SetTaxonomyOrganizationPolicy(func(context.Context, string) (bool, error) { return true, nil })
+
 	job := &river.Job[service.FeedbackEmbeddingArgs]{
 		JobRow: &rivertype.JobRow{Attempt: 1, MaxAttempts: 5, CreatedAt: time.Now()},
 		Args: service.FeedbackEmbeddingArgs{
@@ -155,4 +159,30 @@ func TestRankingOtherClassificationOmitsUnrelatedTranslation(t *testing.T) {
 	default:
 		t.Fatal("the eligible ranking original must reach classification compute")
 	}
+}
+
+func TestTranslationEnrichmentDuringComputeKeepsOriginalSnapshotCurrent(t *testing.T) {
+	fixture := newClassificationJobFixture(t, "translation-current-snapshot")
+	finishDiscoveryWithoutAdditions(t, fixture)
+	client := classificationHTTPClient(t, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		var input models.TaxonomyClassifyRequest
+		assert.NoError(t, json.NewDecoder(request.Body).Decode(&input))
+
+		var before, after int64
+		assert.NoError(t, fixture.harness.db.QueryRow(request.Context(), `SELECT version FROM taxonomy_classification_source_versions
+ WHERE tenant_id=$1 AND feedback_record_id=$2`, fixture.tenant, fixture.record).Scan(&before))
+		_, err := fixture.harness.db.Exec(request.Context(), `UPDATE feedback_records SET value_text_translated='New translation'
+ WHERE tenant_id=$1 AND id=$2`, fixture.tenant, fixture.record)
+		assert.NoError(t, err)
+		assert.NoError(t, fixture.harness.db.QueryRow(request.Context(), `SELECT version FROM taxonomy_classification_source_versions
+ WHERE tenant_id=$1 AND feedback_record_id=$2`, fixture.tenant, fixture.record).Scan(&after))
+		assert.Equal(t, before, after)
+		assert.NoError(t, json.NewEncoder(writer).Encode(completedClassification(input, fixture)))
+	}))
+	finished, err := newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
+	require.NoError(t, err)
+	require.True(t, finished)
+	job, err := fixture.jobs.GetJob(t.Context(), fixture.tenant, fixture.job.ID)
+	require.NoError(t, err)
+	require.Equal(t, "completed", job.State)
 }

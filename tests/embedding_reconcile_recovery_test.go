@@ -168,6 +168,8 @@ func testTaxonomyEmbeddingRecovery(t *testing.T, fieldType models.FieldType, val
 	worker := workers.NewFeedbackEmbeddingWorkerWithOptions(
 		recordsService, provider, "", nil, time.Minute, failuresRepo, nil, 0, nil,
 	)
+	worker.SetTaxonomyOrganizationPolicy(func(context.Context, string) (bool, error) { return true, nil })
+
 	liveArgs := service.FeedbackEmbeddingArgs{
 		FeedbackRecordID: recordID,
 		Model:            model,

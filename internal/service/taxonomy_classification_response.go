@@ -36,12 +36,12 @@ type classificationWireRecord struct {
 	ChunksTotal     *int                            `json:"chunks_total"`
 }
 type classificationWireResponse struct {
-	TenantID     *string                     `json:"tenant_id"`
-	JobID        *string                     `json:"job_id"`
-	TreeID       *uuid.UUID                  `json:"tree_id"`
-	TreeRevision *int64                      `json:"tree_revision"`
-	Context      *classificationWireContext  `json:"context"`
-	Records      *[]classificationWireRecord `json:"records"`
+	TenantID     *string                    `json:"tenant_id"`
+	JobID        *string                    `json:"job_id"`
+	TreeID       *uuid.UUID                 `json:"tree_id"`
+	TreeRevision *int64                     `json:"tree_revision"`
+	Context      *classificationWireContext `json:"context"`
+	Records      *[]jsontext.Value          `json:"records"`
 }
 
 func readClassificationResponse(ctx context.Context, raw []byte,
@@ -93,21 +93,45 @@ func readClassificationResponse(ctx context.Context, raw []byte,
 			0,
 			len(input.Records)),
 	}
-	for _, record := range *wire.Records {
-		if record.ID == nil {
+	for _, rawRecord := range *wire.Records {
+		// Establish identity separately so malformed output for a known answer cannot poison its peers.
+		var identity struct {
+			ID *uuid.UUID `json:"id"`
+		}
+		if json.Unmarshal(rawRecord, &identity, jsontext.AllowInvalidUTF8(false)) != nil || identity.ID == nil {
 			return nil, ErrTaxonomyComputeInvalidResponse
 		}
 
-		source, found := byID[*record.ID]
+		var record classificationWireRecord
+
+		decodeErr := json.Unmarshal(rawRecord, &record, json.RejectUnknownMembers(true), jsontext.AllowInvalidUTF8(false))
+
+		source, found := byID[*identity.ID]
 		if !found {
 			return nil, ErrTaxonomyComputeInvalidResponse
 		}
 
-		delete(byID, *record.ID)
+		delete(byID, *identity.ID)
 
-		result, err := validateClassificationRecord(ctx, record, source, topics, validator)
-		if err != nil {
-			return nil, err
+		var (
+			result *models.TaxonomyClassifyRecordResult
+			err    error
+		)
+		if decodeErr == nil {
+			result, err = validateClassificationRecord(ctx, record, source, topics, validator)
+		}
+
+		if decodeErr != nil || err != nil {
+			if ctx.Err() != nil {
+				return nil, computeTransportError(ctx.Err())
+			}
+
+			reason := "invalid_output"
+			result = &models.TaxonomyClassifyRecordResult{
+				ID: source.ID, SourceHash: source.SourceHash,
+				Status: models.TaxonomyClassifyFailed, Reason: &reason,
+				Assignments: []models.TaxonomyClassifyAssignment{}, Usage: map[string]int64{},
+			}
 		}
 
 		output.Records = append(output.Records, *result)

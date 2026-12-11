@@ -68,3 +68,24 @@ func TestTaxonomyFieldsUseOriginalAnswerProvenance(t *testing.T) {
 	require.Equal(t, map[string]int{"open": 1, "import": 1, "single": 1, "rank": 1}, got)
 	require.Equal(t, 5, fields.Excluded, "unknown, canned, matrix, unproven and blank answers remain visibly excluded")
 }
+
+func TestExcludedDisplayCacheNeverControlsFreshJobMembership(t *testing.T) {
+	fixture := newLiveClassificationFixture(t, "excluded-display-count")
+	first, err := fixture.harness.repo.CountExcludedTaxonomyOriginals(t.Context(), fixture.tenant)
+	require.NoError(t, err)
+	require.Zero(t, first)
+	_, err = fixture.harness.db.Exec(t.Context(), `INSERT INTO feedback_records
+ (source_type,field_id,field_type,value_number,tenant_id,submission_id)
+ VALUES('csv','rating','number',4,$1,$2)`, fixture.tenant, uuid.NewString())
+	require.NoError(t, err)
+	insertIncomingRecord(t, fixture)
+	cached, err := fixture.harness.repo.CountExcludedTaxonomyOriginals(t.Context(), fixture.tenant)
+	require.NoError(t, err)
+	require.Zero(t, cached, "display counts can briefly lag ingestion within their documented TTL")
+	job, err := fixture.jobs.CreateRefresh(t.Context(), models.CreateTaxonomyRefreshRequest{
+		TenantID: fixture.tenant, TreeID: fixture.tree.rootID, ExpectedRevision: 1, ActorID: "manager", MutationID: uuid.New(),
+	})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, job.RecordCount)
+	require.EqualValues(t, 1, job.ExcludedCount, "admission must bypass display-count caching")
+}

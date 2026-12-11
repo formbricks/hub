@@ -94,6 +94,8 @@ func lockTaxonomyPublicationScope(ctx context.Context, transaction tenantWriteTx
 	return nil
 }
 
+var errTaxonomyPublicationBaseStale = errors.New("the live topic tree changed after dispatch; rebuild against its current revision")
+
 func requireCurrentTaxonomyPublicationBase(ctx context.Context, transaction tenantWriteTx, run *models.TaxonomyRun) error {
 	var params struct {
 		Base *taxonomyPublicationBase `json:"curation_base"`
@@ -111,7 +113,7 @@ func requireCurrentTaxonomyPublicationBase(ctx context.Context, transaction tena
 	// Old in-flight jobs can finish an initial tree. They cannot prove that an existing live
 	// tree is unchanged, so require a new dispatch rather than risking acknowledged curation.
 	if (params.Base == nil && current.RunID != uuid.Nil) || (params.Base != nil && *params.Base != current) {
-		return huberrors.NewConflictError("the live topic tree changed after dispatch; rebuild against its current revision")
+		return errTaxonomyPublicationBaseStale
 	}
 
 	return nil
