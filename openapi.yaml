@@ -5522,7 +5522,7 @@ components:
                 matching_synonyms:
                     type: array
                     maxItems: 10000
-                    description: Active merged names used for future matching. An actual label change clears them while retaining edit history; repeating the exact current label preserves them.
+                    description: Active merged names used for future matching. New merges support at most 1000 active names to fit compute; an over-budget merge is rejected atomically. Larger retained historical vocabulary remains readable. An actual label change clears active names while retaining edit history; repeating the exact current label preserves them.
                     items:
                         type: string
                         maxLength: 2048

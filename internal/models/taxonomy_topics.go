@@ -6,7 +6,7 @@ import "github.com/google/uuid"
 const (
 	MaxCuratedTaxonomyLevels          = 4
 	MaxCuratedTaxonomyTopics          = 10000
-	MaxCuratedTaxonomySynonyms        = 10000
+	MaxCuratedTaxonomySynonyms        = TaxonomyClassifyAliasLimit
 	MaxTaxonomyTopicLabelRunes        = 2048
 	MaxTaxonomyExclusionTerms         = 100000
 	MaxTaxonomyExclusionBytes         = 8 * 1024 * 1024

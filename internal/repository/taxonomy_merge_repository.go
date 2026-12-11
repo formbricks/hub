@@ -302,7 +302,9 @@ func mergedMatchingSynonyms(source, target *models.TaxonomyNode) ([]string, erro
 	}
 
 	if len(aliases) > models.MaxCuratedTaxonomySynonyms {
-		return nil, huberrors.NewValidationError("matching_synonyms", "a topic supports at most 10000 active matching synonyms")
+		return nil, huberrors.NewValidationError("matching_synonyms", fmt.Sprintf(
+			"a merged topic supports at most %d active matching names; change the destination label to replace its matching vocabulary",
+			models.MaxCuratedTaxonomySynonyms))
 	}
 
 	result := make([]string, 0, len(aliases))
