@@ -121,6 +121,23 @@ func finishDraftGenerationFailure(ctx context.Context, transaction tenantWriteTx
 
 	if state == "stale" {
 		draftState = "stale"
+
+		if job.Kind == "draft_catchup" {
+			draft, err := scanTaxonomyDraft(transaction.QueryRow(ctx, taxonomyDraftSelect+` WHERE tenant_id=$1 AND run_id=$2`,
+				job.TenantID, job.RunID))
+			if err != nil {
+				return err
+			}
+
+			current, err := draftReviewCurrent(ctx, transaction, draft)
+			if err != nil {
+				return err
+			}
+
+			if current {
+				draftState = "ready"
+			}
+		}
 	}
 
 	if _, err := transaction.Exec(ctx, `UPDATE taxonomy_drafts SET state=$4,updated_at=clock_timestamp()

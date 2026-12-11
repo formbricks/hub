@@ -1,4 +1,4 @@
-.PHONY: all test help tests tests-coverage check-coverage build build-api build-worker build-backfill-embeddings build-backfill-translations build-backfill-classify run run-api run-worker run-backfill-embeddings run-backfill-translations run-backfill-classify init-db clean docker-up docker-down docker-clean deps install-tools fmt lint lint-new lint-openapi dev-setup test-all test-unit schemathesis install-hooks migrate-status migrate-validate river-migrate
+.PHONY: all test help tests tests-coverage check-coverage build build-api build-worker build-taxonomy-preflight build-backfill-embeddings build-backfill-translations build-backfill-classify run run-api run-worker run-backfill-embeddings run-backfill-translations run-backfill-classify init-db clean docker-up docker-down docker-clean deps install-tools fmt lint lint-new lint-openapi dev-setup test-all test-unit schemathesis install-hooks migrate-status migrate-validate river-migrate
 
 # Aliases for checkmake/lint expectations
 all: build
@@ -10,6 +10,7 @@ help:
 	@echo "  make help             - Show this help message"
 	@echo "  make dev-setup        - Set up development environment (docker, deps, tools, schema, hooks)"
 	@echo "  make build                    - Build hub-api and hub-worker"
+	@echo "  make build-taxonomy-preflight - Build the taxonomy upgrade preflight utility"
 	@echo "  make build-api                - Build hub-api only (bin/hub-api)"
 	@echo "  make build-worker             - Build hub-worker only (bin/hub-worker)"
 	@echo "  make build-backfill-embeddings - Build the backfill-embeddings command"
@@ -96,6 +97,10 @@ build-api:
 	@echo "Building hub-api..."
 	go build -o bin/hub-api ./cmd/api
 	@echo "Binary created: bin/hub-api"
+
+# Build the read-only taxonomy upgrade preflight utility.
+build-taxonomy-preflight:
+	go build -o bin/taxonomy-preflight ./cmd/taxonomy-preflight
 
 # Build the worker (hub-worker)
 build-worker:

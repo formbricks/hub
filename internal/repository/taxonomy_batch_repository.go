@@ -62,6 +62,10 @@ func (r *TaxonomyJobsRepository) ClaimClassificationBatch(ctx context.Context, t
 			return nil
 		}
 
+		if err := packTaxonomyBatch(request, nil, false); err != nil {
+			return err
+		}
+
 		if len(request.Records) == 0 {
 			finished, err := finishClassificationInputs(ctx, transaction, job, run)
 			if err != nil {

@@ -50,14 +50,13 @@ func (r *TaxonomyJobsRepository) createTaxonomyHistoryJob(ctx context.Context, t
   ), frozen AS (
    INSERT INTO taxonomy_classification_inputs(job_id,tenant_id,feedback_record_id,source_hash,input_hash,change_version)
    SELECT $1,$2,id,source_hash,input_hash,change_version FROM inputs WHERE eligible RETURNING feedback_record_id
-  ) SELECT (SELECT count(*) FROM frozen),(SELECT count(*) FROM inputs WHERE NOT eligible)`, id, run.TenantID).Scan(&included, &excluded)
+  ), saved AS (
+   UPDATE taxonomy_classification_jobs SET record_count=(SELECT count(*) FROM frozen),
+    excluded_count=(SELECT count(*) FROM inputs WHERE NOT eligible),cutoff=statement_timestamp()
+   WHERE id=$1 AND tenant_id=$2 RETURNING record_count,excluded_count
+  ) SELECT record_count,excluded_count FROM saved`, id, run.TenantID).Scan(&included, &excluded)
 	if err != nil {
 		return nil, fmt.Errorf("freeze taxonomy history: %w", err)
-	}
-
-	if _, err := transaction.Exec(ctx, `UPDATE taxonomy_classification_jobs SET record_count=$3,excluded_count=$4,cutoff=clock_timestamp()
-   WHERE id=$1 AND tenant_id=$2`, id, run.TenantID, included, excluded); err != nil {
-		return nil, fmt.Errorf("save taxonomy history cutoff: %w", err)
 	}
 
 	if input.kind == "draft_catchup" {

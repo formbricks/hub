@@ -179,6 +179,10 @@ func renameTaxonomyNodeLabel(ctx context.Context, transaction tenantWriteTx, run
 		return nil, fmt.Errorf("rename curated topic: %w", err)
 	}
 
+	if err := requireCuratedVocabularyCapacity(ctx, transaction, run); err != nil {
+		return nil, err
+	}
+
 	revision, err := bumpCurationRevision(ctx, transaction, run)
 	if err != nil {
 		return nil, err

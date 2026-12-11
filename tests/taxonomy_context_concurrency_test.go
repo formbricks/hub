@@ -7,9 +7,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 )
 
@@ -17,6 +20,8 @@ func TestTaxonomyContextHonorsTenantPurgeBoundary(t *testing.T) {
 	ctx := t.Context()
 	harness := setupTaxonomyAPIServer(t)
 	tenantID := uniqueDirectoryTaxonomyScope("context-purge-lock").TenantID
+	cleanupTaxonomyContextTenant(t, harness, tenantID)
+	cleanupTaxonomyContextTenant(t, harness, tenantID+"-other")
 	endpoint := harness.server.URL + "/v1/taxonomy/context"
 	release := holdTenantWriteLock(ctx, t, harness.db, tenantID, false)
 	requestTaxonomyJSON(ctx, t, http.MethodPut, endpoint, harness.apiKey,
@@ -33,17 +38,47 @@ func TestTaxonomyContextSerializesFirstDeliveryBeforeAnyContextRowExists(t *test
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	harness := setupTaxonomyAPIServer(t)
-	tenantID := uniqueDirectoryTaxonomyScope("context-first-delivery").TenantID
-	endpoint := harness.server.URL + "/v1/taxonomy/context"
-	blocker, err := harness.db.Begin(ctx)
+	// Two API connections suffice; the blocking transaction also observes its own lock graph.
+	applicationName := "context-first-" + uuid.NewString()
+
+	databaseURL := os.Getenv("DATABASE_URL")
+	if databaseURL == "" {
+		databaseURL = defaultTestDatabaseURL
+	}
+
+	parsed, err := url.Parse(databaseURL)
 	require.NoError(t, err)
 
-	defer func() { _ = blocker.Rollback(ctx) }()
-	// Allow both empty-row reads but pause INSERT. The scope lock must serialize this gap;
-	// SELECT FOR UPDATE alone locks nothing when a context has never been delivered.
+	parameters := parsed.Query()
+	parameters.Set("application_name", applicationName)
+	parsed.RawQuery = parameters.Encode()
+	t.Setenv("DATABASE_URL", parsed.String())
+	t.Setenv("DATABASE_MAX_CONNS", "2")
+	t.Setenv("DATABASE_MIN_CONNS", "0")
+	harness := setupTaxonomyAPIServer(t)
+	tenantID := uniqueDirectoryTaxonomyScope("context-first-delivery").TenantID
+
+	require.Equal(t, applicationName, harness.db.Config().ConnConfig.RuntimeParams["application_name"])
+	require.EqualValues(t, 2, harness.db.Config().MaxConns)
+	cleanupTaxonomyContextTenant(t, harness, tenantID)
+	endpoint := harness.server.URL + "/v1/taxonomy/context"
+	blockerConfig := harness.db.Config().ConnConfig.Copy()
+	blockerConfig.RuntimeParams["application_name"] = applicationName + "-blocker"
+	connection, err := pgx.ConnectConfig(ctx, blockerConfig)
+	require.NoError(t, err)
+
+	defer func() { _ = connection.Close(context.WithoutCancel(ctx)) }()
+
+	blocker, err := connection.Begin(ctx)
+	require.NoError(t, err)
+
+	defer func() { _ = blocker.Rollback(context.WithoutCancel(ctx)) }()
+
 	_, err = blocker.Exec(ctx, `LOCK TABLE taxonomy_applied_contexts IN SHARE MODE`)
 	require.NoError(t, err)
+
+	var blockerPID int
+	require.NoError(t, blocker.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&blockerPID))
 
 	type delivery struct {
 		status int
@@ -86,24 +121,40 @@ func TestTaxonomyContextSerializesFirstDeliveryBeforeAnyContextRowExists(t *test
 
 		return result
 	}
-	awaitBlocked := func(minimum int) {
-		require.Eventually(t, func() bool {
-			var count int
-
-			queryErr := harness.db.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
-				WHERE datname=current_database() AND wait_event_type='Lock'
-				AND (query LIKE 'INSERT INTO taxonomy_applied_contexts%' OR query LIKE 'SELECT pg_advisory_xact_lock%')`).Scan(&count)
-
-			return queryErr == nil && count >= minimum
-		}, 10*time.Second, 10*time.Millisecond)
-	}
 	newer := start(2)
 
-	awaitBlocked(1)
+	var newerPID int
+
+	require.Eventually(t, func() bool {
+		// Activity snapshots are cached within a transaction, so refresh the
+		// observer without releasing its table lock or needing another pool slot.
+		_, clearErr := blocker.Exec(ctx, `SELECT pg_stat_clear_snapshot()`)
+		if clearErr != nil {
+			return false
+		}
+
+		queryErr := blocker.QueryRow(ctx, `SELECT pid FROM pg_stat_activity
+ WHERE application_name=$1 AND $2=ANY(pg_blocking_pids(pid)) AND wait_event_type='Lock'
+ AND query LIKE 'INSERT INTO taxonomy_applied_contexts%'`, applicationName, blockerPID).Scan(&newerPID)
+
+		return queryErr == nil
+	}, 3*time.Second, 10*time.Millisecond)
 
 	older := start(1)
 
-	awaitBlocked(2)
+	require.Eventually(t, func() bool {
+		_, clearErr := blocker.Exec(ctx, `SELECT pg_stat_clear_snapshot()`)
+		if clearErr != nil {
+			return false
+		}
+
+		var waiting bool
+
+		queryErr := blocker.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+ WHERE application_name=$1 AND $2=ANY(pg_blocking_pids(pid)) AND wait_event_type='Lock')`, applicationName, newerPID).Scan(&waiting)
+
+		return queryErr == nil && waiting
+	}, 3*time.Second, 10*time.Millisecond)
 	require.NoError(t, blocker.Commit(ctx))
 
 	newResult, oldResult := <-newer, <-older

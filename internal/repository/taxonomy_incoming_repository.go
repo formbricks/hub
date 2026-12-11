@@ -26,9 +26,10 @@ func (r *TaxonomyJobsRepository) PrepareIncomingJob(ctx context.Context, tenantI
 
 func (r *TaxonomyJobsRepository) prepareIncomingJob(ctx context.Context, tenantID string) (*models.TaxonomyJob, bool, error) {
 	var (
-		result        *models.TaxonomyJob
-		observedRunID uuid.UUID
-		obsolete      bool
+		result             *models.TaxonomyJob
+		observedRunID      uuid.UUID
+		observedGeneration int64
+		obsolete           bool
 	)
 
 	err := withTenantWritePoolTx(ctx, r.db, []string{tenantID}, func(transaction tenantWriteTx) error {
@@ -53,6 +54,7 @@ func (r *TaxonomyJobsRepository) prepareIncomingJob(ctx context.Context, tenantI
 		}
 
 		observedRunID = run.ID
+		observedGeneration = run.IncomingAdmissionGeneration
 
 		enabled, err = taxonomyAutomationEnabled(ctx, transaction, tenantID)
 		if err != nil || !enabled {
@@ -133,12 +135,6 @@ func (r *TaxonomyJobsRepository) prepareIncomingJob(ctx context.Context, tenantI
 			return nil
 		}
 
-		if _, err := transaction.Exec(ctx, `UPDATE taxonomy_classification_jobs
- SET record_count=$3,excluded_count=$4,cutoff=clock_timestamp() WHERE tenant_id=$1 AND id=$2`,
-			tenantID, id, included, excluded); err != nil {
-			return fmt.Errorf("save incoming cutoff: %w", err)
-		}
-
 		result, err = scanClassificationJob(transaction.QueryRow(ctx, classificationJobSelect+` WHERE tenant_id=$1 AND id=$2`, tenantID, id))
 		if err != nil {
 			return err
@@ -148,11 +144,18 @@ func (r *TaxonomyJobsRepository) prepareIncomingJob(ctx context.Context, tenantI
 			return fmt.Errorf("clear successful incoming admission retry: %w", err)
 		}
 
+		if _, err := transaction.Exec(ctx, `UPDATE taxonomy_runs
+ SET incoming_admission_generation=incoming_admission_generation+1 WHERE id=$1 AND tenant_id=$2`, run.ID, tenantID); err != nil {
+			return fmt.Errorf("advance incoming admission generation: %w", err)
+		}
+
 		return nil
 	})
 	if err != nil {
 		if observedRunID != uuid.Nil {
-			err = huberrors.NewTaxonomyAdmissionError(observedRunID, err)
+			failure := huberrors.NewTaxonomyAdmissionError(observedRunID, err)
+			failure.Generation = observedGeneration
+			err = failure
 		}
 
 		return nil, false, fmt.Errorf("prepare incoming taxonomy work: %w", err)
@@ -197,7 +200,11 @@ func freezeIncomingChanges(ctx context.Context, transaction tenantWriteTx, tenan
  INSERT INTO taxonomy_classification_inputs(job_id,tenant_id,feedback_record_id,source_hash,input_hash,change_version)
  SELECT $2,sources.tenant_id,sources.id,sources.source_hash,sources.input_hash,sources.version FROM sources JOIN claimed
  ON claimed.feedback_record_id=sources.id AND claimed.version=sources.version WHERE sources.eligible RETURNING feedback_record_id
- ) SELECT (SELECT count(*) FROM frozen),(SELECT count(*) FROM claimed)-(SELECT count(*) FROM frozen)`,
+ ), saved AS (
+ UPDATE taxonomy_classification_jobs SET record_count=(SELECT count(*) FROM frozen),
+ excluded_count=(SELECT count(*) FROM claimed)-(SELECT count(*) FROM frozen),cutoff=statement_timestamp()
+ WHERE tenant_id=$1 AND id=$2 RETURNING record_count,excluded_count
+ ) SELECT record_count,excluded_count FROM saved`,
 		tenantID, jobID, models.TaxonomyClassifyRecordLimit).Scan(&included, &excluded)
 	if err != nil {
 		return 0, 0, fmt.Errorf("freeze incoming source versions: %w", err)

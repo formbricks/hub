@@ -115,6 +115,17 @@ func (r *TaxonomyJobsRepository) CreateDraft(ctx context.Context, input models.C
 			if !same {
 				return huberrors.NewConflictError("discard the previous draft before rebuilding the changed live snapshot")
 			}
+
+			if draft.State == "ready" {
+				current, err := draftReviewCurrent(ctx, transaction, draft)
+				if err != nil {
+					return err
+				}
+
+				if !current {
+					return huberrors.NewConflictError("discard the previous draft before rebuilding its changed source snapshot")
+				}
+			}
 		case errors.Is(err, pgx.ErrNoRows):
 			draft, err = r.createPrivateTaxonomyDraft(ctx, transaction, live, treeID, treeHash, applied, input)
 			if err != nil {

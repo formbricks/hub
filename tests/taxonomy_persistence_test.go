@@ -24,15 +24,17 @@ func cleanupTaxonomyTenant(ctx context.Context, t *testing.T, db *pgxpool.Pool, 
 	t.Helper()
 
 	t.Cleanup(func() {
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
+		for _, table := range []string{"taxonomy_runs", "feedback_records"} {
+			// Give each deletion its own bound: a slow run cascade must not leave
+			// an already-expired context for the original-feedback cleanup.
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			_, err := db.Exec(cleanupCtx, "DELETE FROM "+table+" WHERE tenant_id=$1", tenantID)
 
-		if _, err := db.Exec(cleanupCtx, `DELETE FROM taxonomy_runs WHERE tenant_id = $1`, tenantID); err != nil {
-			t.Errorf("clean up taxonomy fixture runs: %v", err)
-		}
+			cancel()
 
-		if _, err := db.Exec(cleanupCtx, `DELETE FROM feedback_records WHERE tenant_id = $1`, tenantID); err != nil {
-			t.Errorf("clean up taxonomy fixture feedback: %v", err)
+			if err != nil {
+				t.Errorf("clean up taxonomy fixture %s: %v", table, err)
+			}
 		}
 	})
 }

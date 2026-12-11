@@ -99,6 +99,10 @@ func (r *TaxonomyRepository) MergeTopic(
 			return fmt.Errorf("retire merged source topic: %w", err)
 		}
 
+		if err := requireCuratedVocabularyCapacity(ctx, transaction, run); err != nil {
+			return err
+		}
+
 		revision, err := bumpCurationRevision(ctx, transaction, run)
 		if err != nil {
 			return err
@@ -256,6 +260,16 @@ func invalidateUntransferredMergeProcessing(
 func mergeTopicChildren(
 	ctx context.Context, transaction tenantWriteTx, run *models.TaxonomyRun, source, target *models.TaxonomyNode,
 ) error {
+	var childCount int64
+	if err := transaction.QueryRow(ctx, `SELECT count(*) FROM taxonomy_nodes
+ WHERE run_id=$1 AND parent_id=$2 AND removed_at IS NULL`, run.ID, source.ID).Scan(&childCount); err != nil {
+		return fmt.Errorf("count merged topic children: %w", err)
+	}
+
+	if err := ensureSiblingAppendCapacity(ctx, transaction, run.ID, target.ID, childCount); err != nil {
+		return err
+	}
+
 	if _, err := transaction.Exec(ctx, `WITH RECURSIVE subtree AS (
 		SELECT id FROM taxonomy_nodes WHERE run_id=$1 AND parent_id=$2 AND removed_at IS NULL
 		UNION ALL
@@ -271,7 +285,7 @@ func mergeTopicChildren(
 		WHERE run_id=$1 AND parent_id=$2 AND removed_at IS NULL
 	), last_child AS (
 		SELECT COALESCE(max(sort_order),-1) AS position FROM taxonomy_nodes
-		WHERE run_id=$1 AND parent_id=$3 AND removed_at IS NULL
+		WHERE run_id=$1 AND parent_id=$3
 	) UPDATE taxonomy_nodes node SET parent_id=$3,sort_order=last_child.position+children.position,updated_at=NOW()
 	FROM children CROSS JOIN last_child WHERE node.id=children.id AND node.run_id=$1`, run.ID, source.ID, target.ID); err != nil {
 		return fmt.Errorf("preserve merged topic children: %w", err)

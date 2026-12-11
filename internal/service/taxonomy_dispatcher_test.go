@@ -26,9 +26,14 @@ func TestBoundedRetryDeferralCannotPreventTheNextAdmission(t *testing.T) {
 		dispatcher.prepareAutomatic(ctx, "blocked", taxonomyAutomaticAdmission{
 			kind: "incoming",
 			prepare: func(context.Context, string) (*models.TaxonomyJob, error) {
-				return nil, huberrors.NewTaxonomyAdmissionError(uuid.New(), errors.New("snapshot unavailable"))
+				failure := huberrors.NewTaxonomyAdmissionError(uuid.New(), errors.New("snapshot unavailable"))
+				failure.Generation = 7
+
+				return nil, failure
 			},
-			deferRetry: func(retryCtx context.Context, _ string, _ uuid.UUID) (time.Time, error) {
+			deferRetry: func(retryCtx context.Context, _ string, _ uuid.UUID, generation int64) (time.Time, error) {
+				assert.EqualValues(t, 7, generation)
+
 				deferredContext <- retryCtx
 
 				<-retryCtx.Done() // A retry transaction blocked on the real dataset lock has this boundary.

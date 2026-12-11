@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	apiresponse "github.com/formbricks/hub/internal/api/response"
 	"github.com/formbricks/hub/internal/models"
 )
 
@@ -41,10 +42,9 @@ func TestCuratedTreeAddsEmptyTopicsIdempotently(t *testing.T) {
 
 	input["label"] = "Different request"
 
-	conflict := doTaxonomyRequest(ctx, t, http.MethodPost, harness.server.URL+"/v1/taxonomy/topics", harness.apiKey, input)
-	defer func() { require.NoError(t, conflict.Body.Close()) }()
-
-	require.Equal(t, http.StatusConflict, conflict.StatusCode)
+	conflict := requestTaxonomyProblem(ctx, t, http.MethodPost, harness.server.URL+"/v1/taxonomy/topics", harness.apiKey, input,
+		http.StatusConflict, apiresponse.CodeConflict, apiresponse.ProblemTypeConflict)
+	require.Contains(t, conflict.Detail, "mutation ID belongs to a different curation request")
 
 	var tree models.TaxonomyTopicsResponse
 	requestTaxonomyJSON(ctx, t, http.MethodGet,
@@ -198,8 +198,9 @@ func TestCuratedTreeMoveRejectsInvalidOrStaleTargets(t *testing.T) {
 		url.Values{"tenant_id": {tenantID}}), harness.apiKey, nil, http.StatusOK, &tree)
 	require.Equal(t, int64(1), tree.Revision)
 	require.Len(t, tree.Root.Children, 2)
-	require.Equal(t, live.topicID, tree.Root.Children[0].ID)
-	require.Equal(t, live.subtopicID, tree.Root.Children[0].Children[0].ID)
+	original := findTaxonomyNode(tree.Root, func(node models.TaxonomyNode) bool { return node.ID == live.topicID })
+	require.NotNil(t, original)
+	require.Equal(t, live.subtopicID, original.Children[0].ID)
 }
 
 func TestCuratedTreeMoveRetriesAndSameParentAreIdempotent(t *testing.T) {
@@ -227,11 +228,10 @@ func TestCuratedTreeMoveRetriesAndSameParentAreIdempotent(t *testing.T) {
 	require.Equal(t, int64(2), moved.Revision)
 	require.Equal(t, moved, retry)
 
-	response := doTaxonomyRequest(ctx, t, http.MethodPost,
-		harness.server.URL+"/v1/taxonomy/topics/"+live.leafID.String()+"/move", harness.apiKey, input)
-	defer func() { require.NoError(t, response.Body.Close()) }()
-
-	require.Equal(t, http.StatusConflict, response.StatusCode, "a receipt cannot be replayed for another source")
+	problem := requestTaxonomyProblem(ctx, t, http.MethodPost,
+		harness.server.URL+"/v1/taxonomy/topics/"+live.leafID.String()+"/move", harness.apiKey, input,
+		http.StatusConflict, apiresponse.CodeConflict, apiresponse.ProblemTypeConflict)
+	require.Contains(t, problem.Detail, "mutation ID belongs to a different curation request")
 }
 
 func TestCuratedTreeMoveRejectsCycleInShortManualBranch(t *testing.T) {

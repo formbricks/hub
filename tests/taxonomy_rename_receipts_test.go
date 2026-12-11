@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	apiresponse "github.com/formbricks/hub/internal/api/response"
 	"github.com/formbricks/hub/internal/models"
 )
 
@@ -55,10 +56,9 @@ func TestCuratedRenameRetryReturnsOriginalReceiptAfterAnotherEdit(t *testing.T) 
 			changed := maps.Clone(input)
 			changed[entry.field] = entry.value
 
-			response := doTaxonomyRequest(ctx, t, http.MethodPatch, entry.endpoint, harness.apiKey, changed)
-			defer func() { require.NoError(t, response.Body.Close()) }()
-
-			require.Equal(t, http.StatusConflict, response.StatusCode)
+			problem := requestTaxonomyProblem(ctx, t, http.MethodPatch, entry.endpoint, harness.apiKey, changed,
+				http.StatusConflict, apiresponse.CodeConflict, apiresponse.ProblemTypeConflict)
+			require.Contains(t, problem.Detail, "mutation ID belongs to a different curation request")
 		})
 	}
 
@@ -67,5 +67,7 @@ func TestCuratedRenameRetryReturnsOriginalReceiptAfterAnotherEdit(t *testing.T) 
 		taxonomyURL(harness.server.URL, "/v1/taxonomy/topics", url.Values{"tenant_id": {tenantID}}),
 		harness.apiKey, nil, http.StatusOK, &tree)
 	require.Equal(t, int64(3), tree.Revision)
-	require.Equal(t, "Delivery delays", tree.Root.Children[0].Label)
+	renamedTopic := findTaxonomyNode(tree.Root, func(node models.TaxonomyNode) bool { return node.ID == live.topicID })
+	require.NotNil(t, renamedTopic)
+	require.Equal(t, "Delivery delays", renamedTopic.Label)
 }

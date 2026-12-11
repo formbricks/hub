@@ -33,7 +33,7 @@ type TaxonomyDispatchRepository interface {
 	FindRunnableIncomingClassificationJob(ctx context.Context, tenantID string) (*models.TaxonomyRunnableJob, error)
 	PrepareIncomingJob(ctx context.Context, tenantID string) (*models.TaxonomyJob, error)
 	PrepareWeeklyJob(ctx context.Context, tenantID string) (*models.TaxonomyJob, error)
-	DeferIncomingClassification(ctx context.Context, tenantID string, expectedRunID uuid.UUID) (time.Time, error)
+	DeferIncomingClassification(ctx context.Context, tenantID string, expectedRunID uuid.UUID, expectedGeneration int64) (time.Time, error)
 	DeferWeeklyClassification(ctx context.Context, tenantID string, expectedRunID uuid.UUID) (time.Time, error)
 }
 
@@ -122,7 +122,7 @@ func (d *TaxonomyClassificationDispatcher) DispatchTenant(ctx context.Context, t
 type taxonomyAutomaticAdmission struct {
 	kind       string
 	prepare    func(context.Context, string) (*models.TaxonomyJob, error)
-	deferRetry func(context.Context, string, uuid.UUID) (time.Time, error)
+	deferRetry func(context.Context, string, uuid.UUID, int64) (time.Time, error)
 }
 
 func (d *TaxonomyClassificationDispatcher) prepareIncoming(ctx context.Context, tenantID string) {
@@ -133,7 +133,10 @@ func (d *TaxonomyClassificationDispatcher) prepareIncoming(ctx context.Context, 
 
 func (d *TaxonomyClassificationDispatcher) prepareWeekly(ctx context.Context, tenantID string) {
 	d.prepareAutomatic(ctx, tenantID, taxonomyAutomaticAdmission{
-		kind: "weekly", prepare: d.repository.PrepareWeeklyJob, deferRetry: d.repository.DeferWeeklyClassification,
+		kind: "weekly", prepare: d.repository.PrepareWeeklyJob,
+		deferRetry: func(ctx context.Context, tenantID string, runID uuid.UUID, _ int64) (time.Time, error) {
+			return d.repository.DeferWeeklyClassification(ctx, tenantID, runID)
+		},
 	})
 }
 
@@ -159,7 +162,7 @@ func (d *TaxonomyClassificationDispatcher) prepareAutomatic(ctx context.Context,
 		}
 
 		retryCtx, retryCancel := context.WithTimeout(ctx, taxonomyRetryDeferralTimeout)
-		next, retryErr := admission.deferRetry(retryCtx, tenantID, snapshot.RunID)
+		next, retryErr := admission.deferRetry(retryCtx, tenantID, snapshot.RunID, snapshot.Generation)
 
 		retryCancel()
 

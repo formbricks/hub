@@ -67,6 +67,10 @@ func (r *TaxonomyJobsRepository) ClaimDiscoveryBatch(ctx context.Context, tenant
 			return err
 		}
 
+		if err := packTaxonomyBatch(request, exclusions, true); err != nil {
+			return err
+		}
+
 		admitted, err := reserveTaxonomyComputeBatch(ctx, transaction, job, token)
 		if err != nil || !admitted {
 			return err

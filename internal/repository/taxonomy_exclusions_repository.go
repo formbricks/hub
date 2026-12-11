@@ -118,14 +118,19 @@ func persistTopicExclusions(ctx context.Context, transaction tenantWriteTx, run 
 		}
 	}
 
-	var count, bytes int64
-	if err := transaction.QueryRow(ctx, `SELECT count(*),COALESCE(sum(octet_length(label)),0)
-		FROM taxonomy_topic_exclusions WHERE run_id=$1 AND tenant_id=$2`, run.ID, run.TenantID).Scan(&count, &bytes); err != nil {
+	var count, bytes, concepts int64
+	if err := transaction.QueryRow(ctx, `SELECT count(*),COALESCE(sum(octet_length(label)),0),count(DISTINCT label)
+		FROM taxonomy_topic_exclusions WHERE run_id=$1 AND tenant_id=$2`, run.ID, run.TenantID).Scan(&count, &bytes, &concepts); err != nil {
 		return fmt.Errorf("measure removed topic vocabulary: %w", err)
 	}
 
 	if count > models.MaxTaxonomyExclusionTerms || bytes > models.MaxTaxonomyExclusionBytes {
 		return huberrors.NewValidationError("topic_id", "tree removal history exceeds the supported processing limit")
+	}
+
+	if concepts > models.TaxonomyDiscoveryExclusionLimit {
+		return huberrors.NewValidationError("topic_id",
+			"tree removal history exceeds 10000 complete discovery concepts; apply a reviewed Start over draft before adding more exclusions")
 	}
 
 	return nil

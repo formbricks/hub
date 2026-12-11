@@ -254,6 +254,10 @@ func (r *TaxonomyRepository) AddTopic(
 			return err
 		}
 
+		if err := ensureSiblingAppendCapacity(ctx, transaction, run.ID, parent.ID, 1); err != nil {
+			return err
+		}
+
 		node, err := queryTaxonomyNode(ctx, transaction, `WITH taxonomy_nodes AS (
 			INSERT INTO taxonomy_nodes (run_id, parent_id, node_type, label, original_label, level, sort_order)
 			SELECT $1, $2, 'branch', $3, $3, $4, COALESCE(MAX(sort_order), -1) + 1
@@ -261,6 +265,10 @@ func (r *TaxonomyRepository) AddTopic(
 		)`+taxonomyNodeSelect+` FROM taxonomy_nodes`, run.ID, parent.ID, req.Label, parent.Level+1)
 		if err != nil {
 			return fmt.Errorf("insert empty curated topic: %w", err)
+		}
+
+		if err := requireCuratedVocabularyCapacity(ctx, transaction, run); err != nil {
+			return err
 		}
 
 		revision, err := bumpCurationRevision(ctx, transaction, run)

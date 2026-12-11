@@ -68,20 +68,20 @@ func TestTaxonomyAdmissionSnapshotDeferralNoActiveOrUnknownRunIsNoop(t *testing.
 	insertIncomingRecord(t, fixture)
 
 	for _, expected := range []uuid.UUID{uuid.Nil, uuid.New()} {
-		next, err := fixture.jobs.DeferIncomingClassification(t.Context(), fixture.tenant, expected)
+		next, err := fixture.jobs.DeferIncomingClassification(t.Context(), fixture.tenant, expected, 0)
 		require.NoError(t, err)
 		require.True(t, next.IsZero())
 	}
 
 	_, err := fixture.harness.db.Exec(t.Context(), `DELETE FROM taxonomy_active_runs WHERE tenant_id=$1`, fixture.tenant)
 	require.NoError(t, err)
-	next, err := fixture.jobs.DeferIncomingClassification(t.Context(), fixture.tenant, fixture.tree.runID)
+	next, err := fixture.jobs.DeferIncomingClassification(t.Context(), fixture.tenant, fixture.tree.runID, 0)
 	require.NoError(t, err)
 	require.True(t, next.IsZero())
 	job, err := fixture.jobs.PrepareIncomingJob(t.Context(), fixture.tenant)
 	require.NoError(t, err)
 	require.Nil(t, job)
-	next, err = fixture.jobs.DeferIncomingClassification(t.Context(), "nonexistent-dataset", fixture.tree.runID)
+	next, err = fixture.jobs.DeferIncomingClassification(t.Context(), "nonexistent-dataset", fixture.tree.runID, 0)
 	require.NoError(t, err)
 	require.True(t, next.IsZero())
 }

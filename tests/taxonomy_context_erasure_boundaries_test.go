@@ -2,6 +2,7 @@ package tests
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -25,7 +26,7 @@ func contextErasureTestInput(tenant string) models.ApplyTaxonomyContextRequest {
 	}
 }
 
-func cleanupContextErasureTest(t *testing.T, harness *taxonomyTestServer, tenant string) {
+func cleanupTaxonomyContextTenant(t *testing.T, harness *taxonomyTestServer, tenant string) {
 	t.Helper()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -41,27 +42,28 @@ func cleanupContextErasureTest(t *testing.T, harness *taxonomyTestServer, tenant
 func TestContextErasureRollsBackWholeTenant(t *testing.T) {
 	fixture := newLiveClassificationFixture(t, "context-erasure-test-rollback")
 	harness, tenant := fixture.harness, fixture.tenant
-	cleanupContextErasureTest(t, harness, tenant)
+	cleanupTaxonomyContextTenant(t, harness, tenant)
 	setTaxonomyAutomation(t, fixture, true)
 	insertIncomingRecord(t, fixture)
 
 	input := contextErasureTestInput(tenant)
 	before, err := harness.repo.ApplyContext(t.Context(), input)
 	require.NoError(t, err)
-	_, err = harness.db.Exec(t.Context(), `CREATE FUNCTION context_erasure_test_abort_context_delete() RETURNS trigger
-    LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'context_erasure_test_expected_abort'; END $$`)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
 
-		_, dropErr := harness.db.Exec(ctx, `DROP TRIGGER IF EXISTS context_erasure_test_abort_context_delete ON taxonomy_applied_contexts`)
-		require.NoError(t, dropErr)
-		_, dropErr = harness.db.Exec(ctx, `DROP FUNCTION IF EXISTS context_erasure_test_abort_context_delete()`)
+	name := "context_erasure_abort_" + uuid.NewString()[:8]
+
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanupCancel()
+
+		_, dropErr := harness.db.Exec(cleanupCtx, fmt.Sprintf(
+			`DROP TRIGGER IF EXISTS %s ON taxonomy_applied_contexts; DROP FUNCTION IF EXISTS %s();`, name, name))
 		require.NoError(t, dropErr)
 	})
-	_, err = harness.db.Exec(t.Context(), `CREATE TRIGGER context_erasure_test_abort_context_delete BEFORE DELETE ON taxonomy_applied_contexts
-    FOR EACH ROW WHEN (OLD.tenant_id LIKE 'context-erasure-test-rollback-%') EXECUTE FUNCTION context_erasure_test_abort_context_delete()`)
+	_, err = harness.db.Exec(t.Context(), fmt.Sprintf(`CREATE FUNCTION %s() RETURNS trigger
+ LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'context_erasure_test_expected_abort'; END $$;
+ CREATE TRIGGER %s BEFORE DELETE ON taxonomy_applied_contexts
+ FOR EACH ROW WHEN (OLD.tenant_id='%s') EXECUTE FUNCTION %s();`, name, name, tenant, name))
 	require.NoError(t, err)
 	_, err = repository.NewTenantDataRepository(harness.db, time.Second).DeleteByTenant(t.Context(), tenant)
 	require.ErrorContains(t, err, "context_erasure_test_expected_abort", "context deletion must be attempted inside the tenant transaction")
@@ -80,7 +82,7 @@ func TestContextErasureRollsBackWholeTenant(t *testing.T) {
 	require.Equal(t, 1, settings)
 	require.Positive(t, runs)
 	require.Zero(t, fences, "aborted deletion cannot retire a usable dataset")
-	_, err = harness.db.Exec(t.Context(), `DROP TRIGGER context_erasure_test_abort_context_delete ON taxonomy_applied_contexts`)
+	_, err = harness.db.Exec(t.Context(), fmt.Sprintf(`DROP TRIGGER %s ON taxonomy_applied_contexts`, name))
 	require.NoError(t, err)
 	_, err = repository.NewTenantDataRepository(harness.db, time.Second).DeleteByTenant(t.Context(), tenant)
 	require.NoError(t, err)
@@ -96,26 +98,26 @@ func TestContextErasureRollsBackWholeTenant(t *testing.T) {
 func TestContextDeprovisionDrainsInFlightFirstDelivery(t *testing.T) {
 	harness := setupTaxonomyAPIServer(t)
 	tenant := uniqueDirectoryTaxonomyScope("context-erasure-test-drain").TenantID
-	cleanupContextErasureTest(t, harness, tenant)
+	cleanupTaxonomyContextTenant(t, harness, tenant)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
-	_, err := harness.db.Exec(ctx, `CREATE FUNCTION context_erasure_test_pause_context_insert() RETURNS trigger LANGUAGE plpgsql AS $$
-    BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('context_erasure_test_context_insert_pause',0)); RETURN NEW; END $$`)
-	require.NoError(t, err)
+	pauseName := "context_erasure_pause_" + uuid.NewString()[:8]
+
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cleanupCancel()
 
-		_, dropErr := harness.db.Exec(cleanupCtx, `DROP TRIGGER IF EXISTS context_erasure_test_pause_context_insert ON taxonomy_applied_contexts`)
-		require.NoError(t, dropErr)
-		_, dropErr = harness.db.Exec(cleanupCtx, `DROP FUNCTION IF EXISTS context_erasure_test_pause_context_insert()`)
+		_, dropErr := harness.db.Exec(cleanupCtx, fmt.Sprintf(
+			`DROP TRIGGER IF EXISTS %s ON taxonomy_applied_contexts; DROP FUNCTION IF EXISTS %s();`, pauseName, pauseName))
 		require.NoError(t, dropErr)
 	})
 
-	_, err = harness.db.Exec(ctx, `CREATE TRIGGER context_erasure_test_pause_context_insert BEFORE INSERT ON taxonomy_applied_contexts
-    FOR EACH ROW WHEN (NEW.tenant_id LIKE 'context-erasure-test-drain-%') EXECUTE FUNCTION context_erasure_test_pause_context_insert()`)
+	_, err := harness.db.Exec(ctx, fmt.Sprintf(`CREATE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('%s',0)); RETURN NEW; END $$;
+ CREATE TRIGGER %s BEFORE INSERT ON taxonomy_applied_contexts
+ FOR EACH ROW WHEN (NEW.tenant_id='%s') EXECUTE FUNCTION %s();`, pauseName, pauseName, pauseName, tenant, pauseName))
 	require.NoError(t, err)
 	blocker, err := harness.db.Begin(ctx)
 	require.NoError(t, err)
@@ -124,7 +126,7 @@ func TestContextDeprovisionDrainsInFlightFirstDelivery(t *testing.T) {
 
 	var blockerPID int
 	require.NoError(t, blocker.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&blockerPID))
-	_, err = blocker.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('context_erasure_test_context_insert_pause',0))`)
+	_, err = blocker.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, pauseName)
 	require.NoError(t, err)
 
 	delivery := make(chan error, 1)

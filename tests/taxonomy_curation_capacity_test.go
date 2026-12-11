@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	apiresponse "github.com/formbricks/hub/internal/api/response"
 	"github.com/formbricks/hub/internal/models"
 )
 
@@ -61,16 +62,33 @@ func TestCurationReceiptStorageBudgetPreservesLiveTree(t *testing.T) {
 			} else {
 				_, err := harness.db.Exec(ctx, `INSERT INTO taxonomy_curation_mutations
  (tenant_id,run_id,mutation_id,operation,request_hash,response)
- VALUES($1,$2,gen_random_uuid(),'rename','fixture',jsonb_build_object('fixture',repeat('x',67108864)))`, tenant, tree.runID)
+ SELECT $1,$2,gen_random_uuid(),'rename','fixture',jsonb_build_object('fixture',repeat('x',4194270))
+ FROM generate_series(1,16)`, tenant, tree.runID)
 				require.NoError(t, err)
+
+				var count, largest, total int64
+
+				err = harness.db.QueryRow(ctx, `SELECT count(*),max(octet_length(response::text)),sum(octet_length(response::text))
+ FROM taxonomy_curation_mutations WHERE tenant_id=$1 AND run_id=$2`, tenant, tree.runID).Scan(&count, &largest, &total)
+				require.NoError(t, err)
+				require.EqualValues(t, 16, count)
+				require.LessOrEqual(t, largest, int64(4194304), "each existing receipt must be individually valid")
+				require.Less(t, total, int64(67108864), "only the proposed new receipt crosses the aggregate boundary")
 			}
 
-			requestTaxonomyJSON(ctx, t, http.MethodPost,
+			problem := requestTaxonomyProblem(ctx, t, http.MethodPost,
 				harness.server.URL+"/v1/taxonomy/topics/"+tree.subtopicID.String()+"/move", harness.apiKey,
 				map[string]any{
 					"tenant_id": tenant, "actor_id": "manager", "expected_revision": 1,
 					"mutation_id": uuid.New(), "parent_id": tree.rootID,
-				}, http.StatusBadRequest, nil)
+				}, http.StatusBadRequest, apiresponse.CodeValidation, apiresponse.ProblemTypeValidation)
+
+			limit := "4 MiB"
+			if scenario == "inventory_bytes" {
+				limit = "64 MiB"
+			}
+
+			assertTaxonomyInvalidParam(t, problem, "mutation_id", limit)
 
 			var current models.TaxonomyTopicsResponse
 			requestTaxonomyJSON(ctx, t, http.MethodGet, harness.server.URL+"/v1/taxonomy/topics?tenant_id="+tenant,

@@ -16,9 +16,17 @@ import (
 )
 
 func TestStartOverCatchupRechecksLiveEditsAppliedContextAndErasureAfterCompute(t *testing.T) {
-	for _, change := range []string{"rename", "legacy_rename", "applied_context", "erasure", "failed_delivery", "arrival"} {
+	for _, change := range []string{"rename", "legacy_rename", "applied_context", "erasure", "failed_delivery", "arrival", "catchup_source"} {
 		t.Run(change, func(t *testing.T) {
 			fixture := newReadyStartOverFixture(t, "draft-catchup-snapshot-"+change)
+
+			var changedArrival uuid.UUID
+			if change == "catchup_source" {
+				changedArrival = insertScopeFeedbackRecord(t.Context(), t, fixture.harness.db, models.TaxonomyScope{
+					TenantID: fixture.tenant, SourceType: "api", SourceID: "catchup-only", FieldID: "feedback",
+				})
+			}
+
 			applying, err := fixture.jobs.ApplyDraft(t.Context(), fixture.draft.ID, models.TaxonomyDraftActionRequest{
 				TenantID: fixture.tenant, ActorID: "fixture-owner", MutationID: uuid.New(),
 			})
@@ -110,6 +118,10 @@ func TestStartOverCatchupRechecksLiveEditsAppliedContextAndErasureAfterCompute(t
 				later = insertScopeFeedbackRecord(t.Context(), t, fixture.harness.db, models.TaxonomyScope{
 					TenantID: fixture.tenant, SourceType: "api", SourceID: "during-compute", FieldID: "feedback",
 				})
+			case "catchup_source":
+				_, err = fixture.harness.db.Exec(t.Context(), `UPDATE feedback_records SET value_text='Corrected catchup original'
+ WHERE tenant_id=$1 AND id=$2`, fixture.tenant, changedArrival)
+				require.NoError(t, err)
 			}
 
 			releaseCompute()
@@ -127,11 +139,31 @@ func TestStartOverCatchupRechecksLiveEditsAppliedContextAndErasureAfterCompute(t
 			live, err := fixture.harness.repo.GetTopics(t.Context(), fixture.tenant)
 			require.NoError(t, err)
 
-			if change == "failed_delivery" || change == "arrival" {
+			switch change {
+			case "failed_delivery", "arrival":
 				require.Equal(t, "applied", review.Draft.State)
 				require.Equal(t, "completed", review.Job.State)
 				require.Equal(t, fixture.draft.RunID, live.RunID)
-			} else {
+			case "catchup_source":
+				require.Equal(t, "ready", review.Draft.State)
+				require.Equal(t, "stale", review.Job.State)
+				require.False(t, review.RequiresRebuild)
+				require.NotNil(t, review.Tree)
+				require.Equal(t, fixture.tree.runID, live.RunID)
+
+				retried, retryErr := fixture.jobs.ApplyDraft(t.Context(), fixture.draft.ID, models.TaxonomyDraftActionRequest{
+					TenantID: fixture.tenant, ActorID: "fixture-owner", MutationID: uuid.New(),
+				})
+				require.NoError(t, retryErr)
+				require.NotEqual(t, applying.JobID, retried.JobID)
+				finished, retryErr := service.NewTaxonomyClassificationJobs(fixture.jobs, fixture.client).
+					ProcessBatch(t.Context(), fixture.tenant, retried.JobID)
+				require.NoError(t, retryErr)
+				require.True(t, finished)
+				assignments, readErr := fixture.harness.repo.GetFeedbackRecordTopicAssignments(t.Context(), changedArrival, fixture.tenant)
+				require.NoError(t, readErr)
+				require.Equal(t, "classified", assignments.Status)
+			default:
 				require.Equal(t, "stale", review.Draft.State)
 				require.Equal(t, "stale", review.Job.State)
 				require.Equal(t, fixture.tree.runID, live.RunID)

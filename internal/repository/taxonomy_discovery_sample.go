@@ -22,7 +22,8 @@ func freezeTaxonomyDiscoverySample(ctx context.Context, transaction tenantWriteT
 
 	err := transaction.QueryRow(ctx, `WITH frozen AS MATERIALIZED (
  SELECT input.feedback_record_id,fr.created_at,
- (processing.state='completed' AND NOT EXISTS(SELECT 1 FROM taxonomy_visible_assignments assignment
+ (processing.state='completed' AND processing.source_hash=input.source_hash
+ AND NOT EXISTS(SELECT 1 FROM taxonomy_visible_assignments assignment
  WHERE assignment.tenant_id=$2 AND assignment.run_id=$3 AND assignment.feedback_record_id=fr.id)) AS unmatched
  FROM taxonomy_classification_inputs input JOIN feedback_records fr
  ON fr.id=input.feedback_record_id AND fr.tenant_id=input.tenant_id

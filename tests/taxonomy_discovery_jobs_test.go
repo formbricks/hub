@@ -52,7 +52,9 @@ func TestTaxonomyRefreshStagesDiscoveredTopicsThenPublishesTheirHistoricalAssign
 	tenant := uniqueDirectoryTaxonomyScope("discovery-publication").TenantID
 	cleanupTaxonomyTenant(ctx, t, harness.db, tenant)
 	tree := seedDirectoryTree(ctx, t, harness.db, tenant, "directory", "Product", "Access")
-	_, err := harness.db.Exec(ctx, `INSERT INTO taxonomy_active_runs
+	_, err := harness.db.Exec(ctx, `UPDATE taxonomy_nodes SET sort_order=2147483647 WHERE id=$1`, tree.topicID)
+	require.NoError(t, err)
+	_, err = harness.db.Exec(ctx, `INSERT INTO taxonomy_active_runs
  (tenant_id,scope_type,source_type,source_id,field_id,run_id) VALUES($1,'directory','','','',$2)`, tenant, tree.runID)
 	require.NoError(t, err)
 
@@ -96,6 +98,8 @@ func TestTaxonomyRefreshStagesDiscoveredTopicsThenPublishesTheirHistoricalAssign
 	require.NoError(t, err)
 	require.EqualValues(t, 2, after.Revision)
 	require.Len(t, after.Root.Children, 2)
+	require.Equal(t, tree.topicID, after.Root.Children[0].ID)
+	require.Equal(t, newTopic, after.Root.Children[1].ID)
 
 	for _, record := range records {
 		assignments, readErr := harness.repo.GetFeedbackRecordTopicAssignments(ctx, record, tenant)

@@ -91,7 +91,7 @@ Each live tree retains at most 10,000 curation retry receipts, with a 4 MiB resu
 
 New merges support at most 1000 active matching names, using the same limit as compute. A merge that would exceed this limit returns `400` without changing the tree; change the destination label to replace its active vocabulary before retrying. Retained historical vocabulary is never silently trimmed. Merged names remain matching synonyms until the destination label actually changes. Repeating its exact current label preserves synonyms and the curation revision. Removal retains current names, original names, prior rename vocabulary and merged-source history for this tree lifetime. Existing legacy removals adopt their historical names and descendants before edits are enabled; merged-source retirement alone does not reject a meaning. A known rejected label cannot be recreated through add or either rename endpoint. Labels compare using Unicode normalization and case folding. Retained feedback whose match was removed becomes pending for further classification rather than being reported as a successful unmatched answer.
 
-Removal history processing is bounded to 100,000 stored vocabulary entries and 8 MiB of label text per tree. Exceeding the supported budget rejects the whole removal and retains the live tree, its assignments and curation revision. Tenant data purge removes this derived history along with the tree.
+Removal history processing is bounded to 100,000 stored vocabulary entries, 10,000 distinct discovery concepts and 8 MiB of label text per tree. New add, rename, merge and remove edits also validate the complete JSON-encoded matching and removal vocabulary, reserving space inside the 16 MiB transport for a maximum supported context and one complete original, translation and question. Exceeding the supported budget rejects the whole removal and retains the live tree, its assignments and curation revision. Tenant data purge removes this derived history along with the tree.
 
 The existing `PATCH` and `DELETE /v1/taxonomy/nodes/{node_id}` endpoints remain available. Their edits also advance curation revisions, and legacy removal uses the same subtree retirement and vocabulary preservation.
 
@@ -233,7 +233,10 @@ from full-history classification progress. Poll
 returns original answer text or business documents. A known job ID from another
 dataset receives `404`.
 
-A Refresh freezes committed history once. Later arrivals do not extend it.
+A Refresh freezes committed history once. Its cutoff identifies the database statement
+that freezes the manifest, including for incoming work and draft catch-up. Visibility follows
+that statement's snapshot: an in-flight insert that commits later is outside the manifest,
+even if its creation timestamp is older. Later arrivals do not extend it.
 Retry the same request with its original `mutation_id`; a distinct request for
 the same live snapshot coalesces into the open job. Every coalesced caller keeps
 its receipt after the job finishes. Each job accepts 10,000 distinct request IDs;
@@ -385,7 +388,10 @@ per sweep. Workers recheck the receiving dataset, automation policy and frozen
 tree/context/source revisions before accessing or publishing data.
 
 A dataset whose stored snapshot cannot be admitted is deferred independently;
-accepted jobs and other datasets still run. Admission retries wait one minute,
+accepted jobs and other datasets still run. The retry retains its run and admission
+generation, so a delayed failure cannot add a cooldown after a newer successful
+admission. Migration 052 adds this private fence and must be applied before starting
+the updated API and worker processes. Admission retries wait one minute,
 then two, four and at most five minutes. Failed datasets rotate behind older
 unattempted work, so an invalid first page cannot monopolize the bounded sweep.
 The retry state is durable, contains identities and a safe failure category only,

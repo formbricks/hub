@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	apiresponse "github.com/formbricks/hub/internal/api/response"
 	"github.com/formbricks/hub/internal/models"
 )
 
@@ -91,6 +92,27 @@ func TestCuratedTreeRemovalPreservesMeaningMergedOutsideFormerParent(t *testing.
 					"tenant_id": tenantID, "actor_id": "analyst", "expected_revision": revision,
 					"parent_id": live.rootID, "label": "Surviving meaning", "mutation_id": uuid.New(),
 				}, http.StatusCreated, &added)
+
+			if mode == "merge_only_control" {
+				var renamed models.TaxonomyTopicMutationResponse
+				requestTaxonomyJSON(ctx, t, http.MethodPatch, harness.server.URL+"/v1/taxonomy/topics/"+live.topicID.String(), harness.apiKey,
+					map[string]any{
+						"tenant_id": tenantID, "actor_id": "analyst", "expected_revision": added.Revision,
+						"mutation_id": uuid.New(), "label": "Renamed former parent",
+					}, http.StatusOK, &renamed)
+				requestTaxonomyJSON(ctx, t, http.MethodPost, harness.server.URL+"/v1/taxonomy/topics", harness.apiKey,
+					map[string]any{
+						"tenant_id": tenantID, "actor_id": "analyst", "expected_revision": renamed.Revision,
+						"parent_id": live.rootID, "label": "Former parent", "mutation_id": uuid.New(),
+					}, http.StatusCreated, nil)
+			} else {
+				problem := requestTaxonomyProblem(ctx, t, http.MethodPost, harness.server.URL+"/v1/taxonomy/topics", harness.apiKey,
+					map[string]any{
+						"tenant_id": tenantID, "actor_id": "analyst", "expected_revision": added.Revision,
+						"parent_id": live.rootID, "label": "Former parent", "mutation_id": uuid.New(),
+					}, http.StatusConflict, apiresponse.CodeConflict, apiresponse.ProblemTypeConflict)
+				require.Contains(t, problem.Detail, "removed topic")
+			}
 		})
 	}
 }

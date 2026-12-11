@@ -1738,7 +1738,8 @@ const taxonomyRunSelect = `
 				taxonomy_runs.input_snapshot_materialized,
 			taxonomy_runs.cluster_count, taxonomy_runs.node_count, taxonomy_runs.error, taxonomy_runs.error_code,
 			taxonomy_runs.started_at, taxonomy_runs.finished_at,
-			taxonomy_runs.created_at, taxonomy_runs.updated_at, taxonomy_runs.curation_revision`
+			taxonomy_runs.created_at, taxonomy_runs.updated_at, taxonomy_runs.curation_revision,
+			taxonomy_runs.incoming_admission_generation`
 
 func queryTaxonomyRun(ctx context.Context, q queryer, sql string, args ...any) (*models.TaxonomyRun, error) {
 	return scanTaxonomyRun(q.QueryRow(ctx, sql, args...))
@@ -1773,6 +1774,7 @@ func scanTaxonomyRun(row scanner) (*models.TaxonomyRun, error) {
 		&run.CreatedAt,
 		&run.UpdatedAt,
 		&run.CurationRevision,
+		&run.IncomingAdmissionGeneration,
 	); err != nil {
 		return nil, fmt.Errorf("scan taxonomy run: %w", err)
 	}

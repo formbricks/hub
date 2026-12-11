@@ -16,7 +16,7 @@ func TestTaxonomyAdmissionRetryIsDurableBoundedAndTenantScoped(t *testing.T) {
 	insertIncomingRecord(t, fixture)
 
 	start := time.Now()
-	next, err := fixture.jobs.DeferIncomingClassification(t.Context(), fixture.tenant, fixture.tree.runID)
+	next, err := fixture.jobs.DeferIncomingClassification(t.Context(), fixture.tenant, fixture.tree.runID, 0)
 	require.NoError(t, err)
 	require.WithinDuration(t, start.Add(time.Minute), next, 2*time.Second)
 	// A new repository instance sees the saved cooldown rather than an in-memory timer.
@@ -29,7 +29,7 @@ func TestTaxonomyAdmissionRetryIsDurableBoundedAndTenantScoped(t *testing.T) {
 	require.NotContains(t, candidates, fixture.tenant)
 
 	for range 20 {
-		next, err = restarted.DeferIncomingClassification(t.Context(), fixture.tenant, fixture.tree.runID)
+		next, err = restarted.DeferIncomingClassification(t.Context(), fixture.tenant, fixture.tree.runID, 0)
 		require.NoError(t, err)
 		require.True(t, next.After(time.Now().Add(time.Minute)), "repeated failures increase retry spacing")
 		require.True(t, next.Before(time.Now().Add(5*time.Minute+time.Second)), "retry spacing remains capped")
@@ -65,7 +65,7 @@ func TestTaxonomyAdmissionRetryIsErasedWithTenantDataAndConfiguration(t *testing
 			fixture := newLiveClassificationFixture(t, "admission-erasure")
 			setTaxonomyAutomation(t, fixture, true)
 			insertIncomingRecord(t, fixture)
-			_, err := fixture.jobs.DeferIncomingClassification(t.Context(), fixture.tenant, fixture.tree.runID)
+			_, err := fixture.jobs.DeferIncomingClassification(t.Context(), fixture.tenant, fixture.tree.runID, 0)
 			require.NoError(t, err)
 
 			if configuration {

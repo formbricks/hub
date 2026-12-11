@@ -103,16 +103,22 @@ func TestCuratedTreeAdoptsLegacyRemovalHistoryBeforeEveryEditPath(t *testing.T) 
 				requestTaxonomyJSON(ctx, t, http.MethodPatch, harness.server.URL+"/v1/taxonomy/nodes/"+billing.Node.ID.String(), harness.apiKey,
 					map[string]any{"tenant_id": tenantID, "actor_id": "analyst", "label": example.label}, http.StatusConflict, nil)
 			case "hidden-rename", "hidden-remove", "processing":
-				// A successful unrelated edit commits adoption without changing its visible tree.
-				requestTaxonomyJSON(ctx, t, http.MethodPatch, harness.server.URL+"/v1/taxonomy/topics/"+billing.Node.ID.String(), harness.apiKey,
+				// This is the first successful edit after the old removal. The legacy
+				// endpoint itself must commit adoption before subsequent reads and edits.
+				requestTaxonomyJSON(ctx, t, http.MethodPatch, harness.server.URL+"/v1/taxonomy/nodes/"+billing.Node.ID.String(), harness.apiKey,
 					map[string]any{
-						"tenant_id":         tenantID,
-						"actor_id":          "analyst",
-						"expected_revision": 5,
-						"label":             "Billing updated",
-						"mutation_id":       uuid.New(),
+						"tenant_id": tenantID,
+						"actor_id":  "analyst",
+						"label":     "Billing updated",
 					},
-					http.StatusOK, &renamed)
+					http.StatusOK, nil)
+
+				var adopted bool
+
+				err := harness.db.QueryRow(ctx, `SELECT exclusions_adopted_at IS NOT NULL
+ FROM taxonomy_runs WHERE id=$1 AND tenant_id=$2`, live.runID, tenantID).Scan(&adopted)
+				require.NoError(t, err)
+				require.True(t, adopted)
 
 				switch example.operation {
 				case "processing":

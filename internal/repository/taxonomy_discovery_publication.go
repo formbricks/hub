@@ -68,6 +68,10 @@ func publishDiscoveryCandidates(ctx context.Context, transaction tenantWriteTx,
 	}
 
 	for _, addition := range additions {
+		if err := ensureSiblingAppendCapacity(ctx, transaction, run.ID, addition.parentID, 1); err != nil {
+			return false, err
+		}
+
 		if _, err := transaction.Exec(ctx, `INSERT INTO taxonomy_nodes
  (id,run_id,parent_id,node_type,label,original_label,level,sort_order)
  SELECT $1::uuid,$2::uuid,$3::uuid,'branch',$4::text,$4::text,$5::integer,COALESCE(MAX(sort_order),-1)+1

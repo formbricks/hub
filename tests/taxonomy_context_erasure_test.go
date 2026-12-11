@@ -70,4 +70,11 @@ func TestTaxonomyContextFeedbackOnlyPurgeRetainsConfiguration(t *testing.T) {
 	readURL := taxonomyURL(harness.server.URL, "/v1/taxonomy/context", url.Values{"tenant_id": {tenant}})
 	requestTaxonomyJSON(t.Context(), t, http.MethodGet, readURL, harness.apiKey, nil, http.StatusOK, &after)
 	require.Equal(t, before, after, "removing feedback retains the dataset's reusable context configuration")
+
+	input["configuration_revision"] = 2
+	input["graph_revision"] = 2
+	input["document"] = map[string]any{"schemaVersion": 1, "sections": []any{}}
+	requestTaxonomyJSON(t.Context(), t, http.MethodPut, harness.server.URL+"/v1/taxonomy/context",
+		harness.apiKey, input, http.StatusOK, &after)
+	require.EqualValues(t, 2, after["configuration_revision"], "feedback-only purge must not install a configuration write fence")
 }

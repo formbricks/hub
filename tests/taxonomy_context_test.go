@@ -16,6 +16,7 @@ func TestTaxonomyContextAppliesWholeSnapshotsAndRejectsStaleOrConflictingDeliver
 	ctx := t.Context()
 	harness := setupTaxonomyAPIServer(t)
 	tenantID := uniqueDirectoryTaxonomyScope("context-delivery").TenantID
+	cleanupTaxonomyContextTenant(t, harness, tenantID)
 	endpoint := harness.server.URL + "/v1/taxonomy/context"
 	readURL := taxonomyURL(harness.server.URL, "/v1/taxonomy/context", url.Values{"tenant_id": {tenantID}})
 
@@ -69,6 +70,7 @@ func TestTaxonomyContextCannotRewriteAnAppliedGraphRevision(t *testing.T) {
 	ctx := t.Context()
 	harness := setupTaxonomyAPIServer(t)
 	tenantID := uniqueDirectoryTaxonomyScope("context-immutable").TenantID
+	cleanupTaxonomyContextTenant(t, harness, tenantID)
 	endpoint := harness.server.URL + "/v1/taxonomy/context"
 	input := contextDeliveryInput(tenantID, contextDocument(1, 0))
 
@@ -141,6 +143,7 @@ func TestTaxonomyContextValidatesWholeDocumentsAndTransportBeforePublishing(t *t
 		t.Run(testcase.name, func(t *testing.T) {
 			ctx := t.Context()
 			tenantID := uniqueDirectoryTaxonomyScope("context-validation").TenantID
+			cleanupTaxonomyContextTenant(t, harness, tenantID)
 
 			document := contextDocument(testcase.validSections, testcase.validItems)
 			if testcase.validSections > 0 {
@@ -183,7 +186,9 @@ func TestTaxonomyContextValidatesWholeDocumentsAndTransportBeforePublishing(t *t
 	require.Positive(t, padding)
 	require.LessOrEqual(t, padding, 8000)
 	items[32].(map[string]any)["description"] = strings.Repeat("x", padding)
-	input = contextDeliveryInput(uniqueDirectoryTaxonomyScope("context-byte-limit").TenantID, document)
+	byteTenant := uniqueDirectoryTaxonomyScope("context-byte-limit").TenantID
+	cleanupTaxonomyContextTenant(t, harness, byteTenant)
+	input = contextDeliveryInput(byteTenant, document)
 	requestTaxonomyJSON(t.Context(), t, http.MethodPut, endpoint, harness.apiKey, input, http.StatusOK, nil)
 
 	items[32].(map[string]any)["description"] = strings.Repeat("x", padding+1)
@@ -195,6 +200,7 @@ func TestTaxonomyContextRejectsMalformedUnicodeWithoutRejectingLiteralReplacemen
 	ctx := t.Context()
 	harness := setupTaxonomyAPIServer(t)
 	tenantID := uniqueDirectoryTaxonomyScope("context-unicode").TenantID
+	cleanupTaxonomyContextTenant(t, harness, tenantID)
 	input := contextDeliveryInput(tenantID, contextDocument(1, 0))
 
 	var initial, after map[string]any

@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	apiresponse "github.com/formbricks/hub/internal/api/response"
 	"github.com/formbricks/hub/internal/models"
 )
 
@@ -157,11 +158,17 @@ func TestCuratedTreeLegacyRemovalAlsoPreservesExclusions(t *testing.T) {
 	requestTaxonomyJSON(ctx, t, http.MethodPatch, harness.server.URL+"/v1/taxonomy/nodes/"+live.leafID.String(),
 		harness.apiKey, map[string]any{"tenant_id": tenantID, "actor_id": "analyst", "label": "Hidden descendant"},
 		http.StatusNotFound, nil)
-	requestTaxonomyJSON(ctx, t, http.MethodPost, harness.server.URL+"/v1/taxonomy/topics", harness.apiKey,
+
+	var current models.TaxonomyTopicsResponse
+	requestTaxonomyJSON(ctx, t, http.MethodGet, taxonomyURL(harness.server.URL, "/v1/taxonomy/topics",
+		url.Values{"tenant_id": {tenantID}}), harness.apiKey, nil, http.StatusOK, &current)
+	require.EqualValues(t, 2, current.Revision)
+	problem := requestTaxonomyProblem(ctx, t, http.MethodPost, harness.server.URL+"/v1/taxonomy/topics", harness.apiKey,
 		map[string]any{
-			"tenant_id": tenantID, "actor_id": "analyst", "expected_revision": 2,
+			"tenant_id": tenantID, "actor_id": "analyst", "expected_revision": current.Revision,
 			"parent_id": live.rootID, "label": "Product", "mutation_id": uuid.New(),
-		}, http.StatusConflict, nil)
+		}, http.StatusConflict, apiresponse.CodeConflict, apiresponse.ProblemTypeConflict)
+	require.Contains(t, problem.Detail, "removed topic")
 }
 
 func TestCuratedTreeRemovalRejectsInvalidAndForeignRequestsWithoutChangingTheTree(t *testing.T) {

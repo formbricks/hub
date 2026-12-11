@@ -32,7 +32,7 @@ func TestTaxonomyAdmissionRetryMatchesDeclaredIntervals(t *testing.T) {
 
 	for _, spacing := range []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 5 * time.Minute, 5 * time.Minute} {
 		started := time.Now()
-		next, err := fixture.jobs.DeferIncomingClassification(t.Context(), fixture.tenant, fixture.tree.runID)
+		next, err := fixture.jobs.DeferIncomingClassification(t.Context(), fixture.tenant, fixture.tree.runID, 0)
 		require.NoError(t, err)
 		require.WithinDuration(t, started.Add(spacing), next, 2*time.Second)
 	}
@@ -42,7 +42,7 @@ func TestTaxonomyAdmissionSavedOldRunCannotDelayFreshActiveRun(t *testing.T) {
 	fixture := newLiveClassificationFixture(t, "admission-old-run")
 	setTaxonomyAutomation(t, fixture, true)
 	insertIncomingRecord(t, fixture)
-	_, err := fixture.jobs.DeferIncomingClassification(t.Context(), fixture.tenant, fixture.tree.runID)
+	_, err := fixture.jobs.DeferIncomingClassification(t.Context(), fixture.tenant, fixture.tree.runID, 0)
 	require.NoError(t, err)
 	replacement := switchActiveAdmissionRun(t, fixture)
 	candidates, err := fixture.jobs.ListIncomingClassificationTenants(t.Context())
@@ -68,7 +68,7 @@ func TestTaxonomyAdmissionFailureForOldRunCannotDeferFreshRun(t *testing.T) {
 	require.Equal(t, fixture.tree.runID, snapshot.RunID)
 	replacement := switchActiveAdmissionRun(t, fixture)
 	// The dispatcher saves the failure after its failed Prepare transaction released the dataset lock.
-	next, err := fixture.jobs.DeferIncomingClassification(t.Context(), fixture.tenant, snapshot.RunID)
+	next, err := fixture.jobs.DeferIncomingClassification(t.Context(), fixture.tenant, snapshot.RunID, snapshot.Generation)
 	require.NoError(t, err)
 	require.True(t, next.IsZero(), "a replacement snapshot receives no cooldown from the failed old snapshot")
 	job, err := fixture.jobs.PrepareIncomingJob(t.Context(), fixture.tenant)
@@ -84,7 +84,7 @@ func TestTaxonomyAdmissionPurgeKeepsOtherDatasetCooldown(t *testing.T) {
 	for _, fixture := range []classificationJobFixture{erased, other} {
 		setTaxonomyAutomation(t, fixture, true)
 		insertIncomingRecord(t, fixture)
-		_, err := fixture.jobs.DeferIncomingClassification(t.Context(), fixture.tenant, fixture.tree.runID)
+		_, err := fixture.jobs.DeferIncomingClassification(t.Context(), fixture.tenant, fixture.tree.runID, 0)
 		require.NoError(t, err)
 	}
 
@@ -138,7 +138,7 @@ func TestTaxonomyAdmissionLockOrderAllowsPublishingThroughRetryRace(t *testing.T
 	fixture := newLiveClassificationFixture(t, "snapshot-admission-locks")
 	setTaxonomyAutomation(t, fixture, true)
 	record := insertIncomingRecord(t, fixture)
-	_, err := fixture.jobs.DeferIncomingClassification(t.Context(), fixture.tenant, fixture.tree.runID)
+	_, err := fixture.jobs.DeferIncomingClassification(t.Context(), fixture.tenant, fixture.tree.runID, 0)
 	require.NoError(t, err)
 	replacement := switchActiveAdmissionRun(t, fixture)
 
@@ -180,7 +180,7 @@ func TestTaxonomyAdmissionLockOrderAllowsPublishingThroughRetryRace(t *testing.T
 	deferred := make(chan error, 1)
 
 	go func() {
-		_, deferErr := fixture.jobs.DeferIncomingClassification(ctx, fixture.tenant, replacement.runID)
+		_, deferErr := fixture.jobs.DeferIncomingClassification(ctx, fixture.tenant, replacement.runID, 0)
 		deferred <- deferErr
 	}()
 

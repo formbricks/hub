@@ -99,3 +99,40 @@ policy while replacing the regular enrichment settings. A PATCH that omits autom
 preserves it. Explicitly resetting automation with PATCH null requires the same comparison.
 Deploy this Hub support before the Formbricks comparison adapter. Existing settings data
 already includes `updated_at`; no data migration is needed for the comparison field.
+
+## Upgrade preflight and older histories
+
+Apply all migrations through 052, then inspect each active directory tree before enabling the new
+API and workers. From a checkout with the target database configured, build and run:
+
+```sh
+make build-taxonomy-preflight
+./bin/taxonomy-preflight -tenant-id DATASET_ID -run-id REVIEWED_ACTIVE_RUN_UUID
+```
+
+The release image includes the same utility at `/app/taxonomy-preflight`. Find the identities with
+`SELECT tenant_id, run_id FROM taxonomy_active_runs WHERE scope_type='directory';`. Inspect all source
+imports in each dataset together; field-scoped runs remain on their legacy path. Recheck after older
+writers stop, since their later removal events invalidate adoption readiness.
+
+The command rehearses the exact history adoption and vocabulary checks under the dataset lock,
+then rolls back its savepoint on both success and refusal. It does not retain exclusions, retire
+nodes, change revisions or invoke a provider. JSON output contains only `run_id`, `ready` and
+`remediation`. Exit 0 means the stored vocabulary fits upgrade processing limits; exit 2 means
+`reviewed_start_over` is required; exit 1 means the selected identity, migrations or database need
+attention. This checks stored processing limits, not provider quality, throughput or deployment health.
+
+Older histories can exceed today's 100,000 entries, 8 MiB stored text, 10,000 discovery concepts,
+1,000 aliases per topic, individual label bounds or aggregate encoded transport capacity. Reads retain
+those histories. Curation and admission can refuse until a supported replacement is reviewed; increasing
+worker quotas does not remove a transport limit. Never trim historical arrays, events or exclusions,
+mark failed adoption complete, or automatically delete old trees to bypass this refusal.
+
+Use the application's **Start over** action to build a private replacement from the eligible originals.
+This path does not require adopting the old removal history. Review the draft and explicitly Apply it;
+the prior live tree and assignments stay available until catch-up and atomic publication succeed.
+Start over starts the new lifetime the user approved, so its removal history starts empty. The prior
+run, labels, events and original feedback remain stored. Run preflight again against the new live run,
+then enable automation only after the remaining rollout checks pass. Discarding or failing the draft
+keeps the prior live tree intact. Preserve a backup before feature use and follow the guarded rollback
+instructions in [Taxonomy](/core-concepts/taxonomy#enabling-taxonomy).

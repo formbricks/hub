@@ -72,3 +72,24 @@ func TestStartOverReadyReviewRechecksCurationAndAppliedContextButAllowsArrivalsA
 		})
 	}
 }
+
+func TestStartOverCreateDoesNotReturnAReadyDraftWithErasedSupport(t *testing.T) {
+	fixture := newReadyStartOverFixture(t, "draft-ready-create-erasure")
+	_, err := fixture.harness.db.Exec(t.Context(), `DELETE FROM feedback_records WHERE tenant_id=$1 AND id=$2`,
+		fixture.tenant, fixture.records[0])
+	require.NoError(t, err)
+	review, err := fixture.jobs.GetDraftReview(t.Context(), fixture.tenant, fixture.draft.ID)
+	require.NoError(t, err)
+	require.True(t, review.RequiresRebuild)
+	require.Nil(t, review.Tree)
+
+	input := fixture.input
+	input.Request.MutationID = uuid.New()
+	_, err = fixture.jobs.CreateDraft(t.Context(), input)
+	require.ErrorIs(t, err, huberrors.ErrConflict)
+	require.ErrorContains(t, err, "discard")
+
+	live, err := fixture.harness.repo.GetTopics(t.Context(), fixture.tenant)
+	require.NoError(t, err)
+	require.Equal(t, fixture.tree.runID, live.RunID)
+}

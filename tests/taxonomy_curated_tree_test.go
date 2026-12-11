@@ -7,12 +7,14 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	apiresponse "github.com/formbricks/hub/internal/api/response"
 	"github.com/formbricks/hub/internal/models"
 )
 
@@ -58,11 +60,11 @@ func TestCuratedTreeAdoptsExistingTopicIdentity(t *testing.T) {
 	require.Equal(t, int64(2), renamed.Revision)
 
 	request["label"] = "Overwritten by stale client"
+	request["mutation_id"] = uuid.New()
 
-	stale := doTaxonomyRequest(ctx, t, http.MethodPatch, mutationURL, harness.apiKey, request)
-	defer func() { require.NoError(t, stale.Body.Close()) }()
-
-	require.Equal(t, http.StatusConflict, stale.StatusCode)
+	stale := requestTaxonomyProblem(ctx, t, http.MethodPatch, mutationURL, harness.apiKey, request,
+		http.StatusConflict, apiresponse.CodeConflict, apiresponse.ProblemTypeConflict)
+	require.Contains(t, stale.Detail, "reload its current revision")
 	requestTaxonomyJSON(ctx, t, http.MethodGet,
 		taxonomyURL(harness.server.URL, "/v1/taxonomy/topics", url.Values{"tenant_id": {tenantID}}),
 		harness.apiKey, nil, http.StatusOK, &state)
@@ -81,6 +83,9 @@ func TestCuratedTreeReadKeepsLabelsAndRevisionInOneSnapshot(t *testing.T) {
 	readURL := taxonomyURL(harness.server.URL, "/v1/taxonomy/topics", url.Values{"tenant_id": {tenantID}})
 	stop := make(chan struct{})
 	readErrors := make(chan error, 1)
+	observed := make(chan int64, 1)
+
+	var successfulReads atomic.Int64
 
 	var readers sync.WaitGroup
 	readers.Go(func() {
@@ -134,12 +139,20 @@ func TestCuratedTreeReadKeepsLabelsAndRevisionInOneSnapshot(t *testing.T) {
 
 				return
 			}
+
+			successfulReads.Add(1)
+
+			select {
+			case observed <- state.Revision:
+			default:
+			}
 		}
 	})
 
 	defer func() {
 		close(stop)
 		readers.Wait()
+		require.GreaterOrEqual(t, successfulReads.Load(), int64(2), "the reader must observe the initial and a changed snapshot")
 
 		select {
 		case err := <-readErrors:
@@ -147,6 +160,25 @@ func TestCuratedTreeReadKeepsLabelsAndRevisionInOneSnapshot(t *testing.T) {
 		default:
 		}
 	}()
+
+	awaitRevision := func(minimum int64) {
+		t.Helper()
+
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+
+		for {
+			select {
+			case seen := <-observed:
+				if seen >= minimum {
+					return
+				}
+			case <-timer.C:
+				t.Fatalf("concurrent reader did not observe revision %d", minimum)
+			}
+		}
+	}
+	awaitRevision(1)
 
 	for revision := 1; revision <= 100; revision++ {
 		var output map[string]any
@@ -156,5 +188,9 @@ func TestCuratedTreeReadKeepsLabelsAndRevisionInOneSnapshot(t *testing.T) {
 				"mutation_id": uuid.New(),
 			},
 			http.StatusOK, &output)
+
+		if revision == 1 {
+			awaitRevision(2)
+		}
 	}
 }

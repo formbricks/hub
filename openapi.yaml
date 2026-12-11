@@ -4274,7 +4274,13 @@ components:
                 failed_count: {type: integer, format: int64, minimum: 0}
                 excluded_count: {type: integer, format: int64, minimum: 0}
                 reason: {type: [string, 'null'], maxLength: 64}
-                cutoff: {type: string, format: date-time}
+                cutoff:
+                    type: string
+                    format: date-time
+                    description: >-
+                        Start time of the database statement that freezes the input manifest.
+                        Membership follows that statement's snapshot; inserts that commit later
+                        remain outside this job even when their creation timestamp is earlier.
                 created_at: {type: string, format: date-time}
                 updated_at: {type: string, format: date-time}
             required: [budget, id, tenant_id, run_id, kind, state, phase, discovery_record_count, discovery_completed_count, discovery_candidate_count, tree_id, tree_revision, context, record_count, completed_count, failed_count, excluded_count, reason, cutoff, created_at, updated_at]
