@@ -1893,7 +1893,7 @@ paths:
             summary: List all direct topic assignments for an original answer
             description: |
                 Returns every visible direct assignment, current ancestor paths and evidence provenance in one
-                coherent live-tree snapshot. Ancestors are inferred. Pending, failed, unsupported and excluded
+                coherent live-tree snapshot. Ancestors are inferred. Pending, failed, incomplete, unsupported and excluded
                 processing are distinct from a successful unmatched answer. Counts use distinct original answers.
             operationId: get-feedback-record-topic-assignments
             parameters:
@@ -2999,6 +2999,8 @@ paths:
                 number of eligible original answers and embedded answers available per field scope (source_type, source_id,
                 field_id). A field with no attributed source is exposed under the canonical "no source" bucket
                 (empty source_id). Counts remain available when embeddings are not configured; embedding_count is then zero.
+                excluded_record_count is the tenant-wide total of ineligible records across fields, including unproven
+                historical choices and blank answers; it is separate from every eligible record_count.
             operationId: list-taxonomy-fields
             parameters:
                 - name: tenant_id
@@ -5580,12 +5582,17 @@ components:
             type: object
             additionalProperties: false
             properties:
+                excluded_record_count:
+                    type: integer
+                    minimum: 0
+                    description: Records excluded from original-answer eligibility, including unproven historical choices and blank answers.
                 data:
                     type: array
                     items:
                         $ref: '#/components/schemas/TaxonomyFieldOption'
             required:
                 - data
+                - excluded_record_count
         EnrichmentTypeStatus:
             type: object
             additionalProperties: false
@@ -6129,7 +6136,7 @@ components:
             properties:
                 status:
                     type: string
-                    enum: [classified, unmatched, pending, failed, unsupported, excluded, no_active_taxonomy]
+                    enum: [classified, unmatched, pending, failed, incomplete, unsupported, excluded, no_active_taxonomy]
                 run_id:
                     type: [string, 'null']
                     format: uuid
@@ -6138,7 +6145,7 @@ components:
                     format: int64
                 processing_state:
                     type: [string, 'null']
-                    enum: [completed, pending, failed, unsupported, excluded, null]
+                    enum: [completed, pending, failed, incomplete, unsupported, excluded, null]
                 reason:
                     type: [string, 'null']
                 assignments:

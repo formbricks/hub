@@ -84,6 +84,10 @@ func (m *mockTaxonomyRepo) RenameTopic(
 	return nil, nil
 }
 
+func (m *mockTaxonomyRepo) CountExcludedTaxonomyOriginals(context.Context, string) (int, error) {
+	return 0, nil
+}
+
 func (m *mockTaxonomyRepo) ListFieldOptions(
 	_ context.Context,
 	_ string,

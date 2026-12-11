@@ -225,7 +225,7 @@ func TestTaxonomyPluralSeparatesProcessingFailuresAndExclusions(t *testing.T) {
 	require.Equal(t, "pending", read().Status)
 
 	for _, entry := range []struct{ state, expected string }{
-		{"completed", "unmatched"}, {"failed", "failed"}, {"unsupported", "unsupported"},
+		{"completed", "unmatched"}, {"failed", "failed"}, {"incomplete", "incomplete"}, {"unsupported", "unsupported"},
 	} {
 		_, err := harness.db.Exec(ctx, `INSERT INTO taxonomy_record_processing
    (run_id,tenant_id,feedback_record_id,source_hash,state,reason)
@@ -238,6 +238,8 @@ func TestTaxonomyPluralSeparatesProcessingFailuresAndExclusions(t *testing.T) {
 		result := read()
 		require.Equal(t, entry.expected, result.Status)
 		require.Equal(t, entry.state, *result.ProcessingState)
+		require.NotNil(t, result.Reason)
+		require.Equal(t, "test_category", *result.Reason)
 	}
 
 	addTaxonomyMember(ctx, t, harness.db, live.runID, tenantID, live.clusterID, recordID)

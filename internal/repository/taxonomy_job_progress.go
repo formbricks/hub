@@ -73,10 +73,11 @@ func finishClassificationInputs(ctx context.Context, transaction tenantWriteTx, 
 		if _, err := transaction.Exec(ctx, `INSERT INTO taxonomy_record_processing
  (run_id,tenant_id,feedback_record_id,source_hash,state,reason)
  SELECT $3::uuid,tenant_id,feedback_record_id,source_hash,
- CASE WHEN state='unsupported' THEN 'unsupported' ELSE 'failed' END,$4::varchar(64)
+ state,COALESCE(NULLIF(result->>'reason',''),CASE state WHEN 'unsupported' THEN 'processing_limit'
+ WHEN 'incomplete' THEN 'processing_incomplete' ELSE 'classification_failed' END)
  FROM taxonomy_classification_inputs WHERE tenant_id=$1 AND job_id=$2 AND state<>'completed'
  ON CONFLICT(run_id,feedback_record_id) DO UPDATE SET source_hash=EXCLUDED.source_hash,
- state=EXCLUDED.state,reason=EXCLUDED.reason,updated_at=NOW()`, job.TenantID, job.ID, run.ID, reason); err != nil {
+ state=EXCLUDED.state,reason=EXCLUDED.reason,updated_at=NOW()`, job.TenantID, job.ID, run.ID); err != nil {
 			return false, fmt.Errorf("publish classification failure state: %w", err)
 		}
 

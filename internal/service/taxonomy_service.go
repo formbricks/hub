@@ -52,6 +52,7 @@ type TaxonomyRepository interface { //nolint:interfacebloat // taxonomy service 
 	GetTopics(ctx context.Context, tenantID string) (*models.TaxonomyTopicsResponse, error)
 	RenameTopic(ctx context.Context, nodeID uuid.UUID, req models.RenameTaxonomyTopicRequest) (*models.TaxonomyTopicMutationResponse, error)
 	ListFieldOptions(ctx context.Context, tenantID, embeddingModel string) ([]models.TaxonomyFieldOption, error)
+	CountExcludedTaxonomyOriginals(ctx context.Context, tenantID string) (int, error)
 	CountScopeInput(ctx context.Context, scope models.TaxonomyScope, embeddingModel string) (int, int, *string, error)
 	CreateRunIfAvailable(ctx context.Context, params repository.CreateTaxonomyRunParams) (*models.TaxonomyRun, bool, error)
 	MarkRunRunning(ctx context.Context, runID uuid.UUID, tenantID string) (*models.TaxonomyRun, error)
@@ -162,7 +163,12 @@ func (s *TaxonomyService) ListFieldOptions(
 		return nil, fmt.Errorf("list taxonomy field options: %w", err)
 	}
 
-	return &models.TaxonomyFieldsResponse{Data: options}, nil
+	excluded, err := s.repo.CountExcludedTaxonomyOriginals(ctx, normalizedTenantID)
+	if err != nil {
+		return nil, fmt.Errorf("count excluded taxonomy originals: %w", err)
+	}
+
+	return &models.TaxonomyFieldsResponse{Data: options, ExcludedRecordCount: excluded}, nil
 }
 
 // StartManualRun creates and starts a manual taxonomy generation run.

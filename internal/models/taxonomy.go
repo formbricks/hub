@@ -91,7 +91,8 @@ type TaxonomyFieldOption struct {
 
 // TaxonomyFieldsResponse contains taxonomy-capable field options.
 type TaxonomyFieldsResponse struct {
-	Data []TaxonomyFieldOption `json:"data"`
+	Data                []TaxonomyFieldOption `json:"data"`
+	ExcludedRecordCount int                   `json:"excluded_record_count"`
 }
 
 // TaxonomyRun is a persisted taxonomy generation run.

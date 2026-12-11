@@ -78,6 +78,11 @@ func TestTaxonomyRetrievalFailuresRetainTheirCategoryAndDoNotRedispatchCompleted
 				require.Equal(t, "failed", job.State)
 			}
 
+			assignment, readErr := fixture.harness.repo.GetFeedbackRecordTopicAssignments(t.Context(), failedRecord, fixture.tenant)
+			require.NoError(t, readErr)
+			require.NotNil(t, assignment.Reason)
+			require.Equal(t, reason, *assignment.Reason)
+
 			live, err := fixture.harness.repo.GetTopics(t.Context(), fixture.tenant)
 			require.NoError(t, err)
 			require.EqualValues(t, 1, live.Revision, "a failed peer retains the coherent previous publication")

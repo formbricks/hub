@@ -18,10 +18,23 @@ func readTaxonomyJobVocabulary(ctx context.Context, transaction tenantWriteTx, j
 		Topics:  []models.TaxonomyClassifyTopic{}, Records: []models.TaxonomyClassifyRecord{},
 	}
 	if job.Context.Revision > 0 {
-		if err := transaction.QueryRow(ctx, `SELECT context_document::text FROM taxonomy_classification_jobs
- WHERE tenant_id=$1 AND id=$2`, job.TenantID, job.ID).Scan(&request.Context.Document); err != nil {
+		var raw []byte
+		if err := transaction.QueryRow(ctx, `SELECT context_document FROM taxonomy_classification_jobs
+ WHERE tenant_id=$1 AND id=$2`, job.TenantID, job.ID).Scan(&raw); err != nil {
 			return nil, "", fmt.Errorf("read frozen taxonomy context: %w", err)
 		}
+
+		var document models.KnowledgeGraphContextDocument
+		if err := json.Unmarshal(raw, &document); err != nil {
+			return nil, "", fmt.Errorf("decode frozen taxonomy context: %w", err)
+		}
+
+		canonical, _, err := document.CanonicalContent()
+		if err != nil {
+			return nil, "", errStoredTaxonomyContextInvalid
+		}
+
+		request.Context.Document = string(canonical)
 	}
 
 	if err := readClassificationTopics(ctx, transaction, run.ID, job.TreeID, request); err != nil {

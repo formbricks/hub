@@ -61,7 +61,7 @@ A run covers one **scope** — the slice of feedback it reads:
 - **`field`** — the feedback for a single `field_id` (for example, one survey question), optionally narrowed by `source_type` / `source_id`.
 - **`directory`** — all open-text feedback for the tenant, across sources and fields.
 
-Each scope has at most one **active** taxonomy at a time. Fetch it with `GET /v1/taxonomy/runs/active/tree`. Directory initial generation rejects an existing live tree; replacements belong to the application's Start over lifecycle. Legacy field generation retains its existing replacement behavior. `GET /v1/taxonomy/fields` reports eligible-original and embedding counts even when embeddings are disabled.
+Each scope has at most one **active** taxonomy at a time. Fetch it with `GET /v1/taxonomy/runs/active/tree`. Directory initial generation rejects an existing live tree; replacements belong to the application's Start over lifecycle. Legacy field generation retains its existing replacement behavior. `GET /v1/taxonomy/fields` reports eligible-original and embedding counts even when embeddings are disabled. Its `excluded_record_count` is the tenant-wide total of ineligible records across fields, including unproven historical choices and blank answers; it remains visible before generation and never increases an eligible field count.
 
 ## The tree
 
@@ -460,6 +460,8 @@ Their progress belongs to the classification job's leases, checkpoints and bound
 legacy stale-run reaper does not expire them. Migration 045 must be applied before admitting initial
 jobs. Migration 045 refuses downgrade while any initial jobs remain, including completed jobs.
 
+Migration 051 must be applied before writers publish per-original `incomplete` states.
+
 ### Rollback preflight
 
 Stop admission and drain or explicitly retire unfinished work before considering a downgrade. Check
@@ -472,6 +474,9 @@ WHERE kind IN ('initial', 'draft', 'draft_catchup')
    OR state IN ('queued', 'running')
    OR (state = 'incomplete' AND reason = 'processing_budget')
 GROUP BY kind, state;
+
+-- Migration 051 also retains explicit incomplete outcomes. Resolve them before downgrade.
+SELECT state, count(*) FROM taxonomy_record_processing WHERE state = 'incomplete' GROUP BY state;
 ```
 
 A nonempty initial/draft result blocks migrations 045/046 even after the work completes. Use a forward

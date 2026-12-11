@@ -71,7 +71,7 @@ func TestTaxonomyRefreshDistinguishesUnmatchedUnsupportedAndIncomplete(t *testin
 	}{
 		{models.TaxonomyClassifyCompleted, "completed", "unmatched"},
 		{models.TaxonomyClassifyUnsupported, "unsupported", "unsupported"},
-		{models.TaxonomyClassifyIncomplete, "incomplete", "failed"},
+		{models.TaxonomyClassifyIncomplete, "incomplete", "incomplete"},
 	} {
 		t.Run(string(scenario.status), func(t *testing.T) {
 			fixture := newClassificationJobFixture(t, "completion-"+string(scenario.status))
@@ -107,6 +107,17 @@ func TestTaxonomyRefreshDistinguishesUnmatchedUnsupportedAndIncomplete(t *testin
 			assignments, err := fixture.harness.repo.GetFeedbackRecordTopicAssignments(t.Context(), fixture.record, fixture.tenant)
 			require.NoError(t, err)
 			require.Equal(t, scenario.recordState, assignments.Status)
+
+			if scenario.status != models.TaxonomyClassifyCompleted {
+				expectedReason := "per_answer_processing_disabled"
+				if scenario.status == models.TaxonomyClassifyIncomplete {
+					expectedReason = "provider_incomplete"
+				}
+
+				require.NotNil(t, assignments.Reason)
+				require.Equal(t, expectedReason, *assignments.Reason)
+			}
+
 			require.Empty(t, assignments.Assignments)
 		})
 	}

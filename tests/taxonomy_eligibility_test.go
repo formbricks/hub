@@ -18,7 +18,14 @@ func TestTaxonomyFieldsUseOriginalAnswerProvenance(t *testing.T) {
 	harness := setupTaxonomyAPIServer(t)
 	tenantID := "provenance-" + uuid.NewString()
 
-	t.Cleanup(func() { _, _ = harness.db.Exec(ctx, `DELETE FROM feedback_records WHERE tenant_id = $1`, tenantID) })
+	cleanupTaxonomyTenant(ctx, t, harness.db, tenantID)
+	foreignTenant := tenantID + "-foreign"
+	cleanupTaxonomyTenant(ctx, t, harness.db, foreignTenant)
+	_, foreignErr := harness.db.Exec(ctx, `INSERT INTO feedback_records
+ (source_type,field_id,field_type,value_text,tenant_id,submission_id)
+ VALUES('formbricks_survey','unproven','text','Different tenant original',$1,$2)`,
+		foreignTenant, uuid.NewString())
+	require.NoError(t, foreignErr)
 
 	cases := []struct {
 		field, source, fieldType, text, metadata string
@@ -47,7 +54,10 @@ func TestTaxonomyFieldsUseOriginalAnswerProvenance(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, response.StatusCode)
 
-	var fields models.TaxonomyFieldsResponse
+	var fields struct {
+		Data     []models.TaxonomyFieldOption `json:"data"`
+		Excluded int                          `json:"excluded_record_count"`
+	}
 	require.NoError(t, json.NewDecoder(response.Body).Decode(&fields))
 
 	got := make(map[string]int, len(fields.Data))
@@ -56,4 +66,5 @@ func TestTaxonomyFieldsUseOriginalAnswerProvenance(t *testing.T) {
 	}
 
 	require.Equal(t, map[string]int{"open": 1, "import": 1, "single": 1, "rank": 1}, got)
+	require.Equal(t, 5, fields.Excluded, "unknown, canned, matrix, unproven and blank answers remain visibly excluded")
 }
