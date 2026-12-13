@@ -36,29 +36,9 @@ func (r *TaxonomyJobsRepository) createTaxonomyHistoryJob(ctx context.Context, t
 		return nil, fmt.Errorf("create durable history job: %w", err)
 	}
 
-	var included, excluded int64
-	// One MVCC statement freezes membership and cutoff. Do not explicitly lock the tenant history:
-	// only inserted eligible originals receive the foreign key key-share protection. Source hash
-	// rechecks fence later edits; excluded records never acquire source row locks.
-	// No provider work runs here, and no raw answer text is copied to staging.
-	err = transaction.QueryRow(ctx, `WITH inputs AS MATERIALIZED (
-   SELECT fr.id,`+taxonomyEligibleOriginalTextSQL+` IS NOT NULL AS eligible,
-    CASE WHEN `+taxonomyEligibleOriginalTextSQL+` IS NOT NULL
-     THEN encode(sha256(convert_to(`+taxonomyOriginalAnswerTextSQL+`,'UTF8')),'hex') END AS source_hash,
-    CASE WHEN `+taxonomyEligibleOriginalTextSQL+` IS NOT NULL THEN taxonomy_classification_input_hash(fr) END AS input_hash,
-    (SELECT change.version FROM taxonomy_classification_source_versions change
-     WHERE change.tenant_id=fr.tenant_id AND change.feedback_record_id=fr.id) AS change_version
-   FROM feedback_records fr WHERE fr.tenant_id=$2
-  ), frozen AS (
-   INSERT INTO taxonomy_classification_inputs(job_id,tenant_id,feedback_record_id,source_hash,input_hash,change_version)
-   SELECT $1,$2,id,source_hash,input_hash,change_version FROM inputs WHERE eligible RETURNING feedback_record_id
-  ), saved AS (
-   UPDATE taxonomy_classification_jobs SET record_count=(SELECT count(*) FROM frozen),
-    excluded_count=(SELECT count(*) FROM inputs WHERE NOT eligible),cutoff=statement_timestamp()
-   WHERE id=$1 AND tenant_id=$2 RETURNING record_count,excluded_count
-  ) SELECT record_count,excluded_count FROM saved`, id, run.TenantID).Scan(&included, &excluded)
+	included, _, err := freezeTaxonomyHistory(ctx, transaction, run.TenantID, id)
 	if err != nil {
-		return nil, fmt.Errorf("freeze taxonomy history: %w", err)
+		return nil, err
 	}
 
 	if input.kind == "draft_catchup" {

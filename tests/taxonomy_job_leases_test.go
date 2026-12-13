@@ -32,6 +32,9 @@ func TestTaxonomyBatchLeaseFencesExpiredWorker(t *testing.T) {
 
 	finished, err := fixture.jobs.CheckpointClassificationBatch(ctx, *second, completedClassification(second.Request, fixture).Records)
 	require.NoError(t, err)
+	require.False(t, finished, "checkpoint and whole-history publication have separate contexts")
+	finished, err = fixture.jobs.FinalizeClassificationJob(ctx, fixture.tenant, fixture.job.ID)
+	require.NoError(t, err)
 	require.True(t, finished)
 
 	after, err := fixture.harness.repo.GetFeedbackRecordTopicAssignments(ctx, fixture.record, fixture.tenant)

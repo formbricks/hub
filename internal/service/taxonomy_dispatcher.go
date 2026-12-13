@@ -167,7 +167,7 @@ func (d *TaxonomyClassificationDispatcher) prepareAutomatic(ctx context.Context,
 			return
 		}
 
-		retryCtx, retryCancel := context.WithTimeout(ctx, taxonomyRetryDeferralTimeout)
+		retryCtx, retryCancel := context.WithTimeout(context.WithoutCancel(ctx), taxonomyRetryDeferralTimeout)
 		next, retryErr := admission.deferRetry(retryCtx, tenantID, snapshot.RunID, snapshot.Generation)
 
 		retryCancel()

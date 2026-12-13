@@ -32,7 +32,7 @@ type FeedbackEmbeddingWorker struct {
 	trimmedMetrics   observability.EnrichmentTrimmedMetrics
 	preflight        *service.EmbeddingPreflight
 	preflightSnooze  time.Duration
-	taxonomyPolicy   service.TaxonomyOrganizationPolicy
+	taxonomyPolicy   *taxonomyEmbeddingPolicy
 }
 
 const (
@@ -108,7 +108,7 @@ func (w *FeedbackEmbeddingWorker) SetPreflight(preflight *service.EmbeddingPrefl
 
 // SetTaxonomyOrganizationPolicy applies the current organization switch to taxonomy-specific vectors.
 func (w *FeedbackEmbeddingWorker) SetTaxonomyOrganizationPolicy(policy service.TaxonomyOrganizationPolicy) {
-	w.taxonomyPolicy = policy
+	w.taxonomyPolicy = &taxonomyEmbeddingPolicy{read: policy, now: time.Now, denied: make(map[string]taxonomyPolicyDenial)}
 }
 
 // Timeout limits how long a single embedding job can run.
@@ -208,13 +208,8 @@ func (w *FeedbackEmbeddingWorker) Work(ctx context.Context, job *river.Job[servi
 	}
 
 	if inputKind == models.EmbeddingInputKindTaxonomyTranslated {
-		allowed := false
-		if w.taxonomyPolicy != nil {
-			allowed, err = w.taxonomyPolicy(ctx, record.TenantID)
-		}
-
-		if err != nil || !allowed {
-			return river.JobSnooze(taxonomyEmbeddingPolicySnooze) //nolint:wrapcheck // River must receive its snooze sentinel
+		if delay := w.taxonomyPolicy.pause(ctx, record.TenantID); delay > 0 {
+			return river.JobSnooze(delay) //nolint:wrapcheck // River must receive its snooze sentinel
 		}
 	}
 

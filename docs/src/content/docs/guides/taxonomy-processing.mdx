@@ -56,8 +56,11 @@ Content-Type: application/json
 
 The `202` response is the bare job object. Resume grants one new window using the receiving API's
 current deployment limits. It keeps the same job, cutoff, frozen input roster, context and
-completed checkpoints. A budget pause preserves attempts; recovering a failed live-tree job resets
-only failed/incomplete input attempts. Initial and private generation failures use their existing lifecycle recovery. Only unfinished inputs run. Lifetime counters remain; current-window counters
+completed checkpoints. Every Resume preserves semantic attempts; only unfinished inputs below the
+five-attempt limit run. Failed, unsupported and incomplete live-tree work can resume when its frozen
+snapshot is current and retryable inputs remain. Exhausted work returns `409`; start a fresh Refresh
+after reviewing the outcome. Initial and private generation failures retain their existing lifecycle recovery.
+Lifetime counters remain; current-window counters
 reset. Reuse the mutation UUID for an identical lost-response retry: it returns current progress without
 granting another window. Another actor, target or payload with the same UUID conflicts. Receipts share
 the job's 10,000-request limit; capacity refusal rolls back the whole grant.
@@ -76,6 +79,23 @@ Returned transport, 429/5xx and retrieval outages do not consume semantic record
 charge compute admissions and elapsed time. Consecutive unavailable batches back off for 30, 60, 120,
 240 and then 480 seconds; River snoozes without consuming queue failure attempts. Invalid output and
 invalid evidence retain the five-attempt bound. Interrupted calls retain conservative lease recovery.
+
+After the frozen sources and context pass their publication guards, Refresh, incoming and weekly jobs
+publish completed originals even if peers failed, were unsupported or returned incomplete results.
+Each unsuccessful original keeps its own outcome and reason; its source receipt is not acknowledged.
+The job's terminal state and failed count still report those outcomes. Initial generation and private
+replacement/Apply retain their complete-snapshot activation boundary; a failed replacement never switches
+the live tree. No job publishes staged results while any input remains pending.
+
+The bounded checkpoint commits before finalization. Whole-history publication uses the worker's remaining
+window, separately from its 30-second cleanup deadline. A publication timeout yields without consuming a
+River failure attempt; recovery reuses the completed checkpoints without another provider call.
+
+History admission uses one PostgreSQL cursor snapshot, fetching and inserting at most 1,000 metadata
+rows per chunk without copying raw answers or explicitly locking the tenant's history. Admission remains
+one transaction: a deadline rolls it back completely. Weekly failures defer the same observed tree with
+bounded retry backoff, including when the sweep context has expired. Total admission/publication work
+still scales with history size; this is not a large-tenant latency guarantee.
 
 ## Recovery and backpressure
 
@@ -167,3 +187,13 @@ inputs, spending compute allowances or consuming River failure attempts. Enablin
 jobs automatically; ordinary snapshot freshness guards still apply. A batch admitted before the switch
 changes can finish; no subsequent batch starts while AI is off. Monitor the worker's policy-pause logs
 and the Formbricks callback's availability when work remains queued despite an enabled organization.
+
+Taxonomy-specific embedding jobs also check this policy. Only refusals or unavailable responses are cached:
+the worker coalesces concurrent checks per tenant, retains at most 1,024 denied tenants, and backs off
+30/60/120/240/480 seconds while disabled. Approvals are never cached. Re-enabling AI can therefore take up
+to eight minutes to wake these embedding jobs; durable discovery/classification still retries after thirty
+seconds. Policy pauses intentionally retain queued work without spending provider or River failure attempts.
+
+Generic raw-kind search embedding enqueue and `cmd/backfill-embeddings` keep their existing enrichment
+controls; the Topics organization policy does not gate those generic search vectors. The manual legacy
+run scopes, `GetRunInput` and `/internal/v1/taxonomy/classification-embeddings` are gated.

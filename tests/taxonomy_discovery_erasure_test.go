@@ -123,6 +123,10 @@ func TestTaxonomyDiscoverySourceErasureDoesNotWaitOnItsBlockedPublisher(t *testi
 
 	go func() {
 		published, publishErr := fixture.jobs.CheckpointClassificationBatch(ctx, *batch, response.Records)
+		if publishErr == nil && !published {
+			published, publishErr = fixture.jobs.FinalizeClassificationJob(ctx, fixture.tenant, fixture.job.ID)
+		}
+
 		result <- publicationResult{finished: published, err: publishErr}
 	}()
 	// The publisher owns the job row while blocked on the source. The erasure trigger must not

@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/formbricks/hub/internal/huberrors"
 	"github.com/formbricks/hub/internal/models"
 	"github.com/formbricks/hub/internal/repository"
 )
@@ -111,7 +112,7 @@ func TestResumeGrantsOneWindowToOnlyUnfinishedFrozenWork(t *testing.T) {
 	requestTaxonomyJSON(ctx, t, http.MethodPost, endpoint, fixture.harness.apiKey, request, http.StatusConflict, nil)
 }
 
-func TestResumeFailedRefreshRetainsCompletedPeersAndPublishesAtomically(t *testing.T) {
+func TestFailedRefreshPublishesCompletedPeersWithoutResettingExhaustedAttempts(t *testing.T) {
 	fixture := newClassificationJobFixtureWithRecords(t, "resume-failed-peers", 3)
 	finishDiscoveryWithoutAdditions(t, fixture)
 	erased := fixture.records[2]
@@ -148,29 +149,20 @@ func TestResumeFailedRefreshRetainsCompletedPeersAndPublishesAtomically(t *testi
 	require.EqualValues(t, 1, job.ExcludedCount)
 	before, err := fixture.harness.repo.GetFeedbackRecordTopicAssignments(t.Context(), fixture.records[0], fixture.tenant)
 	require.NoError(t, err)
-	require.Empty(t, before.Assignments, "an incomplete job must not partially publish its valid peers")
-	resumed, err := fixture.jobs.ResumeJob(t.Context(), job.ID, resumeRequest(fixture))
-	require.NoError(t, err)
-	require.EqualValues(t, 1, resumed.CompletedCount)
-	require.Equal(t, job.Cutoff, resumed.Cutoff)
+	require.NotEmpty(t, before.Assignments, "a failed record must not withhold the completed peer")
+	_, err = fixture.jobs.ResumeJob(t.Context(), job.ID, resumeRequest(fixture))
+	require.ErrorIs(t, err, huberrors.ErrConflict, "Resume cannot grant five more semantic attempts")
 	client, dispatched := observedClassificationClient(t, fixture)
 	finished, err := newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, job.ID)
 	require.NoError(t, err)
 	require.True(t, finished)
-	request := nextDispatchedClassification(t, dispatched)
-	require.Len(t, request.Records, 1)
-	require.Equal(t, failedRecord, request.Records[0].ID, "Resume must never rebill the completed peer")
+	require.Empty(t, dispatched, "terminal polling must not rebill either record")
 	completed, err := fixture.jobs.GetJob(t.Context(), fixture.tenant, job.ID)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, completed.ExcludedCount, "Resume must reconcile an erased original only once")
 
-	for _, record := range fixture.records {
-		if record == erased {
-			continue
-		}
-
-		saved, readErr := fixture.harness.repo.GetFeedbackRecordTopicAssignments(t.Context(), record, fixture.tenant)
-		require.NoError(t, readErr)
-		require.NotEmpty(t, saved.Assignments)
-	}
+	var attempts int
+	require.NoError(t, fixture.harness.db.QueryRow(t.Context(), `SELECT attempts FROM taxonomy_classification_inputs
+ WHERE tenant_id=$1 AND job_id=$2 AND feedback_record_id=$3`, fixture.tenant, job.ID, failedRecord).Scan(&attempts))
+	require.Equal(t, 5, attempts)
 }

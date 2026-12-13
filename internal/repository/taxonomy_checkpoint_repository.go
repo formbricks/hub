@@ -101,7 +101,9 @@ func (r *TaxonomyJobsRepository) CheckpointClassificationBatch(ctx context.Conte
 		return true, nil
 	}
 
-	return r.finalizeClassificationJob(ctx, batch.Request.TenantID, jobID)
+	// Full-history publication runs separately, with the worker's context rather than this
+	// short detached cleanup deadline. A committed checkpoint remains recoverable meanwhile.
+	return false, nil
 }
 
 // A nil ID list checks the entire finite manifest at publication; deleted originals have already

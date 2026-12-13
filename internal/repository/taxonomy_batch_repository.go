@@ -110,7 +110,7 @@ func (r *TaxonomyJobsRepository) ClaimClassificationBatch(ctx context.Context, t
 	}
 
 	if checkCompletion {
-		finished, err := r.finalizeClassificationJob(ctx, tenantID, jobID)
+		finished, err := r.FinalizeClassificationJob(ctx, tenantID, jobID)
 		if err != nil {
 			return nil, err
 		}

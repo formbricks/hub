@@ -80,5 +80,8 @@ func TestTaxonomyFifthActiveClaimIsNotAnInterruptedAttempt(t *testing.T) {
 	output := completedClassification(fifth.Request, fixture)
 	done, err := fixture.jobs.CheckpointClassificationBatch(t.Context(), *fifth, output.Records)
 	require.NoError(t, err)
+	require.False(t, done)
+	done, err = fixture.jobs.FinalizeClassificationJob(t.Context(), fixture.tenant, fixture.job.ID)
+	require.NoError(t, err)
 	require.True(t, done)
 }

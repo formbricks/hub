@@ -43,6 +43,10 @@ func TestTaxonomyFinalCheckpointDoesNotDeadlockEarlierCompletedSourceErasure(t *
 		output := completedClassification(last.Request, fixture)
 
 		_, e := fixture.jobs.CheckpointClassificationBatch(ctx, *last, output.Records)
+		if e == nil {
+			_, e = fixture.jobs.FinalizeClassificationJob(ctx, fixture.tenant, fixture.job.ID)
+		}
+
 		result <- e
 	}()
 

@@ -51,15 +51,28 @@ func TestTaxonomyRefreshFailedFinalBatchRetainsPublishedAssignments(t *testing.T
 	require.Equal(t, int64(32), status.CompletedCount)
 	require.Equal(t, int64(1), status.FailedCount)
 
+	var failedRecord string
+	require.NoError(t, fixture.harness.db.QueryRow(t.Context(), `SELECT feedback_record_id::text
+ FROM taxonomy_classification_inputs WHERE tenant_id=$1 AND job_id=$2 AND state='failed'`,
+		fixture.tenant, fixture.job.ID).Scan(&failedRecord))
+
 	for _, record := range fixture.records {
 		assignments, readErr := fixture.harness.repo.GetFeedbackRecordTopicAssignments(t.Context(), record, fixture.tenant)
 		require.NoError(t, readErr)
 
-		if record == fixture.record {
-			require.Len(t, assignments.Assignments, 1)
-			require.Equal(t, fixture.tree.topicID, assignments.Assignments[0].TopicID)
+		if record.String() != failedRecord || record == fixture.record {
+			require.NotEmpty(t, assignments.Assignments)
+
+			if record == fixture.record {
+				retained := false
+				for _, assignment := range assignments.Assignments {
+					retained = retained || assignment.TopicID == fixture.tree.topicID
+				}
+
+				require.True(t, retained, "last good links survive partial publication")
+			}
 		} else {
-			require.Empty(t, assignments.Assignments, "successful staged batches cannot leak from a failed job")
+			require.Empty(t, assignments.Assignments, "the failed record must not receive another record's result")
 		}
 	}
 }

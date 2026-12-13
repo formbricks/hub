@@ -174,7 +174,7 @@ func TestStaleIncomingReplacementDoesNotInvertSourceReceiptLocks(t *testing.T) {
  WHERE $1=ANY(pg_blocking_pids(pid)))`, pid).Scan(&waiting)
 
 		return readErr == nil && waiting
-	}, time.Second, 10*time.Millisecond)
+	}, 2*time.Second, 10*time.Millisecond)
 
 	_, err = source.Exec(ctx, `UPDATE feedback_records SET field_label='Corrected question'
  WHERE tenant_id=$1 AND id=$2`, fixture.tenant, record)

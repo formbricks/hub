@@ -40,3 +40,24 @@ func TestTaxonomyEmbeddingChecksCurrentOrganizationPolicyBeforeProvider(t *testi
 		})
 	}
 }
+
+func TestTaxonomyEmbeddingCoalescesDeniedPolicyAcrossQueuedRecords(t *testing.T) {
+	svc := &mockEmbeddingService{record: translatedTextRecord("Original answer", "Translated answer")}
+	client := &mockEmbeddingClient{embedding: []float32{0.1}}
+	worker := NewFeedbackEmbeddingWorker(svc, client, "", nil)
+	calls := 0
+
+	worker.SetTaxonomyOrganizationPolicy(func(context.Context, string) (bool, error) {
+		calls++
+
+		return false, nil
+	})
+
+	for range 100 {
+		var snooze *river.JobSnoozeError
+		require.ErrorAs(t, worker.Work(t.Context(), taxonomyEmbeddingJob(1)), &snooze)
+	}
+
+	require.Equal(t, 1, calls, "a disabled tenant's queue must not amplify callback traffic")
+	require.Empty(t, client.input)
+}

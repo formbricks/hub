@@ -72,27 +72,8 @@ func finishClassificationInputs(ctx context.Context, transaction tenantWriteTx, 
 		return false, err
 	}
 
-	failed, unsupported, incomplete := progress.failed, progress.unsupported, progress.incomplete
-	if failed+unsupported+incomplete > 0 {
-		state, reason := "failed", "classification_failed"
-		if unsupported > 0 {
-			state, reason = "unsupported", "processing_limit"
-		} else if incomplete > 0 {
-			state, reason = "incomplete", "processing_incomplete"
-		}
-
-		if _, err := transaction.Exec(ctx, `INSERT INTO taxonomy_record_processing
- (run_id,tenant_id,feedback_record_id,source_hash,state,reason)
- SELECT $3::uuid,tenant_id,feedback_record_id,source_hash,
- state,COALESCE(NULLIF(result->>'reason',''),CASE state WHEN 'unsupported' THEN 'processing_limit'
- WHEN 'incomplete' THEN 'processing_incomplete' ELSE 'classification_failed' END)
- FROM taxonomy_classification_inputs WHERE tenant_id=$1 AND job_id=$2 AND state<>'completed'
- ON CONFLICT(run_id,feedback_record_id) DO UPDATE SET source_hash=EXCLUDED.source_hash,
- state=EXCLUDED.state,reason=EXCLUDED.reason,updated_at=NOW()`, job.TenantID, job.ID, run.ID); err != nil {
-			return false, fmt.Errorf("publish classification failure state: %w", err)
-		}
-
-		return true, setClassificationJobTerminal(ctx, transaction, job, state, reason)
+	if progress.failed+progress.unsupported+progress.incomplete > 0 {
+		return finishClassificationFailure(ctx, transaction, job, run, progress)
 	}
 
 	published, err := publishDiscoveryCandidates(ctx, transaction, job, run)
@@ -119,9 +100,9 @@ func finishClassificationInputs(ctx context.Context, transaction tenantWriteTx, 
 	return true, setClassificationJobTerminal(ctx, transaction, job, "completed", "")
 }
 
-// Finalization is independently recoverable after a committed checkpoint. Publication keeps its
+// FinalizeClassificationJob is independently recoverable after a committed checkpoint. Publication keeps its
 // source guards and routing writes in one transaction, without a previously held counter lock.
-func (r *TaxonomyJobsRepository) finalizeClassificationJob(ctx context.Context, tenantID string, jobID uuid.UUID) (bool, error) {
+func (r *TaxonomyJobsRepository) FinalizeClassificationJob(ctx context.Context, tenantID string, jobID uuid.UUID) (bool, error) {
 	finished := false
 	err := withTenantWritePoolTx(ctx, r.db, []string{tenantID}, func(transaction tenantWriteTx) error {
 		job, run, err := lockClassificationJob(ctx, transaction, tenantID, jobID)

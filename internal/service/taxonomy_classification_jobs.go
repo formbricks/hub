@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/formbricks/hub/internal/huberrors"
 	"github.com/formbricks/hub/internal/models"
 )
 
@@ -38,6 +39,7 @@ type TaxonomyClassificationJobRepository interface {
 	ClaimClassificationBatch(ctx context.Context, tenantID string, jobID uuid.UUID) (*models.TaxonomyClassificationBatch, error)
 	CheckpointClassificationBatch(ctx context.Context, batch models.TaxonomyClassificationBatch,
 		results []models.TaxonomyClassifyRecordResult) (bool, error)
+	FinalizeClassificationJob(ctx context.Context, tenantID string, jobID uuid.UUID) (bool, error)
 }
 
 // NewTaxonomyClassificationJobs connects durable work to compute.
@@ -47,7 +49,7 @@ func NewTaxonomyClassificationJobs(repository TaxonomyClassificationJobRepositor
 	return &TaxonomyClassificationJobs{repository: repository, compute: compute, organizationPolicy: organizationPolicy}
 }
 
-// ProcessBatch checkpoints one bounded batch and publishes only a complete job.
+// ProcessBatch checkpoints one bounded batch, then publishes finalized per-record outcomes.
 func (s *TaxonomyClassificationJobs) ProcessBatch(ctx context.Context, tenantID string, jobID uuid.UUID) (bool, error) {
 	tenant, err := normalizeRequiredTenantIDValue(tenantID)
 	if err != nil {
@@ -84,7 +86,7 @@ func (s *TaxonomyClassificationJobs) ProcessBatch(ctx context.Context, tenantID 
 
 	batch, err := s.repository.ClaimClassificationBatch(ctx, tenant, jobID)
 	if err != nil {
-		return false, fmt.Errorf("claim classification work: %w", err)
+		return false, classificationWorkError("claim classification work", err)
 	}
 
 	if batch == nil {
@@ -118,8 +120,18 @@ func (s *TaxonomyClassificationJobs) ProcessBatch(ctx context.Context, tenantID 
 	defer cancel()
 
 	finished, err := s.repository.CheckpointClassificationBatch(checkpointCtx, *batch, results)
+
+	cancel()
+
 	if err != nil {
 		return false, fmt.Errorf("checkpoint classification work: %w", err)
+	}
+
+	if !finished && ctx.Err() == nil {
+		finished, err = s.repository.FinalizeClassificationJob(ctx, tenant, jobID)
+		if err != nil {
+			return false, classificationWorkError("finalize classification work", err)
+		}
 	}
 
 	if !finished && ctx.Err() == nil {
@@ -143,4 +155,14 @@ func (s *TaxonomyClassificationJobs) ProcessBatch(ctx context.Context, tenantID 
 	}
 
 	return finished, nil
+}
+
+// The checkpoint is already durable. A publication deadline yields for recovery without
+// spending a River failure attempt or dispatching completed originals to the provider again.
+func classificationWorkError(operation string, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return huberrors.NewConflictError("classification publication deferred until the next worker window")
+	}
+
+	return fmt.Errorf("%s: %w", operation, err)
 }

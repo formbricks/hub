@@ -47,11 +47,10 @@ func (r *TaxonomyJobsRepository) ResumeJob(ctx context.Context, jobID uuid.UUID,
 
 		budgetPaused := job.State == "incomplete" && job.Reason != nil && *job.Reason == "processing_budget"
 
-		recoverableFailure := job.State == "failed" && job.Reason != nil &&
-			(*job.Reason == "classification_failed" || *job.Reason == "discovery_failed") &&
+		recoverableFailure := (job.State == "failed" || job.State == "unsupported" || job.State == "incomplete") && !budgetPaused &&
 			(job.Kind == "refresh" || job.Kind == "incoming" || job.Kind == "weekly")
 		if !budgetPaused && !recoverableFailure {
-			return huberrors.NewConflictError("only paused or failed recoverable live-tree work can be resumed")
+			return huberrors.NewConflictError("only paused or unfinished recoverable live-tree work can be resumed")
 		}
 
 		if request.ExpectedRevision != job.TreeRevision {
@@ -81,12 +80,20 @@ func (r *TaxonomyJobsRepository) ResumeJob(ctx context.Context, jobID uuid.UUID,
 		}
 
 		if recoverableFailure {
-			for _, table := range []string{"taxonomy_classification_inputs", "taxonomy_discovery_inputs"} {
-				// Table names are fixed here; neither request data nor identifiers enter SQL.
-				if _, err := transaction.Exec(ctx, `UPDATE `+table+` SET state='pending',attempts=0,updated_at=NOW()
-                  WHERE tenant_id=$1 AND job_id=$2 AND state IN ('failed','incomplete')`, job.TenantID, job.ID); err != nil {
-					return fmt.Errorf("reset unfinished taxonomy checkpoints: %w", err)
-				}
+			table := "taxonomy_classification_inputs"
+			if job.Phase == "discovery" {
+				table = "taxonomy_discovery_inputs"
+			}
+			// Fixed table names only. Resume preserves each original's lifetime semantic-attempt cap.
+			updated, err := transaction.Exec(ctx, `UPDATE `+table+` SET state='pending',updated_at=NOW()
+ WHERE tenant_id=$1 AND job_id=$2 AND state IN ('failed','incomplete','unsupported') AND attempts<$3`,
+				job.TenantID, job.ID, models.TaxonomyJobMaxAttempts)
+			if err != nil {
+				return fmt.Errorf("resume unfinished taxonomy checkpoints: %w", err)
+			}
+
+			if updated.RowsAffected() == 0 {
+				return huberrors.NewConflictError("unfinished originals exhausted their attempts; start a new Refresh")
 			}
 		}
 

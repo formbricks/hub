@@ -73,3 +73,34 @@ func TestBoundedRetryDeferralCannotPreventTheNextAdmission(t *testing.T) {
 		t.Fatal("the retry callback exceeded its bounded context")
 	}
 }
+
+func TestWeeklyAdmissionDeadlineStillPersistsBoundedRetryDeferral(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	run := uuid.New()
+	called := false
+	dispatcher := &TaxonomyClassificationDispatcher{}
+	dispatcher.prepareAutomatic(ctx, "tenant", taxonomyAutomaticAdmission{
+		kind: "weekly",
+		prepare: func(context.Context, string) (*models.TaxonomyJob, error) {
+			cancel()
+
+			return nil, huberrors.NewTaxonomyAdmissionError(run, context.DeadlineExceeded)
+		},
+		deferRetry: func(retryCtx context.Context, tenant string, observed uuid.UUID, _ int64) (time.Time, error) {
+			called = true
+
+			require.NoError(t, retryCtx.Err(), "the expired sweep must not cancel retry persistence")
+			require.Equal(t, "tenant", tenant)
+			require.Equal(t, run, observed)
+
+			deadline, ok := retryCtx.Deadline()
+			require.True(t, ok)
+			require.LessOrEqual(t, time.Until(deadline), time.Second)
+
+			return time.Now().Add(time.Minute), nil
+		},
+	})
+	require.True(t, called)
+}
