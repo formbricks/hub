@@ -29,12 +29,14 @@ func publishDiscoveryCandidates(ctx context.Context, transaction tenantWriteTx,
 
 	var supported bool
 	if err := transaction.QueryRow(ctx, `SELECT NOT EXISTS(SELECT 1 FROM taxonomy_discovery_candidates candidate
- WHERE candidate.job_id=$1 AND candidate.tenant_id=$2 AND (candidate.discarded OR (
+ WHERE candidate.job_id=$1 AND candidate.tenant_id=$2
+ AND NOT EXISTS(SELECT 1 FROM taxonomy_nodes node WHERE node.run_id=$4 AND node.id=candidate.id)
+ AND (candidate.discarded OR (
  SELECT count(*) FROM taxonomy_discovery_support support JOIN taxonomy_classification_inputs input
  ON input.job_id=support.job_id AND input.tenant_id=support.tenant_id AND input.feedback_record_id=support.feedback_record_id
  AND input.source_hash=support.source_hash WHERE support.job_id=$1 AND support.tenant_id=$2
  AND support.candidate_id=candidate.id)<$3))`, job.ID, job.TenantID,
-		models.TaxonomyDiscoveryMinimumSupport).Scan(&supported); err != nil {
+		models.TaxonomyDiscoveryMinimumSupport, run.ID).Scan(&supported); err != nil {
 		return false, fmt.Errorf("recheck original discovery support: %w", err)
 	}
 
@@ -111,8 +113,10 @@ func readDiscoveredTopicPublication(ctx context.Context, transaction tenantWrite
 	job *models.TaxonomyJob, run *models.TaxonomyRun,
 ) ([]discoveredTopicPublication, int, error) {
 	var count int
-	if err := transaction.QueryRow(ctx, `SELECT count(*) FROM taxonomy_discovery_candidates
- WHERE job_id=$1 AND tenant_id=$2`, job.ID, job.TenantID).Scan(&count); err != nil {
+	if err := transaction.QueryRow(ctx, `SELECT count(*) FROM taxonomy_discovery_candidates candidate
+ WHERE job_id=$1 AND tenant_id=$2
+ AND NOT EXISTS(SELECT 1 FROM taxonomy_nodes node WHERE node.run_id=$3 AND node.id=candidate.id)`,
+		job.ID, job.TenantID, run.ID).Scan(&count); err != nil {
 		return nil, 0, fmt.Errorf("count proposed topic additions: %w", err)
 	}
 
@@ -121,10 +125,12 @@ func readDiscoveredTopicPublication(ctx context.Context, transaction tenantWrite
  FROM taxonomy_discovery_candidates candidate JOIN taxonomy_nodes parent
  ON parent.id=COALESCE(candidate.parent_id,$3) AND parent.run_id=$4 AND parent.removed_at IS NULL
  WHERE candidate.job_id=$1 AND candidate.tenant_id=$2 AND NOT candidate.discarded
+ AND NOT EXISTS(SELECT 1 FROM taxonomy_nodes node WHERE node.run_id=$4 AND node.id=candidate.id)
  UNION ALL
  SELECT child.id,child.parent_id,child.label,parent.level+1,child.batch_token
  FROM taxonomy_discovery_candidates child JOIN additions parent ON child.parent_id=parent.id
  WHERE child.job_id=$1 AND child.tenant_id=$2 AND NOT child.discarded AND parent.level<$5
+ AND NOT EXISTS(SELECT 1 FROM taxonomy_nodes node WHERE node.run_id=$4 AND node.id=child.id)
  ) SELECT additions.id,additions.parent_id,additions.label,additions.level,batch.provider,batch.model
  FROM additions JOIN taxonomy_discovery_batches batch ON batch.job_id=$1 AND batch.tenant_id=$2
  AND batch.token=additions.batch_token ORDER BY additions.level,additions.id LIMIT $6`,

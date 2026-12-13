@@ -39,6 +39,10 @@ guarantee. Measure actual usage, model quality and latency with the intended pro
 coverage and `budget`: current limits, current/lifetime admitted batches and active milliseconds, and
 `resume_count`. Discovery coverage and classification coverage are separate; neither counts topic links.
 
+The `resumable` boolean reports whether the job is budget-paused or has unfinished live-tree inputs
+with attempts remaining. It is a processing hint, not an authorization grant: the caller, AI policy and
+snapshot are checked again on Resume. Exhausted inputs and terminal private failures return `false`.
+
 After reviewing a processing-budget pause or a failed Refresh/incoming/weekly job, an application-authorized manager can request:
 
 ```http
@@ -86,6 +90,10 @@ Each unsuccessful original keeps its own outcome and reason; its source receipt 
 The job's terminal state and failed count still report those outcomes. Initial generation and private
 replacement/Apply retain their complete-snapshot activation boundary; a failed replacement never switches
 the live tree. No job publishes staged results while any input remains pending.
+
+If the same job publishes discovered Topics with its completed peers, it records that publication's
+tree revision and hash in the same transaction. Resume therefore keeps the same proposed vocabulary
+without inserting those Topics again. A later curator edit still invalidates the job's snapshot.
 
 The bounded checkpoint commits before finalization. Whole-history publication uses the worker's remaining
 window, separately from its 30-second cleanup deadline. A publication timeout yields without consuming a

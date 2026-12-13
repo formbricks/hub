@@ -100,6 +100,9 @@ func TestLiveTaxonomyJobsPublishCompletedPeersAndPreserveAttemptLimits(t *testin
 					}
 
 					if attempt == 5 {
+						job, readErr := fixture.jobs.GetJob(t.Context(), fixture.tenant, fixture.job.ID)
+						require.NoError(t, readErr)
+						require.False(t, job.Resumable, "the UI must not offer exhausted work")
 						_, err = fixture.jobs.ResumeJob(t.Context(), fixture.job.ID, resumeRequest(fixture))
 						require.ErrorIs(t, err, huberrors.ErrConflict)
 
@@ -107,6 +110,10 @@ func TestLiveTaxonomyJobsPublishCompletedPeersAndPreserveAttemptLimits(t *testin
 					}
 
 					var resumed models.TaxonomyJob
+
+					current, readErr := fixture.jobs.GetJob(t.Context(), fixture.tenant, fixture.job.ID)
+					require.NoError(t, readErr)
+					require.True(t, current.Resumable, "unfinished originals with attempts remaining must be offered Resume")
 					requestTaxonomyJSON(t.Context(), t, http.MethodPost,
 						fixture.harness.server.URL+"/v1/taxonomy/jobs/"+fixture.job.ID.String()+"/resume",
 						fixture.harness.apiKey, resumeRequest(fixture), http.StatusAccepted, &resumed)

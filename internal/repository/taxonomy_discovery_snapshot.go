@@ -49,12 +49,14 @@ func readTaxonomyJobVocabulary(ctx context.Context, transaction tenantWriteTx, j
 	)
 
 	err := transaction.QueryRow(ctx, `WITH candidates AS MATERIALIZED (
- SELECT id,parent_id,label,discarded FROM taxonomy_discovery_candidates
- WHERE job_id=$1 AND tenant_id=$2 ORDER BY id LIMIT $3
+ SELECT candidate.id,parent_id,label,discarded,
+ EXISTS(SELECT 1 FROM taxonomy_nodes node WHERE node.run_id=$4 AND node.id=candidate.id) AS published
+ FROM taxonomy_discovery_candidates candidate
+ WHERE job_id=$1 AND tenant_id=$2 ORDER BY candidate.id LIMIT $3
  ) SELECT COALESCE(jsonb_agg(jsonb_build_object('id',id,'parent_id',parent_id,'label',label,'aliases','[]'::jsonb)
- ORDER BY id),'[]'::jsonb),COALESCE(bool_or(discarded),FALSE),taxonomy_discovery_tree_hash($1),
+ ORDER BY id) FILTER(WHERE NOT published),'[]'::jsonb),COALESCE(bool_or(discarded),FALSE),taxonomy_discovery_tree_hash($1),
  (SELECT discovery_tree_hash FROM taxonomy_classification_jobs WHERE id=$1 AND tenant_id=$2)
- FROM candidates`, job.ID, job.TenantID, models.MaxCuratedTaxonomyTopics+1).Scan(&raw, &discarded, &hash, &expected)
+ FROM candidates`, job.ID, job.TenantID, models.MaxCuratedTaxonomyTopics+1, run.ID).Scan(&raw, &discarded, &hash, &expected)
 	if err != nil {
 		return nil, "", fmt.Errorf("read staged taxonomy vocabulary: %w", err)
 	}

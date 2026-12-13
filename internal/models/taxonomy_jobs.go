@@ -90,6 +90,7 @@ type TaxonomyJob struct {
 	FailedCount             int64              `json:"failed_count"`
 	ExcludedCount           int64              `json:"excluded_count"`
 	Reason                  *string            `json:"reason"`
+	Resumable               bool               `json:"resumable"`
 	Cutoff                  time.Time          `json:"cutoff"`
 	CreatedAt               time.Time          `json:"created_at"`
 	UpdatedAt               time.Time          `json:"updated_at"`

@@ -30,7 +30,15 @@ const classificationJobSelect = `SELECT id,tenant_id,run_id,kind,state,phase,
  discovery_record_count,discovery_completed_count,discovery_candidate_count,tree_id,tree_revision,
  graph_id,graph_revision,configuration_revision,record_count,completed_count,failed_count,excluded_count,
  reason,cutoff,created_at,updated_at,budget_compute_batch_limit,budget_active_milliseconds_limit,
- budget_compute_batches,budget_active_milliseconds,total_compute_batches,total_active_milliseconds,resume_count
+ budget_compute_batches,budget_active_milliseconds,total_compute_batches,total_active_milliseconds,resume_count,
+ CASE WHEN state='incomplete' AND reason='processing_budget' THEN TRUE
+ WHEN kind IN ('refresh','incoming','weekly') AND state IN ('failed','unsupported','incomplete') THEN
+ CASE WHEN phase='discovery' THEN EXISTS(SELECT 1 FROM taxonomy_discovery_inputs input
+ WHERE input.tenant_id=taxonomy_classification_jobs.tenant_id AND input.job_id=taxonomy_classification_jobs.id
+ AND input.state IN ('failed','unsupported','incomplete') AND input.attempts>0 AND input.attempts<5)
+ ELSE EXISTS(SELECT 1 FROM taxonomy_classification_inputs input
+ WHERE input.tenant_id=taxonomy_classification_jobs.tenant_id AND input.job_id=taxonomy_classification_jobs.id
+ AND input.state IN ('failed','unsupported','incomplete') AND input.attempts>0 AND input.attempts<5) END ELSE FALSE END
  FROM taxonomy_classification_jobs`
 
 func scanClassificationJob(row pgx.Row) (*models.TaxonomyJob, error) {
@@ -43,7 +51,7 @@ func scanClassificationJob(row pgx.Row) (*models.TaxonomyJob, error) {
 		&job.RecordCount, &job.CompletedCount, &job.FailedCount, &job.ExcludedCount, &job.Reason,
 		&job.Cutoff, &job.CreatedAt, &job.UpdatedAt, &job.Budget.ComputeBatchLimit, &job.Budget.ActiveComputeMillisecondsLimit,
 		&job.Budget.ComputeBatches, &job.Budget.ActiveComputeMilliseconds, &job.Budget.TotalComputeBatches,
-		&job.Budget.TotalActiveComputeMilliseconds, &job.Budget.ResumeCount); err != nil {
+		&job.Budget.TotalActiveComputeMilliseconds, &job.Budget.ResumeCount, &job.Resumable); err != nil {
 		return nil, fmt.Errorf("scan taxonomy job: %w", err)
 	}
 

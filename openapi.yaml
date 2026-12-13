@@ -4270,6 +4270,9 @@ components:
                 failed_count: {type: integer, format: int64, minimum: 0}
                 excluded_count: {type: integer, format: int64, minimum: 0}
                 reason: {type: [string, 'null'], maxLength: 64}
+                resumable:
+                    type: boolean
+                    description: Processing-budget pause or unfinished live-tree inputs with semantic attempts remaining. Snapshot freshness and caller authority are checked again on Resume.
                 cutoff:
                     type: string
                     format: date-time
@@ -4279,7 +4282,7 @@ components:
                         remain outside this job even when their creation timestamp is earlier.
                 created_at: {type: string, format: date-time}
                 updated_at: {type: string, format: date-time}
-            required: [budget, id, tenant_id, run_id, kind, state, phase, discovery_record_count, discovery_completed_count, discovery_candidate_count, tree_id, tree_revision, context, record_count, completed_count, failed_count, excluded_count, reason, cutoff, created_at, updated_at]
+            required: [budget, id, tenant_id, run_id, kind, state, phase, discovery_record_count, discovery_completed_count, discovery_candidate_count, tree_id, tree_revision, context, record_count, completed_count, failed_count, excluded_count, reason, resumable, cutoff, created_at, updated_at]
         TaxonomyWeeklyAdditions:
             type: object
             additionalProperties: false
