@@ -33,16 +33,26 @@ var (
 
 const defaultMinimumTaxonomyEmbeddingCount = 20
 
+// Initial generation counts original eligible answers, independently of vector readiness.
+const defaultMinimumTaxonomyAnswerCount = 200
+
 const (
 	minimumTaxonomyEmbeddingCoverage = 0.90
 	percentageScale                  = 100.0
 )
 
-const directoryTaxonomyFieldLabel = "All feedback"
-
 // TaxonomyRepository persists taxonomy run state and generated artifacts.
 type TaxonomyRepository interface { //nolint:interfacebloat // taxonomy service coordinates one cohesive repository boundary.
+	GetAppliedContext(ctx context.Context, tenantID string) (*models.TaxonomyAppliedContext, error)
+	ApplyContext(ctx context.Context, input models.ApplyTaxonomyContextRequest) (*models.TaxonomyAppliedContext, error)
+	RemoveTopic(ctx context.Context, topicID uuid.UUID, req models.RemoveTaxonomyTopicRequest) (*models.TaxonomyTopicMutationResponse, error)
+	MergeTopic(ctx context.Context, topicID uuid.UUID, req models.MergeTaxonomyTopicRequest) (*models.TaxonomyTopicMutationResponse, error)
+	MoveTopic(ctx context.Context, topicID uuid.UUID, req models.MoveTaxonomyTopicRequest) (*models.TaxonomyTopicMutationResponse, error)
+	AddTopic(ctx context.Context, req models.AddTaxonomyTopicRequest) (*models.TaxonomyTopicMutationResponse, error)
+	GetTopics(ctx context.Context, tenantID string) (*models.TaxonomyTopicsResponse, error)
+	RenameTopic(ctx context.Context, nodeID uuid.UUID, req models.RenameTaxonomyTopicRequest) (*models.TaxonomyTopicMutationResponse, error)
 	ListFieldOptions(ctx context.Context, tenantID, embeddingModel string) ([]models.TaxonomyFieldOption, error)
+	CountExcludedTaxonomyOriginals(ctx context.Context, tenantID string) (int, error)
 	CountScopeInput(ctx context.Context, scope models.TaxonomyScope, embeddingModel string) (int, int, *string, error)
 	CreateRunIfAvailable(ctx context.Context, params repository.CreateTaxonomyRunParams) (*models.TaxonomyRun, bool, error)
 	MarkRunRunning(ctx context.Context, runID uuid.UUID, tenantID string) (*models.TaxonomyRun, error)
@@ -78,6 +88,9 @@ type TaxonomyRepository interface { //nolint:interfacebloat // taxonomy service 
 	) (*models.TaxonomyRun, error)
 	GetTree(ctx context.Context, runID uuid.UUID, tenantID string) (*models.TaxonomyTreeResponse, error)
 	GetFeedbackRecordTaxonomy(ctx context.Context, recordID uuid.UUID, tenantID string) (*models.FeedbackRecordTaxonomyResponse, error)
+	GetFeedbackRecordTopicAssignments(
+		ctx context.Context, recordID uuid.UUID, tenantID string,
+	) (*models.FeedbackRecordTopicAssignmentsResponse, error)
 	RenameNode(ctx context.Context, nodeID uuid.UUID, tenantID, actorID, label string) (*models.TaxonomyNode, error)
 	RemoveNode(ctx context.Context, nodeID uuid.UUID, tenantID, actorID string) (*models.TaxonomyNode, error)
 	ListNodeRecords(ctx context.Context, nodeID uuid.UUID, tenantID string, limit int) ([]models.FeedbackRecord, int, error)
@@ -91,20 +104,27 @@ type TaxonomyRunStarter interface {
 
 // TaxonomyService coordinates taxonomy run lifecycle and edits.
 type TaxonomyService struct {
+	organizationPolicy    TaxonomyOrganizationPolicy
 	repo                  TaxonomyRepository
+	generationJobs        TaxonomyGenerationJobs
 	starter               TaxonomyRunStarter
 	embeddingModel        string
 	minimumEmbeddingCount int
+	minimumAnswerCount    int
 	metrics               observability.TaxonomyMetrics
 }
 
 // NewTaxonomyServiceParams configures a TaxonomyService.
 type NewTaxonomyServiceParams struct {
+	OrganizationPolicy    TaxonomyOrganizationPolicy
 	Repo                  TaxonomyRepository
+	GenerationJobs        TaxonomyGenerationJobs
 	Starter               TaxonomyRunStarter
 	EmbeddingModel        string
 	MinimumEmbeddingCount int
-	Metrics               observability.TaxonomyMetrics
+	// MinimumAnswerCount allows a small synthetic test harness; production uses the default 200.
+	MinimumAnswerCount int
+	Metrics            observability.TaxonomyMetrics
 }
 
 // NewTaxonomyService creates a taxonomy application service.
@@ -114,11 +134,19 @@ func NewTaxonomyService(params NewTaxonomyServiceParams) *TaxonomyService {
 		minimumEmbeddingCount = defaultMinimumTaxonomyEmbeddingCount
 	}
 
+	minimumAnswerCount := params.MinimumAnswerCount
+	if minimumAnswerCount <= 0 {
+		minimumAnswerCount = defaultMinimumTaxonomyAnswerCount
+	}
+
 	return &TaxonomyService{
+		organizationPolicy:    params.OrganizationPolicy,
 		repo:                  params.Repo,
+		generationJobs:        params.GenerationJobs,
 		starter:               params.Starter,
 		embeddingModel:        strings.TrimSpace(params.EmbeddingModel),
 		minimumEmbeddingCount: minimumEmbeddingCount,
+		minimumAnswerCount:    minimumAnswerCount,
 		metrics:               params.Metrics,
 	}
 }
@@ -128,10 +156,6 @@ func (s *TaxonomyService) ListFieldOptions(
 	ctx context.Context,
 	tenantID string,
 ) (*models.TaxonomyFieldsResponse, error) {
-	if s.embeddingModel == "" {
-		return nil, ErrTaxonomyEmbeddingsNotConfigured
-	}
-
 	normalizedTenantID, err := normalizeRequiredTenantIDValue(tenantID)
 	if err != nil {
 		return nil, err
@@ -142,7 +166,12 @@ func (s *TaxonomyService) ListFieldOptions(
 		return nil, fmt.Errorf("list taxonomy field options: %w", err)
 	}
 
-	return &models.TaxonomyFieldsResponse{Data: options}, nil
+	excluded, err := s.repo.CountExcludedTaxonomyOriginals(ctx, normalizedTenantID)
+	if err != nil {
+		return nil, fmt.Errorf("count excluded taxonomy originals: %w", err)
+	}
+
+	return &models.TaxonomyFieldsResponse{Data: options, ExcludedRecordCount: excluded}, nil
 }
 
 // StartManualRun creates and starts a manual taxonomy generation run.
@@ -150,10 +179,6 @@ func (s *TaxonomyService) StartManualRun(
 	ctx context.Context,
 	req models.CreateTaxonomyRunRequest,
 ) (*models.CreateTaxonomyRunResponse, error) {
-	if s.embeddingModel == "" {
-		return nil, ErrTaxonomyEmbeddingsNotConfigured
-	}
-
 	if s.starter == nil {
 		return nil, ErrTaxonomyServiceNotConfigured
 	}
@@ -163,6 +188,18 @@ func (s *TaxonomyService) StartManualRun(
 		return nil, err
 	}
 
+	if err := requireTaxonomyOrganizationAI(ctx, s.organizationPolicy, scope.TenantID); err != nil {
+		return nil, err
+	}
+
+	if scope.ScopeType == models.TaxonomyScopeTypeDirectory {
+		return s.startInitialGeneration(ctx, scope, req.ActorID, req.FieldLabel)
+	}
+
+	if s.embeddingModel == "" {
+		return nil, ErrTaxonomyEmbeddingsNotConfigured
+	}
+
 	recordCount, embeddingCount, discoveredFieldLabel, err := s.repo.CountScopeInput(ctx, scope, s.embeddingModel)
 	if err != nil {
 		return nil, fmt.Errorf("count taxonomy input: %w", err)
@@ -170,6 +207,11 @@ func (s *TaxonomyService) StartManualRun(
 
 	if recordCount == 0 {
 		return nil, huberrors.NewValidationError(scopeValidationField(scope), "no text feedback records found for this taxonomy scope")
+	}
+
+	if recordCount < s.minimumAnswerCount {
+		return nil, huberrors.NewValidationError(scopeValidationField(scope),
+			fmt.Sprintf("at least %d eligible original answers are required; found %d", s.minimumAnswerCount, recordCount))
 	}
 
 	if embeddingCount < s.minimumEmbeddingCount {
@@ -198,11 +240,6 @@ func (s *TaxonomyService) StartManualRun(
 	if fieldLabel != nil {
 		trimmed := strings.TrimSpace(*fieldLabel)
 		fieldLabel = &trimmed
-	}
-
-	if (fieldLabel == nil || *fieldLabel == "") && scope.ScopeType == models.TaxonomyScopeTypeDirectory {
-		label := directoryTaxonomyFieldLabel
-		fieldLabel = &label
 	}
 
 	if fieldLabel == nil {
@@ -394,6 +431,10 @@ func (s *TaxonomyService) GetRunInput(
 	run, err := s.repo.GetRunForInternalService(ctx, runID)
 	if err != nil {
 		return nil, fmt.Errorf("get taxonomy run: %w", err)
+	}
+
+	if err := requireTaxonomyOrganizationAI(ctx, s.organizationPolicy, run.TenantID); err != nil {
+		return nil, err
 	}
 
 	input, err := s.repo.GetRunInput(ctx, runID, run.TenantID, s.embeddingModel)
@@ -749,9 +790,9 @@ func (s *TaxonomyService) RenameNode(
 		return nil, err
 	}
 
-	label := strings.TrimSpace(req.Label)
-	if label == "" {
-		return nil, huberrors.NewValidationError("label", "label is required and cannot be empty")
+	label, err := normalizeTopicLabel(req.Label)
+	if err != nil {
+		return nil, err
 	}
 
 	node, err := s.repo.RenameNode(ctx, nodeID, tenantID, actorID, label)

@@ -28,6 +28,8 @@ func TestJobKindSpecs(t *testing.T) {
 		"feedback_records_purge":      {live: FeedbackRecordsPurgeQueueName},
 		"embedding_reconcile":         {live: EmbeddingReconcileQueueName},
 		"enrichment_reconcile":        {live: EnrichmentReconcileQueueName},
+		"taxonomy_classification":     {live: TaxonomyClassificationQueueName},
+		"taxonomy_dispatch":           {live: TaxonomyDispatchQueueName},
 	}
 
 	specs := JobKindSpecs()
@@ -60,6 +62,8 @@ func TestJobQueueNames(t *testing.T) {
 		FeedbackRecordsPurgeQueueName,
 		EmbeddingReconcileQueueName,
 		EnrichmentReconcileQueueName,
+		TaxonomyClassificationQueueName,
+		TaxonomyDispatchQueueName,
 	}, JobQueueNames())
 }
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/formbricks/hub/internal/huberrors"
 	"github.com/formbricks/hub/internal/models"
@@ -76,6 +77,25 @@ func (m *mockTenantSettingsRepo) Patch(
 	}
 
 	return &models.TenantSettings{TenantID: tenantID, Settings: settings}, nil
+}
+
+func (m *mockTenantSettingsRepo) CompareAndReplace(
+	ctx context.Context,
+	tenantID string,
+	settings models.EnrichmentSettings,
+	_ *time.Time,
+) (*models.TenantSettings, error) {
+	return m.Upsert(ctx, tenantID, settings)
+}
+
+func (m *mockTenantSettingsRepo) CompareAndPatch(
+	ctx context.Context,
+	tenantID string,
+	set models.EnrichmentSettings,
+	removeKeys []string,
+	_ *time.Time,
+) (*models.TenantSettings, error) {
+	return m.Patch(ctx, tenantID, set, removeKeys)
 }
 
 type mockSettingsChangeListener struct {

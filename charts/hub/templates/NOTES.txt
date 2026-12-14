@@ -24,6 +24,8 @@ Beta taxonomy configuration
 - TAXONOMY_SERVICE_URL (ConfigMap/env): internal URL for the standalone taxonomy service.
 - TAXONOMY_SERVICE_TOKEN (Secret): token Hub sends to the standalone taxonomy service.
 - HUB_INTERNAL_API_TOKEN (Secret): protects /internal/v1/taxonomy/* when taxonomy internals are enabled.
+- TAXONOMY_ORGANIZATION_POLICY_URL (ConfigMap/env): organization AI policy callback.
+- TAXONOMY_ORGANIZATION_POLICY_TOKEN (Secret): shared policy credential, matching Formbricks.
 {{- if .Values.embeddings.enabled }}
 - embeddings: provide values.embeddings.huggingFace.token or values.embeddings.huggingFace.existingSecret
   only when using private or gated models.
@@ -36,6 +38,7 @@ Secret management options (choose one):
     values.secrets.stringData.API_KEY
     values.secrets.stringData.TAXONOMY_SERVICE_TOKEN
     values.secrets.stringData.HUB_INTERNAL_API_TOKEN
+    values.secrets.stringData.TAXONOMY_ORGANIZATION_POLICY_TOKEN
 
 2) Existing Secret:
   values.secrets.existingSecret=<name>

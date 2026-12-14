@@ -136,7 +136,9 @@ jobs:
             --exclude-operation-id semantic-search-feedback-records \
             --exclude-operation-id similar-feedback-records \
             --exclude-operation-id list-taxonomy-fields \
-            --exclude-operation-id create-taxonomy-run
+            --exclude-operation-id create-taxonomy-run \
+            --exclude-operation-id create-taxonomy-draft \
+            --exclude-operation-id apply-taxonomy-draft
 
       # Embedding/taxonomy-service-dependent endpoints: not_a_server_error is dropped
       # because a 503 (feature not configured in CI) is expected and documented; the
@@ -155,7 +157,9 @@ jobs:
             --include-operation-id semantic-search-feedback-records \
             --include-operation-id similar-feedback-records \
             --include-operation-id list-taxonomy-fields \
-            --include-operation-id create-taxonomy-run
+            --include-operation-id create-taxonomy-run \
+            --include-operation-id create-taxonomy-draft \
+            --include-operation-id apply-taxonomy-draft
 
       - name: Stop API server
         if: always()

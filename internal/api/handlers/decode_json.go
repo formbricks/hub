@@ -49,8 +49,9 @@ const jsonWhitespace = " \t\r\n"
 // oversized body, 400 otherwise. An empty or whitespace-only body wraps io.EOF, which callers that
 // accept an absent body can test for with errors.Is. A JSON null decodes as the zero value, as it
 // always has.
-func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any, maxBytes int64) error {
-	if err := decodeStrictJSONBody(w, r, dst, maxBytes); err != nil {
+// Additional options let an operation enforce a stricter transport policy, such as complete context delivery.
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any, maxBytes int64, additional ...json.Options) error {
+	if err := decodeStrictJSONBody(w, r, dst, maxBytes, additional...); err != nil {
 		//nolint:wrapcheck // NewRequestJSONDecodeError is the wrapper: it marks a request-body failure for the response mapping.
 		return response.NewRequestJSONDecodeError(err)
 	}
@@ -59,7 +60,7 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any, maxBytes in
 }
 
 // decodeStrictJSONBody does decodeJSONBody's work and returns the unwrapped cause.
-func decodeStrictJSONBody(w http.ResponseWriter, r *http.Request, dst any, maxBytes int64) error {
+func decodeStrictJSONBody(w http.ResponseWriter, r *http.Request, dst any, maxBytes int64, additional ...json.Options) error {
 	body, err := readBoundedBody(w, r, maxBytes)
 	if err != nil {
 		return err
@@ -70,7 +71,7 @@ func decodeStrictJSONBody(w http.ResponseWriter, r *http.Request, dst any, maxBy
 	}
 
 	//nolint:wrapcheck // Mapped by type in the response package; wrapping would change nothing it reads.
-	return json.Unmarshal(body, dst, requestBodyOptions)
+	return json.Unmarshal(body, dst, json.JoinOptions(append([]json.Options{requestBodyOptions}, additional...)...))
 }
 
 // requestBodyOptions are the decode options for every request body:
@@ -101,8 +102,8 @@ func unmarshalTimeLikeV1(data []byte, t *time.Time) error {
 
 // decodeAndValidateJSONBody decodes like decodeJSONBody, then validates dst's struct tags. It writes
 // the matching problem response itself and reports false when it has, so callers just `return`.
-func decodeAndValidateJSONBody(w http.ResponseWriter, r *http.Request, dst any, maxBytes int64) bool {
-	if err := decodeJSONBody(w, r, dst, maxBytes); err != nil {
+func decodeAndValidateJSONBody(w http.ResponseWriter, r *http.Request, dst any, maxBytes int64, additional ...json.Options) bool {
+	if err := decodeJSONBody(w, r, dst, maxBytes, additional...); err != nil {
 		response.RespondError(w, r, err)
 
 		return false

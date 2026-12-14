@@ -33,9 +33,10 @@ type TaxonomyClientConfig struct {
 
 // TaxonomyClient calls the standalone taxonomy service.
 type TaxonomyClient struct {
-	baseURL    string
-	token      string
-	httpClient *http.Client
+	baseURL           string
+	token             string
+	httpClient        *http.Client
+	computeHTTPClient *http.Client
 }
 
 // NewTaxonomyClient creates a Hub-to-taxonomy-service client.
@@ -50,14 +51,17 @@ func NewTaxonomyClient(cfg TaxonomyClientConfig, httpClient *http.Client) (*Taxo
 		return nil, ErrTaxonomyServiceTokenRequired
 	}
 
+	classificationClient := httpClient
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: defaultTaxonomyClientTimeout}
+		classificationClient = &http.Client{Timeout: taxonomyComputeTimeout}
 	}
 
 	return &TaxonomyClient{
-		baseURL:    baseURL,
-		token:      token,
-		httpClient: httpClient,
+		baseURL:           baseURL,
+		token:             token,
+		httpClient:        httpClient,
+		computeHTTPClient: classificationClient,
 	}, nil
 }
 

@@ -14,7 +14,24 @@ import (
 
 	"github.com/formbricks/hub/internal/config"
 	"github.com/formbricks/hub/internal/observability"
+	"github.com/formbricks/hub/internal/service"
 )
+
+func TestEmbeddingLeaderRetainsTaxonomySchedulesWithoutExecutingCoreQueues(t *testing.T) {
+	periodic := taxonomyPeriodicJobs(true)
+	require.Len(t, periodic, 1)
+
+	coreQueues := map[string]river.QueueConfig{service.TaxonomyDispatchQueueName: {MaxWorkers: 1}}
+	embeddingQueues := map[string]river.QueueConfig{"feedback_embedding": {MaxWorkers: 1}}
+	core, _ := newRiverConfig(&config.Config{}, river.NewWorkers(), coreQueues, periodic)
+	core.ID = "fixture-worker"
+	embedding := embeddingRiverConfig(core, embeddingQueues)
+	require.Equal(t, core.PeriodicJobs, embedding.PeriodicJobs)
+	require.Equal(t, embeddingQueues, embedding.Queues)
+	require.Equal(t, coreQueues, core.Queues)
+	require.Equal(t, "fixture-worker-embeddings", embedding.ID)
+	require.NotContains(t, embedding.Queues, service.TaxonomyDispatchQueueName)
+}
 
 // River must log through the handler observability.SetupLogging installs (ENG-2485). With no
 // Logger, River falls back to a private text logger at WARN, which filters out the INFO lines it

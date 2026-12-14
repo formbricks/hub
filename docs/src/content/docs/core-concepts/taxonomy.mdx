@@ -1,28 +1,38 @@
 ---
 title: Taxonomy
-description: Hub can organize open-text feedback into a hierarchy of topics and subtopics by clustering semantically similar records, so you can browse and quantify what people are talking about without manual tagging.
+description: Generate, curate and classify eligible original feedback into a shared hierarchy of topics and subtopics.
 ---
 
 import { Aside } from "@astrojs/starlight/components";
 
-A **taxonomy** turns a pile of open-text feedback into a browsable tree of topics and subtopics. Hub embeds each record that carries text, hands the vectors to a clustering service, and stores the result as a tree of **nodes** you can read, edit, and count against — so you can see _what_ people are talking about, and _how much_, without tagging anything by hand.
-
-Taxonomies are generated on demand as **runs**. A run reads a defined slice of feedback, produces a tree, and — once it succeeds — becomes the **active** tree for that slice until a newer run replaces it.
+A **taxonomy** organizes eligible original feedback into a shared hierarchy of topics and subtopics.
+An answer can match several supported topics. Renames change future matching vocabulary while retaining
+established assignments; Refresh adds supported assignments and topics without replacing the live tree.
 
 <Aside type="note">
-  Taxonomy is additive and asynchronous. Generating a taxonomy never changes the
-  underlying [feedback records](/core-concepts/data-model), and a run is
-  computed in the background — you create it, then poll its status until it
-  succeeds.
+  Taxonomy runs asynchronously and never edits the underlying feedback records.
+  Original written answers are the evidence; translated text and embeddings can
+  help retrieval but do not replace them.
 </Aside>
 
 ## How it works
 
-1. **Embeddings first.** Taxonomy uses its own embeddings, made with the same provider as [semantic search](/guides/hub-self-hosted-embeddings) but from the record's translation where it has one, and stored under their own model key (`taxonomy:<EMBEDDING_MODEL>:translated-v1` unless `TAXONOMY_EMBEDDING_MODEL` sets another). Search vectors do not count. Every record that carries text and has a stored taxonomy embedding participates, whatever its field type. That includes open-text answers and the option labels that choice and matrix questions store on categorical records. So a deployment must have embeddings configured, and the records must already have taxonomy embeddings. When the worker has `EMBEDDING_RECONCILE_ENABLED=true`, an embedding provider and `TAXONOMY_SERVICE_URL`, a periodic sweep re-queues any of these records whose embedding is missing, or was computed from text (or a translation) the record no longer has. That includes ones whose attempts ran out on a transient provider error, once `EMBEDDING_RECONCILE_RETRY_AFTER_SECONDS` has passed. Records the provider rejected outright are not retried until the record is written again. See [Embedding repair](/reference/environment-variables#embedding-repair).
-2. **Clustering.** When you start a run, Hub sends the in-scope records and their embeddings to the standalone taxonomy service, which groups semantically similar feedback into clusters.
-3. **Tree.** Hub stores the returned clusters as a tree of nodes — a root, intermediate **topics**, and leaf **subtopics** — and marks the run active for its scope.
+1. **Freeze eligible originals.** Directory generation requires 200 eligible original answers: open text,
+   authoritative Other write-ins and imported/API fields explicitly mapped as text. Canned choice,
+   matrix and ranking labels, and ambiguous historical write-ins, are excluded. Ranking Other uses
+   its stored free text. Counts and admission do not depend on embedding readiness.
+2. **Discover and classify.** Hub queues bounded discovery against a private empty vocabulary, then
+   classifies all frozen originals. The discovery sample is capped at 10,000 originals; classification
+   covers the frozen membership. The last complete applied business context is frozen with the job;
+   a failed context delivery does not block generation.
+3. **Publish together.** The private tree stays unavailable through tree, topic and assignment reads
+   until every remaining input completes. Nodes, assignments, successful status and routing become
+   visible in one transaction. Failures remain visible in job/run progress and never publish an empty
+   fallback. A replacement worker can resume the same durable job after a restart.
 
-The compute happens off the ingestion path in a separate service, so creating feedback is never slowed down by taxonomy.
+Legacy field-scoped generation continues to use taxonomy embeddings and its existing clustering flow.
+Those embeddings have their own model key (`taxonomy:<EMBEDDING_MODEL>:translated-v1` by default);
+search vectors do not count toward legacy readiness. See [Embedding repair](/reference/environment-variables#embedding-repair).
 
 ## Runs and their lifecycle
 
@@ -36,9 +46,13 @@ A run is created for a [scope](#scope) with `POST /v1/taxonomy/runs` and moves t
 | `failed`    | The run ended with an error (with a machine-readable failure code). |
 | `canceled`  | Reserved for future user/operator cancellation.                     |
 
-Allowed transitions are `pending → running | failed | canceled` and `running → succeeded | failed | canceled`; terminal states are never overwritten. Not having enough input, or the service being unavailable, surface as a `failed` run with a failure code rather than a separate status.
+Allowed transitions are `pending → running | failed | canceled` and `running → succeeded | failed | canceled`; terminal states are never overwritten. Admission rejects insufficient input or missing service configuration before creating a run. A processing failure records a failed run and a safe failure code.
 
-A run needs a minimum number of embedded records before it will start (see [Enabling](#enabling)); below that threshold the request is rejected. Poll `GET /v1/taxonomy/runs/{run_id}` for status, and list history with `GET /v1/taxonomy/runs`.
+Directory initial generation requires at least 200 eligible original answers, independently of embeddings. The run params include `classification_job_id`; poll `GET /v1/taxonomy/jobs/{job_id}?tenant_id=TENANT_ID` for phase, coverage and failure details. Counts refer to original answers, not chunks or assignment links. Poll `GET /v1/taxonomy/runs/{run_id}?tenant_id=TENANT_ID` for run status, and list history with `GET /v1/taxonomy/runs?tenant_id=TENANT_ID`. Concurrent duplicate admission returns the same frozen run. A below-threshold request rolls back the private run and job.
+
+The run params also retain `latest_public_job_id` for the last explicitly requested initial generation or
+Refresh. Another session can recover that progress without starting work. Automatic admissions and
+private draft jobs do not replace this cursor; private progress belongs to the draft review endpoint.
 
 ## Scope
 
@@ -47,7 +61,7 @@ A run covers one **scope** — the slice of feedback it reads:
 - **`field`** — the feedback for a single `field_id` (for example, one survey question), optionally narrowed by `source_type` / `source_id`.
 - **`directory`** — all open-text feedback for the tenant, across sources and fields.
 
-Each scope has at most one **active** taxonomy at a time. Fetch it with `GET /v1/taxonomy/runs/active/tree`; a fresh successful run for the same scope replaces the previous active tree. Use `GET /v1/taxonomy/fields` to discover which fields have enough embedded feedback to be worth a run.
+Each scope has at most one **active** taxonomy at a time. Fetch it with `GET /v1/taxonomy/runs/active/tree`. Directory initial generation rejects an existing live tree; replacements belong to the application's Start over lifecycle. Legacy field generation retains its existing replacement behavior. `GET /v1/taxonomy/fields` reports eligible-original and embedding counts even when embeddings are disabled. Its `excluded_record_count` is the tenant-wide total of ineligible records across fields, including unproven historical choices and blank answers; it remains visible before generation and never increases an eligible field count.
 
 ## The tree
 
@@ -55,11 +69,31 @@ A taxonomy tree has three kinds of node:
 
 - **root** — one per run; the whole scope.
 - **topic** (branch) — an intermediate grouping.
-- **subtopic** (leaf) — a terminal cluster that feedback records actually belong to.
+- **subtopic** (leaf) — a terminal cluster that feedback records actually belong to. Adding or moving a child beneath it promotes that destination to a branch while preserving its identity and direct assignments.
 
 Read the full tree with `GET /v1/taxonomy/runs/{run_id}/tree`, or drill into a node's feedback with `GET /v1/taxonomy/nodes/{node_id}/records`.
 
-Trees are **editable**. You can rename a node (`PATCH /v1/taxonomy/nodes/{node_id}`) or soft-remove one (`DELETE /v1/taxonomy/nodes/{node_id}`). Removed nodes are hidden from the tree and every count — the endpoints only ever return **visible** nodes — but the underlying feedback is untouched.
+## Editing the live directory tree
+
+Read `GET /v1/taxonomy/topics?tenant_id=TENANT_ID` for the shared live tree and its curation `revision`. Topic IDs stay stable when names or locations change. Curated trees allow empty topics and shorter branches within four visible levels; the invisible root cannot be renamed, moved, merged or removed.
+
+| Operation | Endpoint                                    | Result                                                                                                      |
+| --------- | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Add       | `POST /v1/taxonomy/topics`                  | Creates an empty topic under `parent_id`.                                                                   |
+| Rename    | `PATCH /v1/taxonomy/topics/{topic_id}`      | Changes future matching vocabulary and preserves established assignments.                                   |
+| Move      | `POST /v1/taxonomy/topics/{topic_id}/move`  | Preserves the whole subtree and assignments under the new `parent_id`.                                      |
+| Merge     | `POST /v1/taxonomy/topics/{topic_id}/merge` | Keeps `target_id`, combines assignments without duplicates, preserves children and redirects the source ID. |
+| Remove    | `DELETE /v1/taxonomy/topics/{topic_id}`     | Retires the whole subtree and hides its assignments immediately, preserving feedback.                       |
+
+Every request carries `tenant_id`, the application-authorized `actor_id` and `expected_revision`. Every curated edit, including rename, also requires a UUID `mutation_id`: reuse it only for the identical retry within the same live tree lifetime. Applying a Start over draft starts a new lifetime; old mutation receipts do not carry over. The edit and receipt commit atomically. A stale revision for a change or reuse with different input returns `409`. Add rejects existing sibling labels. Move and merge reject cycles, child conflicts and excessive depth.
+
+Each live tree retains at most 10,000 curation retry receipts, with a 4 MiB result limit and 64 MiB total stored JSON budget. A new request that exceeds a budget returns `400` and rolls back its entire edit and revision. Existing identical retries remain available at capacity. These write-processing limits do not truncate stored labels or tree reads.
+
+New merges support at most 1000 active matching names, using the same limit as compute. A merge that would exceed this limit returns `400` without changing the tree; change the destination label to replace its active vocabulary before retrying. Retained historical vocabulary is never silently trimmed. Merged names remain matching synonyms until the destination label actually changes. Repeating its exact current label preserves synonyms and the curation revision. Removal retains current names, original names, prior rename vocabulary and merged-source history for this tree lifetime. Existing legacy removals adopt their historical names and descendants before edits are enabled; merged-source retirement alone does not reject a meaning. A known rejected label cannot be recreated through add or either rename endpoint. Labels compare using Unicode normalization and case folding. Retained feedback whose match was removed becomes pending for further classification rather than being reported as a successful unmatched answer.
+
+Removal history processing is bounded to 100,000 stored vocabulary entries, 10,000 distinct discovery concepts and 8 MiB of label text per tree. New add, rename, merge and remove edits also validate the complete JSON-encoded matching and removal vocabulary, reserving space inside the 16 MiB transport for a maximum supported context and one complete original, translation and question. Exceeding the supported budget rejects the whole removal and retains the live tree, its assignments and curation revision. Tenant data purge removes this derived history along with the tree.
+
+The existing `PATCH` and `DELETE /v1/taxonomy/nodes/{node_id}` endpoints remain available. Their edits also advance curation revisions, and legacy removal uses the same subtree retirement and vocabulary preservation.
 
 ## Counting records per node
 
@@ -80,7 +114,9 @@ curl "http://localhost:8080/v1/taxonomy/runs/RUN_ID/record-counts?tenant_id=org-
 }
 ```
 
-Each `record_count` is a **subtree total** of distinct records: a topic reports the count across all of its subtopics, and the root reports the run total. Join the `node_id`s with the tree to render a count next to each topic and subtopic.
+Each `record_count` is a **subtree total** of distinct original answers. An answer assigned to two siblings counts once in each sibling and once in their parent; sibling totals can exceed the dataset total. Feedback listings deduplicate records before pagination. Join the `node_id`s with the tree to render a count next to each topic and subtopic.
+
+`GET /v1/feedback-records/{id}/taxonomy/assignments?tenant_id=TENANT_ID` returns every direct assignment with its current ancestor path, provenance and any verified evidence. Its response distinguishes classified and successfully unmatched answers from pending, failed, unsupported, incomplete and excluded processing. Existing record taxonomy reads keep their single-path compatibility response; this is not a business-level primary topic.
 
 ## Querying assignments in SQL
 
@@ -93,36 +129,369 @@ Tools that read Hub's database directly — BI tools, or Formbricks' own chart l
 | `run_id`                             | The active directory run the assignment comes from.                      |
 | `topic_node_id`, `topic_label`       | The first level below the root.                                          |
 | `subtopic_node_id`, `subtopic_label` | The second level below the root.                                         |
-| `leaf_node_id`                       | The leaf that holds the record's cluster.                                |
+| `leaf_node_id`                       | The direct topic selected for compatibility, which can also be a branch. |
 | `is_outlier`                         | `true` for the outlier cluster, labelled "Uncategorized Feedback".       |
 
-A directory tree has a fixed depth — the root, three levels of branches, then the leaves — and the view names its first two levels `topic` and `subtopic`.
+Curated directory trees may have shorter branches. The view names the first two levels `topic` and `subtopic`; a missing second level is null. It preserves the previously selected topic while that assignment survives, resolves merge redirects, and otherwise selects deterministically by stable topic ID. This view represents one compatibility path, not every assignment.
 
 The view is resolved when it is read, with the same rules as `GET /v1/feedback-records/{id}/taxonomy`:
 
 - A rename shows up on the next read.
-- A removed node anywhere on a record's path, root included, leaves the record unclassified, so it has no row.
+- A removed node anywhere on a selected path hides that assignment; another surviving direct assignment may provide the compatibility path.
 - A newly activated run replaces the old assignments at once.
 - Records outside the active run, and runs of the `field` scope, have no rows.
 
 ```sql
--- Records per topic in a tenant's current directory taxonomy, outliers left out.
-SELECT topic_label, count(*) AS records
-FROM taxonomy_current_record_topics
-WHERE tenant_id = 'org-123' AND NOT is_outlier
-GROUP BY topic_label
+-- Every direct topic in the active directory tree; use record-counts for ancestor rollups.
+SELECT assignment.topic_id, count(DISTINCT assignment.feedback_record_id) AS records
+FROM taxonomy_visible_assignments assignment
+JOIN taxonomy_active_runs active
+  ON active.run_id = assignment.run_id AND active.tenant_id = assignment.tenant_id
+WHERE assignment.tenant_id = 'org-123'
+  AND active.scope_type = 'directory'
+  AND active.source_type = '' AND active.source_id = '' AND active.field_id = ''
+GROUP BY assignment.topic_id
 ORDER BY records DESC;
 ```
 
+## Applied business context
+
+Formbricks delivers each Feedback Dataset's business context with
+`PUT /v1/taxonomy/context`. Hub stores one complete snapshot for the dataset's
+tenant. A delivery contains both a monotonically increasing dataset configuration
+revision and the selected graph's own revision:
+
+```json
+{
+  "tenant_id": "dataset-id",
+  "configuration_revision": 12,
+  "graph_id": "graph-id",
+  "graph_revision": 3,
+  "document": {
+    "schemaVersion": 1,
+    "sections": [
+      {
+        "id": "products",
+        "name": "Products",
+        "description": "Business terminology",
+        "items": [
+          {
+            "id": "accounts",
+            "name": "Accounts",
+            "description": "The customer sign-in area"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+The configuration revision orders graph changes and reassignment together. An
+older configuration receives `409`. Retrying the same configuration succeeds
+only when its graph, graph revision and content match the saved snapshot. When
+the graph ID and graph revision match the current snapshot, their content must
+also match. Each valid update replaces the entire snapshot atomically.
+
+`GET /v1/taxonomy/context?tenant_id=dataset-id` returns that snapshot, its content
+hash and its update time. Before the first successful delivery it returns empty
+context with `graph_id: null`, configuration revision `0` and graph revision `0`.
+An invalid or failed delivery leaves the previous complete snapshot available.
+Tenant deprovisioning erases its applied context and permanently retires that context namespace;
+late deliveries, including higher revisions that were still in flight, receive `409`. Use a new
+dataset/tenant identity for a new context lifetime. A feedback-only purge retains context configuration.
+Delivering context does not edit topic names, paths or existing assignments.
+
+The version-one document accepts at most 100 sections, 100 items per section and
+2,000 items overall. Content IDs are unique across the document and have at most
+100 UTF-16 code units; names have at most 200 and descriptions 8,000. The canonical
+document is limited to 262,144 UTF-8 bytes, and the raw delivery body to 1 MiB.
+Unknown fields, duplicate JSON members and malformed Unicode are refused. Graph,
+workspace and credential identities cannot be imported inside the document.
+
+## Refresh topics and classifications
+
+`POST /v1/taxonomy/refresh` queues topic discovery followed by classification against the live curated tree.
+Use the root node's ID as `tree_id`, its current curation revision, the acting
+user's ID and a new UUID `mutation_id`:
+
+```json
+{
+  "tenant_id": "dataset-id",
+  "tree_id": "00000000-0000-4000-8000-000000000001",
+  "actor_id": "manager-id",
+  "expected_revision": 7,
+  "mutation_id": "00000000-0000-4000-8000-000000000002"
+}
+```
+
+The `202` response contains the job ID, state, `phase` (`discovery` or `classification`),
+frozen eligible record count, exclusion count and applied context identity. Discovery
+reports `discovery_record_count`, `discovery_completed_count` and `discovery_candidate_count` separately
+from full-history classification progress. Poll
+`GET /v1/taxonomy/jobs/{job_id}?tenant_id=dataset-id` for progress. Neither endpoint
+returns original answer text or business documents. A known job ID from another
+dataset receives `404`.
+
+A Refresh freezes committed history once. Its cutoff identifies the database statement
+that freezes the manifest, including for incoming work and draft catch-up. Visibility follows
+that statement's snapshot: an in-flight insert that commits later is outside the manifest,
+even if its creation timestamp is older. Later arrivals do not extend it.
+Retry the same request with its original `mutation_id`; a distinct request for
+the same live snapshot coalesces into the open job. Every coalesced caller keeps
+its receipt after the job finishes. Each job accepts 10,000 distinct request IDs;
+retries with an existing receipt remain accepted at that limit.
+
+Discovery freezes at most 10,000 originals, interleaving recent feedback, successfully
+unmatched answers and a rotating diverse sample. Already-classified answers remain
+eligible for discovering secondary themes. Fewer than three eligible originals skip
+discovery because an automatic addition needs at least three distinct original supporters.
+The sample limit never limits classification: it still covers the entire frozen history.
+
+Discovery proposes additions without changing live labels or structure. Each proposal
+must have verifiable original evidence and pass a separate novelty and placement check
+against the complete live, staged and retired vocabulary. Uncertain overlaps are withheld.
+Later batches see earlier staged proposals, including their stable identities and parents.
+Only evidence positions, source hashes and source references are persisted; no copied
+answer text is stored in discovery evidence. Erasure removes dependent support and
+invalidates a proposal if fewer than three supporters remain.
+
+Workers checkpoint at most 32 originals per batch and release their fenced
+180-second dataset lease between batches. A restarted worker resumes saved
+progress. Originals get at most five attempts, including calls interrupted by a
+worker crash. The worker checks source hashes, question and translation inputs,
+the tree revision and vocabulary fingerprint, and the complete applied context
+before publication. Changes make the job `stale`.
+
+New topics and links become visible in one transaction only after every remaining input
+completes. All additions in a Refresh advance the curation revision once. Existing links stay in place. Failed, incomplete or unsupported jobs
+retain the published result and report their state; they never turn a provider
+failure into a successful unmatched answer. Erased originals cannot be restored
+by a late result and are included in the exclusion total.
+
+Run `hub-worker` with `TAXONOMY_SERVICE_URL` and `TAXONOMY_SERVICE_TOKEN` configured.
+A recovery sweep runs on startup and every minute, so an API restart cannot lose
+accepted work. `TAXONOMY_CLASSIFICATION_CONCURRENCY` defaults to `4` across datasets.
+
+## Start over drafts
+
+Start over is an organization-owner/manager workflow in the Formbricks app. Its lifecycle is not
+available through Formbricks' public API or MCP tools. The Hub operations below are trusted backend
+transport: the app checks the organization role, assigned dataset and Topic labeling entitlement
+before using the service API key.
+
+`POST /v1/taxonomy/drafts` accepts the live root `tree_id`, `expected_revision`, `tenant_id`, acting
+administrator's `actor_id` and a UUID `mutation_id`. It requires 200 eligible original answers,
+independently of embeddings, and freezes a fresh private tree and assignments. It starts with fresh
+curation and exclusions. The existing live tree continues to serve Topics, charts and ordinary API
+reads while generation runs. Concurrent requests for the same reviewed snapshot share one draft;
+retry the same mutation ID only with identical input.
+
+```json
+{
+  "tenant_id": "dataset-id",
+  "tree_id": "00000000-0000-4000-8000-000000000001",
+  "expected_revision": 7,
+  "actor_id": "organization-manager-id",
+  "mutation_id": "00000000-0000-4000-8000-000000000002"
+}
+```
+
+`GET /v1/taxonomy/drafts?tenant_id=dataset-id` recovers the latest undecided draft on the current live
+tree after navigation or from another administrator's browser. It includes failed or stale work so
+its status stays visible; applied and discarded drafts are excluded. No current draft returns `404`.
+This read remains available when compute is disabled and uses the same freshness and private-preview
+rules as the explicit draft read.
+
+`GET /v1/taxonomy/drafts/{draft_id}?tenant_id=dataset-id` returns draft metadata, current job progress,
+`requires_rebuild` and a nullable private `tree`. The preview is available when generation is ready;
+ordinary run history, tree, node counts and node-record endpoints hide unpublished draft IDs.
+A foreign dataset gets `404`. Live edits, a successfully applied Knowledge Graph change, or erased
+supporting originals hide an invalid ready preview and require a rebuild. Failed context delivery
+alone keeps the last complete context and does not block the draft. Later arrivals alone do not
+invalidate it.
+
+`POST /v1/taxonomy/drafts/{draft_id}/apply` accepts `tenant_id`, `actor_id` and a new `mutation_id`.
+It validates the reviewed live snapshot, then freezes a fresh finite cutoff and queues classification
+catch-up against the draft vocabulary. The response remains `applying`; live routing changes only
+when every remaining input completes. Assignments, routing, the published run marker, draft state
+and final job state commit together. Activation re-pends eligible originals outside the finite catch-up
+roster, including answers already acknowledged by incoming work on the old tree. Obsolete old-run
+workers cannot consume those replacement receipts. Answers after the cutoff remain outside catch-up.
+Live edits or applied-context changes during catch-up make the draft stale and retain the old tree.
+A failed context delivery does not invalidate it. Exhausted provider retries leave the live tree and
+the ready private draft available; an explicit Apply with a new mutation ID can retry catch-up.
+
+`POST /v1/taxonomy/drafts/{draft_id}/discard` accepts the same decision fields. It fences unfinished
+work and leaves the live tree intact, including when a provider result arrives late. An applied draft
+cannot be discarded. The app offers no rollback lifecycle.
+
+Review and Discard remain available if compute is temporarily disabled. Each operation accepts
+10,000 distinct mutation IDs per draft; known identical retries still work at that limit. Discard's
+limit is separate, so exhausting create or Apply request IDs cannot prevent the first Discard.
+Decision receipts retain the actor identity without copying answers or business context.
+
+Migration 046 adds tenant-owned draft metadata and receipts. Downgrade refuses while any draft or
+catch-up jobs remain, including completed jobs; draining workers does not remove these retained rows.
+It never deletes drafts automatically. Tenant purge cascades through both
+private generation and decision metadata. Recovery uses the existing durable worker and fenced
+leases rather than an in-memory app callback.
+
+## Large-tree retrieval
+
+When the compact tree exceeds the classifier's context window, the taxonomy service
+embeds redacted topic vocabulary and original-text chunks through Hub's internal
+`POST /internal/v1/taxonomy/classification-embeddings` endpoint. It uses the same
+deployment embedding provider/model and usage recorder as search. Requests require the
+internal service token and an existing running dataset/job/tree snapshot; public API
+keys cannot use this endpoint. There is no database transaction around provider work.
+
+Each request accepts at most 64 texts of 40,000 UTF-8 bytes, or one query text, with
+a 3 MiB body limit. The model and complete vector roster are returned together. The
+classifier retrieves candidates with their ancestors, then validates language-model
+evidence against the original text. Retrieval failure remains a processing failure.
+
+## Automatic incoming classification
+
+Automatic work requires an explicitly enabled dataset setting and an existing
+live tree. Enable it with `PATCH /v1/tenants/{tenant_id}/settings`:
+
+```json
+{ "taxonomy_automation_enabled": true }
+```
+
+The default is disabled. Setting it to `false` or `null` pauses automatic work
+and retains published topics and assignments. Unrelated PATCH operations preserve
+the setting; PUT replaces all settings, so include the switch in a full replacement.
+Manual Refresh remains available while automatic work is paused.
+
+Source writes record one durable, content-free receipt per original in the same
+transaction. A rollback leaves no work. Question or translation changes update the
+receipt, while unrelated enrichment writes do not cause recursive processing.
+The worker's recovery sweep freezes at most 32 pending source versions per dataset.
+After a dataset job finishes, its worker admits and schedules the next finite incoming
+batch for that dataset immediately. It does not scan other datasets or wait for the next
+minute-based sweep. A committed admission survives a queue-write failure; completion
+retries and the periodic recovery sweep both recover it without reclassifying finished work.
+Later arrivals remain pending for the next job. A completed Refresh also consumes
+only the source versions it covered, preventing duplicate automatic work.
+
+Pausing or editing a source while compute runs rejects the stale result. Enabling
+again or processing the newer source version resumes pending work. Transient provider outages
+preserve semantic attempts while spending the finite compute window. Exhausted invalid-output retries
+report failure; Resume retries unfinished live-tree work without repeating completed peers, or use Refresh
+for a new snapshot. Erasure removes the receipt and staged input atomically.
+Migration creates no historical automatic backlog; use Refresh for existing history
+before progressively enabling incoming work.
+
+The metadata-only scheduler inventories at most 500 datasets and 500 runnable jobs
+per sweep. Workers recheck the receiving dataset, automation policy and frozen
+tree/context/source revisions before accessing or publishing data.
+
+A dataset whose stored snapshot cannot be admitted is deferred independently;
+accepted jobs and other datasets still run. The retry retains its run and admission
+generation, so a delayed failure cannot add a cooldown after a newer successful
+admission. Migration 052 adds this private fence and must be applied before starting
+the updated API and worker processes. Admission retries wait one minute,
+then two, four and at most five minutes. Failed datasets rotate behind older
+unattempted work, so an invalid first page cannot monopolize the bounded sweep.
+The retry state is durable, contains identities and a safe failure category only,
+and is cleared after successful admission or erasure of its tree/configuration.
+Logs include the dataset and next retry time without source or provider error text.
+
+## Weekly topic additions
+
+The same automation switch enables weekly discovery for a live directory tree.
+The first update is due seven days after activation. The minute-based recovery
+sweep admits one finite discovery and full-history classification snapshot, then
+records its next due time seven days later. Concurrent schedulers cannot admit
+the same interval. An open Refresh or weekly job defers admission; incoming
+classification can continue between its batches.
+
+Weekly work uses the last complete applied business context, including empty
+context before the first successful delivery. A failed context delivery does not
+pause classification. Like Refresh, discovery preserves curation and existing
+assignments, checks retired meanings, and publishes supported topics and links
+together. A changed snapshot becomes stale and retries after one minute. Pausing
+before completion retains the due interval for re-enabling. Exhausted provider
+retries retain the published result and visible failure state; manual Refresh
+remains available.
+
+`GET /v1/taxonomy/weekly-additions?tenant_id=dataset-id` supplies the on-page notice.
+It returns `job_id`, `tree_id`, `completed_at`, `topics` (current visible IDs and
+names) and `next_after`. Pending, failed and stale work is excluded. Removed
+topics disappear and a replacement tree does not inherit an old notice. The
+default page size is 20, with `limit` from 1 to 100. Continue with both the
+returned `job_id` and `next_after` as `after`; `409` means reload the first page.
+No completed weekly job returns null publication metadata and an empty list.
+The response never includes answer text, proposal evidence or private staging.
+External notifications are not sent.
+
+## Processing limits and Resume
+
+[Processing windows](/guides/taxonomy-processing) bound compute admissions and active time. Unfinished
+work pauses visibly without partial publication. Explicit, actor-bound Resume retains completed
+checkpoints and the frozen cutoff; recovery and automation do not silently grant another allowance.
+
+### Durable source revisions
+
+Migration 050 separates each original's last source revision from its pending classification receipt.
+Acknowledgement can delete the receipt without changing source identity. A paused Refresh therefore
+survives incoming classification of identical content, while an edit followed by a return to the same
+content still invalidates its frozen snapshot. Source erasure cascades both forms of metadata; neither
+stores a copy of the answer. Existing feedback ingestion uses the same database trigger; acknowledging
+a receipt cannot erase the separate source revision.
+
+Durable jobs and pending receipts are new in this coordinated feature release; the supported main
+predecessor has neither. The backfill also supports test or development databases that already contain
+feature jobs. An identity already lost in such a database can still require fresh work; the migration
+does not invent a historical revision. Down refuses queued/running work and processing-budget pauses
+before dropping this metadata.
+
 ## Enabling
 
-Taxonomy is available where the **deployment has both embeddings and the taxonomy service configured**:
+Directory generation and durable classification require `TAXONOMY_SERVICE_URL` and
+`TAXONOMY_SERVICE_TOKEN` on the API and worker. The worker recovery sweep discovers admitted jobs
+on startup and every minute; admission does not rely on an in-memory API callback. Both leader-eligible
+River clients register the complete periodic list, while the core client executes taxonomy queues.
 
-- Embeddings must be on — set `EMBEDDING_PROVIDER` + `EMBEDDING_MODEL` (see [Environment Variables](/reference/environment-variables#embeddings)); records are embedded before they can be clustered.
-- The clustering service must be reachable — set `TAXONOMY_SERVICE_URL`, `TAXONOMY_SERVICE_TOKEN`, and `HUB_INTERNAL_API_TOKEN` (see [Environment Variables](/reference/environment-variables#taxonomy)).
-- `TAXONOMY_MIN_EMBEDDED_RECORDS` (default `20`) sets how many embedded records a scope needs before a run may start.
+Legacy field generation additionally needs `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL` and
+`HUB_INTERNAL_API_TOKEN`. Directory processing also needs these when large-tree retrieval invokes the
+internal embedding callback; they remain unnecessary for directory admission and small-tree compute.
+`TAXONOMY_MIN_EMBEDDED_RECORDS` (default `20`) applies to that legacy
+embedding-readiness check; it does not relax the 200-original threshold or gate directory generation.
+See [Environment Variables](/reference/environment-variables#taxonomy).
 
-With the service unconfigured, or embeddings off, the taxonomy endpoints report that the feature is unavailable.
+Legacy input, result, failure and heartbeat callbacks reject durable generation runs with `409`.
+Their progress belongs to the classification job's leases, checkpoints and bounded retries; the
+legacy stale-run reaper does not expire them. Migration 045 must be applied before admitting initial
+jobs. Migration 045 refuses downgrade while any initial jobs remain, including completed jobs.
+
+Migration 051 must be applied before writers publish per-original `incomplete` states.
+
+### Rollback preflight
+
+Stop admission and drain or explicitly retire unfinished work before considering a downgrade. Check
+retained kinds and unfinished states in the backed-up database:
+
+```sql
+SELECT kind, state, count(*)
+FROM taxonomy_classification_jobs
+WHERE kind IN ('initial', 'draft', 'draft_catchup')
+   OR state IN ('queued', 'running')
+   OR (state = 'incomplete' AND reason = 'processing_budget')
+GROUP BY kind, state;
+
+-- Migration 051 also retains explicit incomplete outcomes. Resolve them before downgrade.
+SELECT state, count(*) FROM taxonomy_record_processing WHERE state = 'incomplete' GROUP BY state;
+```
+
+A nonempty initial/draft result blocks migrations 045/046 even after the work completes. Use a forward
+fix to preserve published trees, plural assignments, provenance and decision receipts. Reverting past
+these migrations after feature use requires a separately reviewed offline conversion and a tested
+backup; automatically deleting retained jobs is not a supported downgrade procedure. Draining alone
+is sufficient only when no incompatible retained rows exist. This feature is a one-way data-model
+change after use, even though migration syntax has guarded Down sections.
 
 ## Next Steps
 
@@ -130,3 +499,19 @@ With the service unconfigured, or embeddings off, the taxonomy endpoints report 
 - [Self-Hosted Embeddings](/guides/hub-self-hosted-embeddings) - Configure the embeddings taxonomy builds on
 - [Environment Variables](/reference/environment-variables#taxonomy) - Configure the taxonomy service
 - [API Reference](/api) - Every taxonomy endpoint in detail
+
+
+### Context text measures
+
+Graph identity accepts up to 255 Unicode code points, independent of its UTF-8 byte length.
+Document IDs, names and descriptions use UTF-16 code units (100, 200 and 8000 respectively);
+an astral character uses two units. Content IDs are nonempty and globally unique within the
+document, names are nonblank, and every text value prohibits NUL. The complete canonical UTF-8
+JSON document must also fit the 262144-byte limit. These checks apply atomically before storage.
+
+
+The excluded-original count on the eligibility screen is a display count cached for up to 30 seconds
+per API process (at most 256 datasets). A cold read uses the excluded-original index. Generation and
+Refresh admissions always read fresh counts and membership; this display cache cannot authorize work
+or omit records from a job. During ingestion, the displayed exclusion total may briefly lag the next
+job's frozen totals.

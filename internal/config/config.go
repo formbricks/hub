@@ -16,11 +16,13 @@ import (
 	"github.com/joho/godotenv"
 	"golang.org/x/text/language"
 
+	"github.com/formbricks/hub/internal/models"
 	"github.com/formbricks/hub/pkg/database"
 )
 
 // Sentinel errors for configuration validation (err113).
 var (
+	ErrTaxonomyProcessingBudget        = errors.New("taxonomy processing windows require 1..100000 batches and 1..86400 active seconds")
 	ErrWebhookDeliveryMaxConcurrent    = errors.New("WEBHOOK_DELIVERY_MAX_CONCURRENT must be a positive integer")
 	ErrWebhookDeliveryMaxAttempts      = errors.New("WEBHOOK_DELIVERY_MAX_ATTEMPTS must be a positive integer")
 	ErrWebhookMaxFanOutPerEvent        = errors.New("WEBHOOK_MAX_FAN_OUT_PER_EVENT must be a positive integer")
@@ -307,11 +309,16 @@ type TenantSettingsCacheConfig struct {
 
 // TaxonomyConfig holds Hub-to-taxonomy service settings.
 type TaxonomyConfig struct {
-	ServiceURL             string `env:"TAXONOMY_SERVICE_URL"`
-	ServiceToken           string `env:"TAXONOMY_SERVICE_TOKEN"`
-	HubInternalAPIToken    string `env:"HUB_INTERNAL_API_TOKEN"`
-	EmbeddingModel         string `env:"TAXONOMY_EMBEDDING_MODEL"`
-	MinimumEmbeddedRecords int    `env:"TAXONOMY_MIN_EMBEDDED_RECORDS" env-default:"20"`
+	OrganizationPolicyURL      string `env:"TAXONOMY_ORGANIZATION_POLICY_URL"`
+	OrganizationPolicyToken    string `env:"TAXONOMY_ORGANIZATION_POLICY_TOKEN"`
+	ProcessingMaxBatches       int64  `env:"TAXONOMY_PROCESSING_MAX_BATCHES"        env-default:"1000"`
+	ProcessingMaxActiveSeconds int64  `env:"TAXONOMY_PROCESSING_MAX_ACTIVE_SECONDS" env-default:"1800"`
+	ClassificationConcurrency  int    `env:"TAXONOMY_CLASSIFICATION_CONCURRENCY"    env-default:"4"`
+	ServiceURL                 string `env:"TAXONOMY_SERVICE_URL"`
+	ServiceToken               string `env:"TAXONOMY_SERVICE_TOKEN"`
+	HubInternalAPIToken        string `env:"HUB_INTERNAL_API_TOKEN"`
+	EmbeddingModel             string `env:"TAXONOMY_EMBEDDING_MODEL"`
+	MinimumEmbeddedRecords     int    `env:"TAXONOMY_MIN_EMBEDDED_RECORDS"          env-default:"20"`
 	// StuckRunTimeout is the maximum time a pending/running run may go without its updated_at being
 	// bumped (via the internal heartbeat endpoint) before the reaper force-fails it. Keep the default
 	// compatible with taxonomy images that do not heartbeat through terminal callbacks; operators may
@@ -320,6 +327,14 @@ type TaxonomyConfig struct {
 	StuckRunTimeout DurationSec `env:"TAXONOMY_STUCK_RUN_TIMEOUT_SECONDS" env-default:"1800"`
 	// ReaperInterval is how often the reaper sweeps for stuck runs.
 	ReaperInterval DurationSec `env:"TAXONOMY_REAPER_INTERVAL_SECONDS" env-default:"60"`
+}
+
+// ProcessingLimits supplies the same trusted policy to API admission and worker admission.
+func (cfg TaxonomyConfig) ProcessingLimits() models.TaxonomyProcessingLimits {
+	return models.TaxonomyProcessingLimits{
+		MaxComputeBatches:       cfg.ProcessingMaxBatches,
+		MaxActiveComputeSeconds: cfg.ProcessingMaxActiveSeconds,
+	}
 }
 
 // TenantDataConfig holds tenant data purge settings.
@@ -644,6 +659,19 @@ func applyDefaults(cfg *Config) {
 		cfg.TenantSettingsCache.TTL = DurationSec(time.Duration(defaultTenantSettingsCacheTTLSec) * time.Second)
 	}
 
+	if _, set := os.LookupEnv("TAXONOMY_PROCESSING_MAX_BATCHES"); !set {
+		cfg.Taxonomy.ProcessingMaxBatches = models.TaxonomyDefaultComputeBatches
+	}
+
+	if _, set := os.LookupEnv("TAXONOMY_PROCESSING_MAX_ACTIVE_SECONDS"); !set {
+		cfg.Taxonomy.ProcessingMaxActiveSeconds = models.TaxonomyDefaultActiveComputeSeconds
+	}
+
+	const defaultTaxonomyClassificationConcurrency = 4
+	if cfg.Taxonomy.ClassificationConcurrency <= 0 {
+		cfg.Taxonomy.ClassificationConcurrency = defaultTaxonomyClassificationConcurrency
+	}
+
 	if cfg.Taxonomy.MinimumEmbeddedRecords <= 0 {
 		cfg.Taxonomy.MinimumEmbeddedRecords = 20
 	}
@@ -655,6 +683,11 @@ func applyDefaults(cfg *Config) {
 }
 
 func validate(cfg *Config) error {
+	if cfg.Taxonomy.ProcessingMaxBatches < 1 || cfg.Taxonomy.ProcessingMaxBatches > models.TaxonomyMaximumComputeBatches ||
+		cfg.Taxonomy.ProcessingMaxActiveSeconds < 1 || cfg.Taxonomy.ProcessingMaxActiveSeconds > models.TaxonomyMaximumActiveComputeSeconds {
+		return ErrTaxonomyProcessingBudget
+	}
+
 	if cfg.Webhook.DeliveryMaxConcurrent <= 0 {
 		return ErrWebhookDeliveryMaxConcurrent
 	}

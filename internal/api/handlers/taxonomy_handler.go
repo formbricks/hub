@@ -14,7 +14,18 @@ import (
 )
 
 // TaxonomyService is the application service used by taxonomy HTTP handlers.
-type TaxonomyService interface {
+type TaxonomyService interface { //nolint:interfacebloat // handlers share one cohesive taxonomy application boundary.
+	GetAppliedContext(ctx context.Context, tenantID string) (*models.TaxonomyAppliedContext, error)
+	ApplyContext(ctx context.Context, input models.ApplyTaxonomyContextRequest) (*models.TaxonomyAppliedContext, error)
+	RemoveTopic(ctx context.Context, topicID uuid.UUID, req models.RemoveTaxonomyTopicRequest) (*models.TaxonomyTopicMutationResponse, error)
+	GetFeedbackRecordTopicAssignments(
+		ctx context.Context, recordID uuid.UUID, tenantID string,
+	) (*models.FeedbackRecordTopicAssignmentsResponse, error)
+	MergeTopic(ctx context.Context, topicID uuid.UUID, req models.MergeTaxonomyTopicRequest) (*models.TaxonomyTopicMutationResponse, error)
+	MoveTopic(ctx context.Context, topicID uuid.UUID, req models.MoveTaxonomyTopicRequest) (*models.TaxonomyTopicMutationResponse, error)
+	AddTopic(ctx context.Context, req models.AddTaxonomyTopicRequest) (*models.TaxonomyTopicMutationResponse, error)
+	RenameTopic(ctx context.Context, nodeID uuid.UUID, req models.RenameTaxonomyTopicRequest) (*models.TaxonomyTopicMutationResponse, error)
+	GetTopics(ctx context.Context, tenantID string) (*models.TaxonomyTopicsResponse, error)
 	ListFieldOptions(ctx context.Context, tenantID string) (*models.TaxonomyFieldsResponse, error)
 	StartManualRun(ctx context.Context, req models.CreateTaxonomyRunRequest) (*models.CreateTaxonomyRunResponse, error)
 	ListRuns(ctx context.Context, filters models.ListTaxonomyRunsFilters) (*models.ListTaxonomyRunsResponse, error)
@@ -46,16 +57,26 @@ type FeedbackRecordTaxonomyService interface {
 type TaxonomyHandler struct {
 	service        TaxonomyService
 	recordTaxonomy FeedbackRecordTaxonomyService
+	jobs           TaxonomyJobService
+	drafts         TaxonomyDraftService
 }
 
-// NewTaxonomyHandler creates a public taxonomy handler.
-func NewTaxonomyHandler(service TaxonomyService, recordTaxonomy ...FeedbackRecordTaxonomyService) *TaxonomyHandler {
-	handler := &TaxonomyHandler{service: service}
-	if len(recordTaxonomy) > 0 {
-		handler.recordTaxonomy = recordTaxonomy[0]
-	}
+// TaxonomyHandlerDependencies names the services each public taxonomy surface consumes.
+type TaxonomyHandlerDependencies struct {
+	Service        TaxonomyService
+	RecordTaxonomy FeedbackRecordTaxonomyService
+	Jobs           TaxonomyJobService
+	Drafts         TaxonomyDraftService
+}
 
-	return handler
+// NewTaxonomyHandler creates a public taxonomy handler with explicit dependencies.
+func NewTaxonomyHandler(dependencies TaxonomyHandlerDependencies) *TaxonomyHandler {
+	return &TaxonomyHandler{
+		service:        dependencies.Service,
+		recordTaxonomy: dependencies.RecordTaxonomy,
+		jobs:           dependencies.Jobs,
+		drafts:         dependencies.Drafts,
+	}
 }
 
 // ListFields returns taxonomy-capable feedback fields.
@@ -371,7 +392,11 @@ func respondTaxonomyError(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 
-	if errors.Is(err, service.ErrTaxonomyServiceNotConfigured) || errors.Is(err, service.ErrTaxonomyServiceStartFailed) {
+	if errors.Is(err, service.ErrTaxonomyOrganizationAIPaused) ||
+		errors.Is(err,
+			service.ErrTaxonomyServiceNotConfigured) ||
+		errors.Is(err,
+			service.ErrTaxonomyServiceStartFailed) {
 		response.RespondServiceUnavailable(w, r, "Taxonomy service is not available.")
 
 		return

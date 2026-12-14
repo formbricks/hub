@@ -131,8 +131,8 @@ func TestTenantDataRepository_DeleteByTenant(t *testing.T) {
 			t.Fatal("deferred rollback was not called")
 		}
 
-		if len(transaction.queries) != 14 {
-			t.Fatalf("queries = %d, want 14 (3 lock statements + 11 deletes)", len(transaction.queries))
+		if len(transaction.queries) != 16 {
+			t.Fatalf("queries = %d, want 16 (3 locks, 12 deletes and one erasure fence)", len(transaction.queries))
 		}
 
 		assertQueryContains(t, transaction.queries[0], "set_config('lock_timeout', $1, true)")
@@ -249,8 +249,8 @@ func TestDeleteTenantDataInTx(t *testing.T) {
 
 		assertTenantDeleteCounts(t, counts)
 
-		if len(exec.queries) != 11 {
-			t.Fatalf("queries = %d, want 11", len(exec.queries))
+		if len(exec.queries) != 13 {
+			t.Fatalf("queries = %d, want 13", len(exec.queries))
 		}
 
 		// Children before parents, with taxonomy_runs deleted after the
@@ -267,6 +267,8 @@ func TestDeleteTenantDataInTx(t *testing.T) {
 		assertQueryContains(t, exec.queries[8], "DELETE FROM feedback_records")
 		assertQueryContains(t, exec.queries[9], "DELETE FROM webhooks")
 		assertQueryContains(t, exec.queries[10], "DELETE FROM tenant_settings")
+		assertQueryContains(t, exec.queries[11], "INSERT INTO taxonomy_context_erasure_fences")
+		assertQueryContains(t, exec.queries[12], "DELETE FROM taxonomy_applied_contexts")
 
 		// taxonomy_nodes and taxonomy_clusters have no tenant_id column, so they
 		// must be scoped through their run via a taxonomy_runs subquery.
@@ -363,7 +365,7 @@ func TestDeleteTenantDataInTx(t *testing.T) {
 	})
 
 	t.Run("stops after tenant settings delete error", func(t *testing.T) {
-		// tenant_settings is the eleventh (final) delete.
+		// A settings failure stops before the new context erasure fence and content delete.
 		exec := &fakeTenantDataExecutor{tags: tenantDeleteTags(), errAtQuery: 11}
 
 		counts, err := deleteTenantDataInTx(context.Background(), exec, "org-123")

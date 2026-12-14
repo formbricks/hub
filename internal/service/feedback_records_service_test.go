@@ -84,6 +84,14 @@ func (m *mockFeedbackRecordsRepo) GetByID(_ context.Context, _ uuid.UUID) (*mode
 	return m.record, nil
 }
 
+func (m *mockFeedbackRecordsRepo) GetByIDForTenant(_ context.Context, _ uuid.UUID, tenantID string) (*models.FeedbackRecord, error) {
+	if m.record == nil || m.record.TenantID != tenantID {
+		return nil, huberrors.NewNotFoundError("feedback_record", "not found")
+	}
+
+	return m.record, nil
+}
+
 func (m *mockFeedbackRecordsRepo) List(
 	_ context.Context, filters *models.ListFeedbackRecordsFilters,
 ) ([]models.FeedbackRecord, bool, error) {
@@ -532,39 +540,8 @@ func TestFeedbackRecordsService_SetTranslation_RequiresLangKey(t *testing.T) {
 	}
 }
 
-func TestFeedbackRecordsService_SetTranslation_EnqueuesTaxonomyEmbedding(t *testing.T) {
-	inserter := &mockEmbeddingInserter{}
-	svc := NewFeedbackRecordsService(&mockFeedbackRecordsRepo{}, nil, "", nil, nil, "", 0, "")
-	svc.SetEmbeddingEnqueuer(NewEmbeddingEnqueuer(inserter,
-		NewEmbeddingJobBuilder("raw-model", "embeddings", 3, "", 0, nil),
-		NewEmbeddingJobBuilderForInputKind("taxonomy:embedding-model:translated-v1", "embeddings", 3, "", 0, nil,
-			models.EmbeddingInputKindTaxonomyTranslated),
-	))
-
-	recordID := uuid.New()
-
-	translated := "Hello"
-	if err := svc.SetTranslation(context.Background(), recordID, &translated, "en-US", nil); err != nil {
-		t.Fatalf("SetTranslation() error = %v", err)
-	}
-
-	if len(inserter.insertCalls) != 1 {
-		t.Fatalf("insert calls = %d, want 1", len(inserter.insertCalls))
-	}
-
-	got := inserter.insertCalls[0]
-	if got.args.FeedbackRecordID != recordID {
-		t.Fatalf("FeedbackRecordID = %s, want %s", got.args.FeedbackRecordID, recordID)
-	}
-
-	if got.args.Model != "taxonomy:embedding-model:translated-v1" {
-		t.Fatalf("Model = %q, want taxonomy model", got.args.Model)
-	}
-
-	if got.args.InputKind != models.EmbeddingInputKindTaxonomyTranslated {
-		t.Fatalf("InputKind = %q, want taxonomy_translated", got.args.InputKind)
-	}
-}
+// Translation enqueue persistence and tenant propagation are exercised against real Postgres
+// in tests/embedding_transactional_enqueue_test.go; a nil transaction cannot model that boundary.
 
 func TestFeedbackRecordsService_SetSentiment_Persists(t *testing.T) {
 	repo := &mockFeedbackRecordsRepo{}

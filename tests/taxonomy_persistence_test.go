@@ -18,15 +18,24 @@ import (
 )
 
 // cleanupTaxonomyTenant removes all taxonomy runs (cascading their artifacts) and feedback
-// records for a tenant once the test finishes, keeping the shared test database tidy. It
-// reuses the caller's context (the test bodies use context.Background(), which is never
-// canceled) so the cleanup still runs after the test returns.
+// records for a tenant once the test finishes. Go cancels t.Context before cleanup callbacks, so
+// detach cancellation and give cleanup its own deadline. Attempt both tables and report failures.
 func cleanupTaxonomyTenant(ctx context.Context, t *testing.T, db *pgxpool.Pool, tenantID string) {
 	t.Helper()
 
 	t.Cleanup(func() {
-		_, _ = db.Exec(ctx, `DELETE FROM taxonomy_runs WHERE tenant_id = $1`, tenantID)
-		_, _ = db.Exec(ctx, `DELETE FROM feedback_records WHERE tenant_id = $1`, tenantID)
+		for _, table := range []string{"taxonomy_runs", "feedback_records"} {
+			// Give each deletion its own bound: a slow run cascade must not leave
+			// an already-expired context for the original-feedback cleanup.
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			_, err := db.Exec(cleanupCtx, "DELETE FROM "+table+" WHERE tenant_id=$1", tenantID)
+
+			cancel()
+
+			if err != nil {
+				t.Errorf("clean up taxonomy fixture %s: %v", table, err)
+			}
+		}
 	})
 }
 

@@ -14,6 +14,8 @@ import (
 // Each optional group is gated on its client: leave a client nil and neither its worker nor its
 // queue is registered.
 type RiverDeps struct {
+	TaxonomyBatchProcessor TaxonomyBatchProcessor
+	TaxonomyJobDispatcher  TaxonomyJobDispatcher
 	// Webhook worker
 	WebhooksRepo       webhookDispatchRepo
 	WebhookSender      service.WebhookSender
@@ -21,11 +23,12 @@ type RiverDeps struct {
 	WebhookMetrics     observability.WebhookMetrics
 
 	// Embedding worker (optional; if EmbeddingClient is nil, embedding worker is not registered)
-	EmbeddingService   feedbackEmbeddingService
-	EmbeddingClient    service.EmbeddingClient
-	EmbeddingDocPrefix string
-	EmbeddingMetrics   observability.EmbeddingMetrics
-	EmbeddingPreflight *service.EmbeddingPreflight
+	EmbeddingService           feedbackEmbeddingService
+	EmbeddingClient            service.EmbeddingClient
+	EmbeddingDocPrefix         string
+	EmbeddingMetrics           observability.EmbeddingMetrics
+	EmbeddingPreflight         *service.EmbeddingPreflight
+	TaxonomyOrganizationPolicy service.TaxonomyOrganizationPolicy
 	// EmbeddingReconcileSweeper is non-nil only when automatic embedding repair is enabled.
 	EmbeddingReconcileSweeper EmbeddingReconcileSweeper
 
@@ -117,6 +120,14 @@ func NewRiverWorkersAndQueues(
 		service.FeedbackRecordsPurgeQueueName: {MaxWorkers: feedbackRecordsPurgeMaxWorkers},
 	}
 
+	if deps.TaxonomyBatchProcessor != nil && deps.TaxonomyJobDispatcher != nil {
+		river.AddWorker(workers, NewTaxonomyClassificationWorker(deps.TaxonomyBatchProcessor, deps.TaxonomyJobDispatcher))
+		river.AddWorker(workers, NewTaxonomyDispatchWorker(deps.TaxonomyJobDispatcher))
+
+		queues[service.TaxonomyClassificationQueueName] = river.QueueConfig{MaxWorkers: max(1, cfg.Taxonomy.ClassificationConcurrency)}
+		queues[service.TaxonomyDispatchQueueName] = river.QueueConfig{MaxWorkers: 1}
+	}
+
 	if deps.EmbeddingClient != nil {
 		embeddingWorker := NewFeedbackEmbeddingWorkerWithOptions(
 			deps.EmbeddingService,
@@ -130,6 +141,7 @@ func NewRiverWorkersAndQueues(
 			deps.TrimmedMetrics,
 		)
 		embeddingWorker.SetPreflight(deps.EmbeddingPreflight, cfg.Embedding.PreflightSnooze.Duration())
+		embeddingWorker.SetTaxonomyOrganizationPolicy(deps.TaxonomyOrganizationPolicy)
 		river.AddWorker(workers, embeddingWorker)
 
 		queues[service.EmbeddingsQueueName] = river.QueueConfig{MaxWorkers: maxEmbedding}

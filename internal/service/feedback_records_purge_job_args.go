@@ -3,6 +3,8 @@ package service
 import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
+
+	"github.com/formbricks/hub/internal/jobqueue"
 )
 
 const (
@@ -61,13 +63,7 @@ func feedbackRecordsPurgeUniqueStates() []rivertype.JobState { return InFlightUn
 // later enqueue is skipped as a duplicate. Omit `retryable` and a job waiting out its backoff is
 // enqueued a second time, doubling the work for something already being handled.
 func InFlightUniqueStates() []rivertype.JobState {
-	return []rivertype.JobState{
-		rivertype.JobStateAvailable,
-		rivertype.JobStatePending,
-		rivertype.JobStateRetryable,
-		rivertype.JobStateRunning,
-		rivertype.JobStateScheduled,
-	}
+	return jobqueue.InFlightStates()
 }
 
 // Kind returns the River job kind.

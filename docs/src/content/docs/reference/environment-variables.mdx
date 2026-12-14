@@ -204,19 +204,19 @@ appear in `hub_enrichment_failed_records`, which counts taxonomy embedding failu
 
 ### Translation
 
-| Variable                            | Default | Description                                                                                                                                            |
-| ----------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `TRANSLATION_PROVIDER`              | -       | Translation provider (`openai`, `google`, or `google-gemini`; legacy `google-vertex` maps to `google-gemini`). Set with `TRANSLATION_MODEL` to enable. |
-| `TRANSLATION_PROVIDER_API_KEY`      | -       | API key for `openai` / `google`.                                                                                                                       |
-| `TRANSLATION_MODEL`                 | -       | Translation model name.                                                                                                                                |
-| `TRANSLATION_BASE_URL`              | -       | OpenAI-compatible base URL; honored only with `openai`.                                                                                                |
-| `TRANSLATION_DEFAULT_LANGUAGE`      | -       | Fallback target language (BCP-47, e.g. `en-US`) for tenants with no `target_language`. Empty makes translation per-tenant opt-in.                      |
-| `TRANSLATION_MAX_CONCURRENT`        | `5`     | Max concurrent translation jobs.                                                                                                                       |
-| `TRANSLATION_RECONCILE_MAX_CONCURRENT` | `2`  | Max concurrent translation jobs on the reconcile lane (see [Reconciliation](#reconciliation)).                                                          |
-| `TRANSLATION_MAX_ATTEMPTS`          | `3`     | Max translation attempts.                                                                                                                              |
-| `TRANSLATION_MAX_INPUT_BYTES`       | `24000` | Max bytes of a record sent to the translation provider. Over it the record is skipped — not trimmed, since a partial translation stored as complete is wrong — and marked as a terminal failure, without calling the provider. An edit that brings the text back under the cap re-runs it; **raising this value does not clear markers already written** (a tenant clears them with the retry endpoint). `0` disables the cap. |
-| `TRANSLATION_GOOGLE_CLOUD_PROJECT`  | -       | Google Cloud project (for `google-gemini`).                                                                                                            |
-| `TRANSLATION_GOOGLE_CLOUD_LOCATION` | -       | Google Cloud location (for `google-gemini`).                                                                                                           |
+| Variable                               | Default | Description                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| -------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `TRANSLATION_PROVIDER`                 | -       | Translation provider (`openai`, `google`, or `google-gemini`; legacy `google-vertex` maps to `google-gemini`). Set with `TRANSLATION_MODEL` to enable.                                                                                                                                                                                                                                                                         |
+| `TRANSLATION_PROVIDER_API_KEY`         | -       | API key for `openai` / `google`.                                                                                                                                                                                                                                                                                                                                                                                               |
+| `TRANSLATION_MODEL`                    | -       | Translation model name.                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `TRANSLATION_BASE_URL`                 | -       | OpenAI-compatible base URL; honored only with `openai`.                                                                                                                                                                                                                                                                                                                                                                        |
+| `TRANSLATION_DEFAULT_LANGUAGE`         | -       | Fallback target language (BCP-47, e.g. `en-US`) for tenants with no `target_language`. Empty makes translation per-tenant opt-in.                                                                                                                                                                                                                                                                                              |
+| `TRANSLATION_MAX_CONCURRENT`           | `5`     | Max concurrent translation jobs.                                                                                                                                                                                                                                                                                                                                                                                               |
+| `TRANSLATION_RECONCILE_MAX_CONCURRENT` | `2`     | Max concurrent translation jobs on the reconcile lane (see [Reconciliation](#reconciliation)).                                                                                                                                                                                                                                                                                                                                 |
+| `TRANSLATION_MAX_ATTEMPTS`             | `3`     | Max translation attempts.                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `TRANSLATION_MAX_INPUT_BYTES`          | `24000` | Max bytes of a record sent to the translation provider. Over it the record is skipped — not trimmed, since a partial translation stored as complete is wrong — and marked as a terminal failure, without calling the provider. An edit that brings the text back under the cap re-runs it; **raising this value does not clear markers already written** (a tenant clears them with the retry endpoint). `0` disables the cap. |
+| `TRANSLATION_GOOGLE_CLOUD_PROJECT`     | -       | Google Cloud project (for `google-gemini`).                                                                                                                                                                                                                                                                                                                                                                                    |
+| `TRANSLATION_GOOGLE_CLOUD_LOCATION`    | -       | Google Cloud location (for `google-gemini`).                                                                                                                                                                                                                                                                                                                                                                                   |
 
 Each record is translated into its tenant's `target_language` (set via the tenant
 settings API); `TRANSLATION_DEFAULT_LANGUAGE` supplies the target for tenants that
@@ -224,33 +224,33 @@ have not set one.
 
 ### Sentiment
 
-| Variable                          | Default | Description                                                                                        |
-| --------------------------------- | ------- | -------------------------------------------------------------------------------------------------- |
-| `SENTIMENT_PROVIDER`              | -       | Sentiment provider (`openai`, `google`, or `google-gemini`). Set with `SENTIMENT_MODEL` to enable. |
-| `SENTIMENT_PROVIDER_API_KEY`      | -       | API key for `openai` / `google`.                                                                   |
-| `SENTIMENT_MODEL`                 | -       | Sentiment model name.                                                                              |
-| `SENTIMENT_BASE_URL`              | -       | OpenAI-compatible base URL; honored only with `openai`.                                            |
-| `SENTIMENT_MAX_CONCURRENT`        | `5`     | Max concurrent sentiment jobs.                                                                     |
-| `SENTIMENT_RECONCILE_MAX_CONCURRENT` | `2`  | Max concurrent sentiment jobs on the reconcile lane (see [Reconciliation](#reconciliation)).        |
-| `SENTIMENT_MAX_ATTEMPTS`          | `3`     | Max sentiment attempts.                                                                            |
-| `SENTIMENT_MAX_INPUT_BYTES`       | `24000` | Max bytes of a record sent to the sentiment provider; over it the input is trimmed to its first N bytes. `0` disables the cap. |
-| `SENTIMENT_GOOGLE_CLOUD_PROJECT`  | -       | Google Cloud project (for `google-gemini`).                                                        |
-| `SENTIMENT_GOOGLE_CLOUD_LOCATION` | -       | Google Cloud location (for `google-gemini`).                                                       |
+| Variable                             | Default | Description                                                                                                                    |
+| ------------------------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `SENTIMENT_PROVIDER`                 | -       | Sentiment provider (`openai`, `google`, or `google-gemini`). Set with `SENTIMENT_MODEL` to enable.                             |
+| `SENTIMENT_PROVIDER_API_KEY`         | -       | API key for `openai` / `google`.                                                                                               |
+| `SENTIMENT_MODEL`                    | -       | Sentiment model name.                                                                                                          |
+| `SENTIMENT_BASE_URL`                 | -       | OpenAI-compatible base URL; honored only with `openai`.                                                                        |
+| `SENTIMENT_MAX_CONCURRENT`           | `5`     | Max concurrent sentiment jobs.                                                                                                 |
+| `SENTIMENT_RECONCILE_MAX_CONCURRENT` | `2`     | Max concurrent sentiment jobs on the reconcile lane (see [Reconciliation](#reconciliation)).                                   |
+| `SENTIMENT_MAX_ATTEMPTS`             | `3`     | Max sentiment attempts.                                                                                                        |
+| `SENTIMENT_MAX_INPUT_BYTES`          | `24000` | Max bytes of a record sent to the sentiment provider; over it the input is trimmed to its first N bytes. `0` disables the cap. |
+| `SENTIMENT_GOOGLE_CLOUD_PROJECT`     | -       | Google Cloud project (for `google-gemini`).                                                                                    |
+| `SENTIMENT_GOOGLE_CLOUD_LOCATION`    | -       | Google Cloud location (for `google-gemini`).                                                                                   |
 
 ### Emotions
 
-| Variable                         | Default | Description                                                                                     |
-| -------------------------------- | ------- | ----------------------------------------------------------------------------------------------- |
-| `EMOTIONS_PROVIDER`              | -       | Emotion provider (`openai`, `google`, or `google-gemini`). Set with `EMOTIONS_MODEL` to enable. |
-| `EMOTIONS_PROVIDER_API_KEY`      | -       | API key for `openai` / `google`.                                                                |
-| `EMOTIONS_MODEL`                 | -       | Emotion model name.                                                                             |
-| `EMOTIONS_BASE_URL`              | -       | OpenAI-compatible base URL; honored only with `openai`.                                         |
-| `EMOTIONS_MAX_CONCURRENT`        | `5`     | Max concurrent emotion jobs.                                                                    |
-| `EMOTIONS_RECONCILE_MAX_CONCURRENT` | `2`  | Max concurrent emotion jobs on the reconcile lane (see [Reconciliation](#reconciliation)).       |
-| `EMOTIONS_MAX_ATTEMPTS`          | `3`     | Max emotion attempts.                                                                           |
-| `EMOTIONS_MAX_INPUT_BYTES`       | `24000` | Max bytes of a record sent to the emotion provider; over it the input is trimmed to its first N bytes. `0` disables the cap. |
-| `EMOTIONS_GOOGLE_CLOUD_PROJECT`  | -       | Google Cloud project (for `google-gemini`).                                                     |
-| `EMOTIONS_GOOGLE_CLOUD_LOCATION` | -       | Google Cloud location (for `google-gemini`).                                                    |
+| Variable                            | Default | Description                                                                                                                  |
+| ----------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `EMOTIONS_PROVIDER`                 | -       | Emotion provider (`openai`, `google`, or `google-gemini`). Set with `EMOTIONS_MODEL` to enable.                              |
+| `EMOTIONS_PROVIDER_API_KEY`         | -       | API key for `openai` / `google`.                                                                                             |
+| `EMOTIONS_MODEL`                    | -       | Emotion model name.                                                                                                          |
+| `EMOTIONS_BASE_URL`                 | -       | OpenAI-compatible base URL; honored only with `openai`.                                                                      |
+| `EMOTIONS_MAX_CONCURRENT`           | `5`     | Max concurrent emotion jobs.                                                                                                 |
+| `EMOTIONS_RECONCILE_MAX_CONCURRENT` | `2`     | Max concurrent emotion jobs on the reconcile lane (see [Reconciliation](#reconciliation)).                                   |
+| `EMOTIONS_MAX_ATTEMPTS`             | `3`     | Max emotion attempts.                                                                                                        |
+| `EMOTIONS_MAX_INPUT_BYTES`          | `24000` | Max bytes of a record sent to the emotion provider; over it the input is trimmed to its first N bytes. `0` disables the cap. |
+| `EMOTIONS_GOOGLE_CLOUD_PROJECT`     | -       | Google Cloud project (for `google-gemini`).                                                                                  |
+| `EMOTIONS_GOOGLE_CLOUD_LOCATION`    | -       | Google Cloud location (for `google-gemini`).                                                                                 |
 
 Sentiment and emotions additionally honor per-directory switches (`sentiment_enabled`,
 `emotions_enabled`) set through the [tenant settings API](/core-concepts/tenant-settings);
@@ -269,15 +269,15 @@ It runs on `hub-worker`, on River's elected leader, so a deployment with several
 once between them rather than once each. Disabling it does not affect the event path — it only
 stops coverage from healing itself.
 
-| Variable                                | Default | Description                                                                                                       |
-| --------------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------- |
-| `ENRICHMENT_RECONCILE_ENABLED`          | `true`  | Master switch for the periodic sweep. **Set it identically on hub-api and hub-worker** — see below.               |
-| `ENRICHMENT_RECONCILE_INTERVAL_SECONDS` | `300`   | How often the sweep runs.                                                                                         |
+| Variable                                | Default | Description                                                                                                        |
+| --------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------ |
+| `ENRICHMENT_RECONCILE_ENABLED`          | `true`  | Master switch for the periodic sweep. **Set it identically on hub-api and hub-worker** — see below.                |
+| `ENRICHMENT_RECONCILE_INTERVAL_SECONDS` | `300`   | How often the sweep runs.                                                                                          |
 | `ENRICHMENT_RECONCILE_TARGET_DEPTH`     | `1000`  | Per-queue top-up target: each tick adds only enough to bring a reconcile queue to this depth. Clamped to `100000`. |
 
 Reconciled work runs on its own `*_reconcile` queue per enrichment, with its own worker budget
 (`*_RECONCILE_MAX_CONCURRENT` above), so draining a large backlog cannot crowd out a record
-submitted a moment ago. Topping up *to* a depth rather than enqueueing *at* a rate makes the sweep
+submitted a moment ago. Topping up _to_ a depth rather than enqueueing _at_ a rate makes the sweep
 self-regulating — a tick can only add what the workers have already drained — so the job table
 stays bounded whether the backlog is a thousand records or millions.
 
@@ -303,15 +303,21 @@ what makes the next sweep spend money on records already known to fail.
 
 ## Taxonomy
 
-[Taxonomy](/core-concepts/taxonomy) clusters embedded feedback into a tree of topics via a
-standalone service. It requires embeddings (see [Embeddings](#embeddings)) to be configured.
+[Taxonomy](/core-concepts/taxonomy) discovers topics and classifies eligible original answers through a
+standalone compute service. Directory generation requires 200 eligible originals independently of
+embeddings; legacy field generation still requires [Embeddings](#embeddings).
 
-| Variable                        | Default | Description                                                                                                            |
-| ------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `TAXONOMY_SERVICE_URL`          | -       | Absolute `http(s)` URL Hub calls to run clustering. Unset disables taxonomy.                                           |
-| `TAXONOMY_SERVICE_TOKEN`        | -       | Bearer token Hub sends to the taxonomy service.                                                                        |
-| `HUB_INTERNAL_API_TOKEN`        | -       | Token the taxonomy service presents to call Hub's internal callback endpoints. Required to enable the internal routes. |
-| `TAXONOMY_MIN_EMBEDDED_RECORDS` | `20`    | Minimum embedded records a scope needs before a run may start.                                                         |
+| Variable                                 | Default | Description                                                                                                                              |
+| ---------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `TAXONOMY_SERVICE_URL`                   | -       | Absolute `http(s)` URL Hub calls to run clustering. Unset disables taxonomy.                                                             |
+| `TAXONOMY_ORGANIZATION_POLICY_URL` | - | Required with Taxonomy on both API and worker: current Formbricks organization opt-in endpoint. Public callbacks require HTTPS; HTTP is allowed only for private/loopback addresses or internal Kubernetes service names. |
+| `TAXONOMY_ORGANIZATION_POLICY_TOKEN` | - | Dedicated callback token shared with Formbricks. Missing policy pauses processing; it never falls back to enabled. |
+| `TAXONOMY_SERVICE_TOKEN`                 | -       | Bearer token Hub sends to the taxonomy service.                                                                                          |
+| `TAXONOMY_CLASSIFICATION_CONCURRENCY`    | `4`     | Maximum concurrent background classification batches across datasets; each dataset has one fenced lease.                                 |
+| `TAXONOMY_PROCESSING_MAX_BATCHES`        | `1000`  | Nonempty compute admissions per explicit window, 1–100000; API and worker must agree.                                                    |
+| `TAXONOMY_PROCESSING_MAX_ACTIVE_SECONDS` | `1800`  | Active compute seconds per window, 1–86400; invalid explicit values fail startup. See [processing windows](/guides/taxonomy-processing). |
+| `HUB_INTERNAL_API_TOKEN`                 | -       | Token the taxonomy service presents to call Hub's internal callback endpoints. Required to enable the internal routes.                   |
+| `TAXONOMY_MIN_EMBEDDED_RECORDS`          | `20`    | Minimum embedded records for legacy field generation; directory threshold remains 200 eligible originals.                                |
 
 ## Tenant Settings Cache
 

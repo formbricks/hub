@@ -115,7 +115,7 @@ func TestHandlersRefuseCaseVariantTenant(t *testing.T) {
 				`"actor_id":"a","TENANT_ID":"tenant-b"}`))
 		rec := httptest.NewRecorder()
 
-		NewTaxonomyHandler(&stubTaxonomyService{}).CreateRun(rec, req)
+		NewTaxonomyHandler(TaxonomyHandlerDependencies{Service: &stubTaxonomyService{}}).CreateRun(rec, req)
 
 		assertRefusedMember(t, rec, "TENANT_ID")
 	})
@@ -127,7 +127,7 @@ func TestHandlersRefuseCaseVariantTenant(t *testing.T) {
 
 		rec := httptest.NewRecorder()
 
-		NewTaxonomyHandler(&stubTaxonomyService{}).RenameNode(rec, req)
+		NewTaxonomyHandler(TaxonomyHandlerDependencies{Service: &stubTaxonomyService{}}).RenameNode(rec, req)
 
 		assertRefusedMember(t, rec, "Tenant_Id")
 	})
@@ -275,9 +275,11 @@ func TestNewlyCappedBodiesAreBounded(t *testing.T) {
 		"semantic search":      NewSearchHandler(&mockSearchService{}).SemanticSearch,
 		"webhook create":       NewWebhooksHandler(&recordingWebhooksService{}).Create,
 		"webhook update":       NewWebhooksHandler(&recordingWebhooksService{}).Update,
-		"taxonomy run create":  NewTaxonomyHandler(&stubTaxonomyService{}).CreateRun,
-		"taxonomy node rename": NewTaxonomyHandler(&stubTaxonomyService{}).RenameNode,
-		"taxonomy run failed":  NewTaxonomyInternalHandler(&taxonomyInternalHandlerTestService{}).FailRun,
+		"taxonomy run create":  NewTaxonomyHandler(TaxonomyHandlerDependencies{Service: &stubTaxonomyService{}}).CreateRun,
+		"taxonomy node rename": NewTaxonomyHandler(TaxonomyHandlerDependencies{Service: &stubTaxonomyService{}}).RenameNode,
+		"taxonomy run failed": NewTaxonomyInternalHandler(TaxonomyInternalHandlerDependencies{
+			Service: &taxonomyInternalHandlerTestService{},
+		}).FailRun,
 	}
 
 	for name, call := range cases {
@@ -312,12 +314,12 @@ func TestTaxonomyLabelsAreBounded(t *testing.T) {
 			member: "field_label",
 			body: `{"tenant_id":"tenant-a","source_type":"survey","source_id":"s","field_id":"q1",` +
 				`"actor_id":"a","field_label":"` + long + `"}`,
-			call: NewTaxonomyHandler(&stubTaxonomyService{}).CreateRun,
+			call: NewTaxonomyHandler(TaxonomyHandlerDependencies{Service: &stubTaxonomyService{}}).CreateRun,
 		},
 		"taxonomy node rename": {
 			member: "label",
 			body:   `{"tenant_id":"tenant-a","actor_id":"a","label":"` + long + `"}`,
-			call:   NewTaxonomyHandler(&stubTaxonomyService{}).RenameNode,
+			call:   NewTaxonomyHandler(TaxonomyHandlerDependencies{Service: &stubTaxonomyService{}}).RenameNode,
 		},
 	}
 
@@ -397,11 +399,12 @@ func TestHandlersRefuseMangledTenant(t *testing.T) {
 		// The validator names a member of an embedded struct with the struct's name, as it does for
 		// every validation failure on this route.
 		"taxonomy run create": {
-			NewTaxonomyHandler(&stubTaxonomyService{}).CreateRun,
+			NewTaxonomyHandler(TaxonomyHandlerDependencies{Service: &stubTaxonomyService{}}).CreateRun,
 			`{"tenant_id":%s,"source_type":"survey","source_id":"s","field_id":"q1","actor_id":"a"}`, "TaxonomyScope.tenant_id",
 		},
 		"taxonomy node rename": {
-			NewTaxonomyHandler(&stubTaxonomyService{}).RenameNode, `{"tenant_id":%s,"actor_id":"a","label":"x"}`, "tenant_id",
+			NewTaxonomyHandler(TaxonomyHandlerDependencies{Service: &stubTaxonomyService{}}).RenameNode,
+			`{"tenant_id":%s,"actor_id":"a","label":"x"}`, "tenant_id",
 		},
 	}
 	tenants := map[string]string{

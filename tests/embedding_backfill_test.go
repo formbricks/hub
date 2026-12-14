@@ -3,6 +3,7 @@ package tests
 import (
 	"bytes"
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -97,8 +98,10 @@ func TestListPendingEmbeddings_KeysetPagination(t *testing.T) {
 	var prev uuid.UUID
 
 	for {
-		page, err := embeddingsRepo.ListTenantPendingEmbeddings(ctx, tenant, filter, 2)
+		pageTargets, err := embeddingsRepo.ListTenantPendingEmbeddings(ctx, tenant, filter, 2)
 		require.NoError(t, err)
+
+		page := embeddingTargetIDs(pageTargets)
 		require.LessOrEqual(t, len(page), 2, "LIMIT bounds the page size")
 
 		if len(page) == 0 {
@@ -168,6 +171,12 @@ func TestBackfillEmbeddings_StreamsAllEligible(t *testing.T) {
 	for _, id := range mine {
 		assert.Truef(t, got[id], "record %s needing an embedding must be enqueued", id)
 	}
+
+	for _, args := range inserter.args {
+		if slices.Contains(mine, args.FeedbackRecordID) {
+			require.Equal(t, tenant, args.TenantID)
+		}
+	}
 }
 
 func TestBackfillEmbeddings_TaxonomyInputKind(t *testing.T) {
@@ -205,6 +214,7 @@ func TestBackfillEmbeddings_TaxonomyInputKind(t *testing.T) {
 
 			assert.Equal(t, models.EmbeddingInputKindTaxonomyTranslated, args.InputKind)
 			assert.Equal(t, model, args.Model)
+			assert.Equal(t, tenant, args.TenantID)
 		}
 	}
 
@@ -261,9 +271,15 @@ func TestTenantEmbeddingBackfillStaysInsideTenant(t *testing.T) {
 	_, err = embeddingsRepo.ListTenantPendingEmbeddings(ctx, "", filter, 10)
 	require.Error(t, err, "the tenant entry point refuses an empty tenant rather than widening to all")
 
-	page, err := embeddingsRepo.ListTenantPendingEmbeddings(ctx, tenantA, filter, 10)
+	pageTargets, err := embeddingsRepo.ListTenantPendingEmbeddings(ctx, tenantA, filter, 10)
 	require.NoError(t, err)
+
+	page := embeddingTargetIDs(pageTargets)
 	require.Len(t, page, 2)
+
+	for _, target := range pageTargets {
+		require.Equal(t, tenantA, target.TenantID)
+	}
 
 	for _, id := range page {
 		assert.Truef(t, aIDs[id], "tenant-scoped repository returned foreign id %s", id)
@@ -280,6 +296,7 @@ func TestTenantEmbeddingBackfillStaysInsideTenant(t *testing.T) {
 	require.Len(t, inserter.ids, 1)
 	assert.True(t, aIDs[inserter.ids[0]], "tenant-scoped service must enqueue only tenant A")
 	assert.NotEqual(t, bID, inserter.ids[0])
+	require.Equal(t, tenantA, inserter.args[0].TenantID)
 
 	_, err = svc.BackfillEmbeddings(ctx, service.EmbeddingBackfillParams{
 		Model: model, InputKind: models.EmbeddingInputKindTaxonomyTranslated, IncludeLegacy: true,
@@ -313,7 +330,9 @@ func TestEmbeddingsUpsert_StaleWriteGuard(t *testing.T) {
 
 	// A stale job (its content no longer matches the row) is skipped and writes nothing.
 	staleErr := embeddingsRepo.Upsert(ctx, rec.ID, model, models.EmbeddingInputKindRaw, embedding,
-		func(_, valueText, _ *string) bool { return valueText != nil && *valueText == "older text" })
+		func(record *models.FeedbackRecord) bool {
+			return record.ValueText != nil && *record.ValueText == "older text"
+		})
 	require.ErrorIs(t, staleErr, huberrors.ErrEmbeddingSuperseded)
 
 	_, getErr := embeddingsRepo.GetEmbeddingByFeedbackRecordAndModel(ctx, rec.ID, model)
@@ -321,7 +340,7 @@ func TestEmbeddingsUpsert_StaleWriteGuard(t *testing.T) {
 
 	// The job holding the current content writes normally.
 	require.NoError(t, embeddingsRepo.Upsert(ctx, rec.ID, model, models.EmbeddingInputKindRaw, embedding,
-		func(_, valueText, _ *string) bool { return valueText != nil && *valueText == text }))
+		func(record *models.FeedbackRecord) bool { return record.ValueText != nil && *record.ValueText == text }))
 
 	stored, err := embeddingsRepo.GetEmbeddingByFeedbackRecordAndModel(ctx, rec.ID, model)
 	require.NoError(t, err)
@@ -330,7 +349,7 @@ func TestEmbeddingsUpsert_StaleWriteGuard(t *testing.T) {
 	// A stale clear must not delete the current vector either.
 	require.ErrorIs(t,
 		embeddingsRepo.DeleteByFeedbackRecordAndModel(ctx, rec.ID, model,
-			func(_, valueText, _ *string) bool { return valueText == nil }),
+			func(record *models.FeedbackRecord) bool { return record.ValueText == nil }),
 		huberrors.ErrEmbeddingSuperseded)
 
 	_, err = embeddingsRepo.GetEmbeddingByFeedbackRecordAndModel(ctx, rec.ID, model)
@@ -451,9 +470,11 @@ func TestEmbeddingBackfillSelectsWhatTheSweepWould(t *testing.T) {
 		SourceUpdatedAt: &cooling.UpdatedAt,
 	}))
 
-	sweepIDs, err := embeddingsRepo.ListPendingEmbeddingIDs(
+	sweepIDsTargets, err := embeddingsRepo.ListPendingEmbeddingTargets(
 		ctx, model, models.EmbeddingInputKindRaw, time.Now().Add(-15*time.Minute), 10_000)
 	require.NoError(t, err)
+
+	sweepIDs := embeddingTargetIDs(sweepIDsTargets)
 	require.NotContains(t, sweepIDs, cooling.ID, "precondition: the sweep is still cooling it down")
 
 	params := service.EmbeddingBackfillParams{
