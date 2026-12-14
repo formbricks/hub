@@ -11,6 +11,9 @@ on:
     paths:
       - '.github/scripts/**'
       - '.github/workflows/hub-release.yml'
+      - '.github/workflows/release-docker-ghcr.yml'
+      - '.github/workflows/build-and-push-ecr.yml'
+      - '.github/workflows/publish-sdk.yml'
       - '.github/workflows/release-scripts.yml'
 
 permissions:

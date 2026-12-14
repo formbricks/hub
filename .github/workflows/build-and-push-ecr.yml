@@ -50,10 +50,55 @@ env:
   ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
 
 jobs:
+  # A manual run from a release tag can move :latest and production, so it gets the check a release
+  # gets in hub-release.yml: the tagged commit is on the default branch and `release` exists and
+  # admits release tags. A release itself is checked there, and a run from a branch can only
+  # deploy staging, so this job is skipped for both. Its name must match the `environment:` below.
+  guards:
+    name: Verify release guards
+    if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # the compare API: is the tagged commit on the default branch?
+      actions: read # the environments API
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout the release scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+
+      - name: Verify the release guards
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PUBLISH_ENVIRONMENT: release
+        run: node .github/scripts/verify-release-guards.mjs
+
   build-and-push:
     name: Build and Push
+    needs: guards
+    # `guards` is skipped for a release and for a branch run, which must not stop the build; only a
+    # failed check does.
+    if: ${{ !cancelled() && needs.guards.result != 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # A release tag pushes through the protected `release` environment, whose tag rule admits no
+    # branch. A manual run from a branch is the staging deploy: it uses `staging`, which has no
+    # rules, and may not push production (the step below). The AWS role's trust policy is what makes
+    # this binding, and `staging` must not share the release role: see AGENTS.md -> Docker release.
+    environment: ${{ startsWith(github.ref, 'refs/tags/') && 'release' || 'staging' }}
     outputs:
       IMAGE_TAG: ${{ steps.resolve_version.outputs.VERSION }}
       TAGS: ${{ steps.tags.outputs.tags }}
@@ -65,6 +110,20 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Production and latest are moved only by a release tag. This catches an honest mistake; the
+      # environment above is what stops anything else.
+      - name: Refuse production tags from a branch
+        env:
+          GIT_REF: ${{ github.ref }}
+          DEPLOY_PRODUCTION: ${{ inputs.deploy_production }}
+        run: |
+          set -euo pipefail
+
+          if [[ "${DEPLOY_PRODUCTION}" == "true" && "${GIT_REF}" != refs/tags/* ]]; then
+            echo "::error::deploy_production is only allowed from a release tag, not ${GIT_REF}. Run the workflow from the tag."
+            exit 1
+          fi
 
       - name: Resolve image version
         id: resolve_version
