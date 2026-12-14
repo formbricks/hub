@@ -102,12 +102,27 @@ func (o listOrdering) orderByClause() string {
 //
 // DESC: the next row is further down the column, or tied on it with a larger id. The tiebreak
 // still ascends (`id ASC` in every ORDER BY), so the two parts run in opposite directions and no
-// row comparison can express it; the OR form is the only correct one.
+// row comparison can express it. The predicate is
+//
+//	col <= $t AND (col <> $t OR id > $id)
+//
+// which selects the same rows as the plain OR `col < $t OR (col = $t AND id > $id)`: under
+// `col <= $t`, `col <> $t` is exactly `col < $t`. The bound is redundant logically but not to the
+// planner: it is an index range condition on the (tenant_id, col DESC, id) index, so a deep page
+// starts at the cursor instead of scanning from the tenant's newest row and discarding every row
+// before it (ENG-4047: at 150k deep, ~150k discarded rows and ~6.4k buffers became 4 discarded
+// rows and 7 buffers).
+//
+// The tie clause uses `col <> $t` rather than `col < $t` on purpose. Postgres estimates the
+// selectivities of `col <= $t` and `col < $t` independently and multiplies them, underestimating the
+// remaining rows by the bound's selectivity again; at 15k deep on a 20k-row tenant that made it
+// abandon the ordered range scan for an unordered index scan plus sort that still read every row
+// before the cursor. `col <> $t` has near-1 selectivity, so the estimate stays the bound's.
 func (o listOrdering) keysetPredicate(timeArg, idArg int) string {
 	if !o.desc {
 		return fmt.Sprintf("(%s, id) > ($%d, $%d)", o.column, timeArg, idArg)
 	}
 
-	return fmt.Sprintf("(%s < $%d OR (%s = $%d AND id > $%d))",
+	return fmt.Sprintf("(%s <= $%d AND (%s <> $%d OR id > $%d))",
 		o.column, timeArg, o.column, timeArg, idArg)
 }

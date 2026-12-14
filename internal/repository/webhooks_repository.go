@@ -204,31 +204,35 @@ func (r *WebhooksRepository) List(ctx context.Context, filters *models.ListWebho
 	return webhooks, hasMore, nil
 }
 
-// ListAfterCursor retrieves webhooks after the given keyset cursor (created_at, id).
-// Order is created_at DESC, id ASC. The cursor represents the last row of the previous page.
-// Fetches limit+1 as sentinel to determine hasMore; returns trimmed slice and hasMore.
-func (r *WebhooksRepository) ListAfterCursor(
-	ctx context.Context, filters *models.ListWebhooksFilters, cursorCreatedAt time.Time, cursorID uuid.UUID,
-) ([]models.Webhook, bool, error) {
+// buildWebhookListAfterCursorQuery renders the keyset page query and args for webhooks. Split out
+// from ListAfterCursor so unit tests can pin its SQL without a database.
+func buildWebhookListAfterCursorQuery(
+	filters *models.ListWebhooksFilters, cursorCreatedAt time.Time, cursorID uuid.UUID,
+) (string, []any, int) {
 	query := webhooksListSelect
 
 	whereClause, args := buildWebhookFilterConditions(filters)
-	query += whereClause
 
-	// Keyset condition: next page = (created_at < cursor) OR (created_at = cursor AND id > cursorID)
+	// The webhooks listing has a fixed created_at DESC, id ASC order, matching
+	// idx_webhooks_tenant_created_at_id. Sharing listOrdering keeps its descending keyset predicate
+	// index-sargable and identical to the feedback-records listing (ENG-4047).
+	ordering := listOrdering{column: colCreatedAt, desc: true}
+
 	argTime := len(args) + 1
 
 	argID := len(args) + 2 //nolint:mnd // second keyset param
+	keyset := ordering.keysetPredicate(argTime, argID)
+
 	if whereClause != "" {
-		query += fmt.Sprintf(" AND (created_at < $%d OR (created_at = $%d AND id > $%d))", argTime, argTime, argID)
+		query += whereClause + " AND " + keyset
 	} else {
-		query += fmt.Sprintf(" WHERE (created_at < $%d OR (created_at = $%d AND id > $%d))", argTime, argTime, argID)
+		query += " WHERE " + keyset
 	}
 
 	args = append(args, cursorCreatedAt, cursorID)
 	argCount := len(args) + 1
 
-	query += " ORDER BY created_at DESC, id ASC"
+	query += ordering.orderByClause()
 
 	limit := filters.Limit
 	if limit <= 0 {
@@ -238,6 +242,17 @@ func (r *WebhooksRepository) ListAfterCursor(
 	query += fmt.Sprintf(" LIMIT $%d", argCount)
 
 	args = append(args, limit+1)
+
+	return query, args, limit
+}
+
+// ListAfterCursor retrieves webhooks after the given keyset cursor (created_at, id).
+// Order is created_at DESC, id ASC. The cursor represents the last row of the previous page.
+// Fetches limit+1 as sentinel to determine hasMore; returns trimmed slice and hasMore.
+func (r *WebhooksRepository) ListAfterCursor(
+	ctx context.Context, filters *models.ListWebhooksFilters, cursorCreatedAt time.Time, cursorID uuid.UUID,
+) ([]models.Webhook, bool, error) {
+	query, args, limit := buildWebhookListAfterCursorQuery(filters, cursorCreatedAt, cursorID)
 
 	webhooks, err := r.fetchWebhooks(ctx, query, args...)
 	if err != nil {
