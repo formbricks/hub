@@ -1,10 +1,14 @@
 package tests
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -125,6 +129,115 @@ func TestWebhooksRepository_DeleteReturnsDeletedWebhook(t *testing.T) {
 
 	_, err = repo.GetByID(ctx, webhook.ID)
 	assert.ErrorIs(t, err, huberrors.ErrNotFound)
+}
+
+// TestWebhooksRepository_ListAfterCursorPagesThroughTiedTimestamps walks the webhooks cursor
+// endpoint through records that share created_at, which is the shape the keyset predicate's id
+// tiebreak exists for. Pagination must return every webhook once, in created_at DESC, id ASC
+// order (ENG-4047).
+func TestWebhooksRepository_ListAfterCursorPagesThroughTiedTimestamps(t *testing.T) {
+	ctx := context.Background()
+	urlPrefix := "https://cursor-page.test/" + uuid.NewString() + "/"
+
+	databaseURL := os.Getenv("DATABASE_URL")
+	if databaseURL == "" {
+		databaseURL = defaultTestDatabaseURL
+	}
+
+	t.Setenv("API_KEY", testAPIKey)
+	t.Setenv("DATABASE_URL", databaseURL)
+
+	cfg, err := config.Load()
+	require.NoError(t, err)
+
+	db, err := database.NewPostgresPool(ctx, cfg.Database.URL,
+		database.WithPoolConfig(cfg.Database.PoolConfig()),
+	)
+	require.NoError(t, err)
+
+	defer db.Close()
+
+	cleanup := func() {
+		_, cleanupErr := db.Exec(ctx, "DELETE FROM webhooks WHERE url LIKE $1", urlPrefix+"%")
+		require.NoError(t, cleanupErr)
+	}
+
+	cleanup()
+	defer cleanup()
+
+	repo := repository.NewWebhooksRepository(db)
+	tenantID := "repo-cursor-page-tenant"
+	eventTypes := []datatypes.EventType{datatypes.FeedbackRecordCreated}
+
+	const (
+		groups   = 3
+		perGroup = 3
+		pageSize = 2
+	)
+
+	type seededWebhook struct {
+		createdAt time.Time
+		id        uuid.UUID
+	}
+
+	seeded := make([]seededWebhook, 0, groups*perGroup)
+
+	for group := range groups {
+		createdAt := time.Date(2026, 6, 1+group, 12, 0, 0, 0, time.UTC)
+
+		for member := range perGroup {
+			webhook := createWebhookForRepositoryScopeTest(
+				ctx, t, repo, urlPrefix, fmt.Sprintf("g%d-%d", group, member), &tenantID, eventTypes,
+			)
+
+			_, err = db.Exec(ctx, `UPDATE webhooks SET created_at = $2 WHERE id = $1`, webhook.ID, createdAt)
+			require.NoError(t, err)
+
+			seeded = append(seeded, seededWebhook{createdAt: createdAt, id: webhook.ID})
+		}
+	}
+
+	slices.SortFunc(seeded, func(left, right seededWebhook) int {
+		if !left.createdAt.Equal(right.createdAt) {
+			if left.createdAt.After(right.createdAt) {
+				return -1
+			}
+
+			return 1
+		}
+
+		return bytes.Compare(left.id[:], right.id[:])
+	})
+
+	want := make([]uuid.UUID, len(seeded))
+	for i, webhook := range seeded {
+		want[i] = webhook.id
+	}
+
+	filters := &models.ListWebhooksFilters{TenantID: &tenantID, Limit: pageSize}
+
+	seen := make([]uuid.UUID, 0, len(want))
+
+	page, hasMore, err := repo.List(ctx, filters)
+	require.NoError(t, err)
+
+	for {
+		for _, webhook := range page {
+			seen = append(seen, webhook.ID)
+		}
+
+		if !hasMore {
+			break
+		}
+
+		last := page[len(page)-1]
+
+		page, hasMore, err = repo.ListAfterCursor(ctx, filters, last.CreatedAt, last.ID)
+		require.NoError(t, err)
+		require.NotEmpty(t, page, "hasMore must not be true with an empty page")
+	}
+
+	assert.Equal(t, want, seen, "pages must follow created_at DESC, id ASC and return every webhook once")
 }
 
 func createWebhookForRepositoryScopeTest(

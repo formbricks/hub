@@ -110,7 +110,7 @@ func TestOrderByClause_DefaultIsByteIdentical(t *testing.T) {
 		t.Fatalf("orderByClause() = %q, want %q", got, want)
 	}
 
-	const wantPredicate = "(collected_at < $5 OR (collected_at = $5 AND id > $6))"
+	const wantPredicate = "(collected_at <= $5 AND (collected_at <> $5 OR id > $6))"
 	if got := ordering.keysetPredicate(5, 6); got != wantPredicate {
 		t.Fatalf("keysetPredicate() = %q, want %q", got, wantPredicate)
 	}
@@ -119,6 +119,8 @@ func TestOrderByClause_DefaultIsByteIdentical(t *testing.T) {
 // TestOrderingRendering covers the remaining (column, direction) combinations. The tiebreak is
 // `id ASC` in the ORDER BY and `id >` in the predicate for every one of them — flipping the
 // tiebreak with the primary direction would invalidate every cursor already in client hands.
+// The DESC predicate pins the redundant `col <= $t` range bound that keeps the index scan
+// sargable (ENG-4047); removing it while keeping the same rows would pass every pagination test.
 func TestOrderingRendering(t *testing.T) {
 	tests := []struct {
 		name          string
@@ -136,7 +138,7 @@ func TestOrderingRendering(t *testing.T) {
 			name:          "created_at desc",
 			ordering:      listOrdering{column: colCreatedAt, desc: true},
 			wantOrderBy:   " ORDER BY created_at DESC, id ASC",
-			wantPredicate: "(created_at < $1 OR (created_at = $1 AND id > $2))",
+			wantPredicate: "(created_at <= $1 AND (created_at <> $1 OR id > $2))",
 		},
 		{
 			name:          "created_at asc",

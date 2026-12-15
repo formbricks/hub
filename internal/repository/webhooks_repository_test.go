@@ -4,7 +4,9 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -51,6 +53,41 @@ func TestListEnabledForEventTypeAndTenantQuery(t *testing.T) {
 			assert.True(t, strings.HasSuffix(strings.TrimSpace(query), "ORDER BY id"))
 		})
 	}
+}
+
+// TestBuildWebhookListAfterCursorQuery_UsesSargableDescendingKeyset pins the keyset predicate
+// rendered for the webhooks cursor page. The redundant `created_at <= $t` bound is what lets
+// idx_webhooks_tenant_created_at_id start its scan at the cursor (ENG-4047); a semantically
+// equivalent OR-only predicate would still page correctly and pass every result test.
+func TestBuildWebhookListAfterCursorQuery_UsesSargableDescendingKeyset(t *testing.T) {
+	cursorTime := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	cursorID := uuid.Must(uuid.NewV7())
+	tenantID := "tenant-a"
+	enabled := true
+
+	t.Run("with filters", func(t *testing.T) {
+		query, args, limit := buildWebhookListAfterCursorQuery(
+			&models.ListWebhooksFilters{Enabled: &enabled, TenantID: &tenantID, Limit: 10},
+			cursorTime, cursorID,
+		)
+
+		assert.Equal(t, 10, limit)
+		assert.True(t, strings.HasSuffix(query,
+			" WHERE enabled = $1 AND tenant_id = $2"+
+				" AND (created_at <= $3 AND (created_at <> $3 OR id > $4))"+
+				" ORDER BY created_at DESC, id ASC LIMIT $5"), query)
+		assert.Equal(t, []any{enabled, tenantID, cursorTime, cursorID, 11}, args)
+	})
+
+	t.Run("without filters and default limit", func(t *testing.T) {
+		query, args, limit := buildWebhookListAfterCursorQuery(&models.ListWebhooksFilters{}, cursorTime, cursorID)
+
+		assert.Equal(t, 100, limit)
+		assert.True(t, strings.HasSuffix(query,
+			" WHERE (created_at <= $1 AND (created_at <> $1 OR id > $2))"+
+				" ORDER BY created_at DESC, id ASC LIMIT $3"), query)
+		assert.Equal(t, []any{cursorTime, cursorID, 101}, args)
+	})
 }
 
 func TestWebhooksRepository_CreateValidatesTenantBoundary(t *testing.T) {
