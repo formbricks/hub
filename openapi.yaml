@@ -4463,6 +4463,7 @@ components:
                     items:
                         type: string
                         format: uuid
+                        description: A non-nil UUID. The all-zero UUID (`00000000-0000-0000-0000-000000000000`) is rejected with 400.
         BatchDeleteFeedbackRecordsOutputBody:
             type: object
             additionalProperties: false

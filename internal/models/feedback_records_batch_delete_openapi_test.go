@@ -31,8 +31,9 @@ type openAPIBatchDeleteSpec struct {
 				MaxItems    *int   `yaml:"maxItems"`
 				UniqueItems *bool  `yaml:"uniqueItems"`
 				Items       struct {
-					Type   string `yaml:"type"`
-					Format string `yaml:"format"`
+					Type        string `yaml:"type"`
+					Format      string `yaml:"format"`
+					Description string `yaml:"description"`
 				} `yaml:"items"`
 			} `yaml:"properties"`
 		} `yaml:"schemas"`
@@ -123,6 +124,10 @@ func TestOpenAPIBatchDeleteContractMatchesModel(t *testing.T) {
 
 	if input.Properties["ids"].Items.Type != "string" || input.Properties["ids"].Items.Format != "uuid" {
 		t.Fatal("ids items must document a uuid string in openapi.yaml")
+	}
+
+	if !strings.Contains(input.Properties["ids"].Items.Description, "all-zero UUID") {
+		t.Fatal("ids items must document that the all-zero UUID is rejected in openapi.yaml")
 	}
 
 	tenantPattern := input.Properties["tenant_id"].Pattern

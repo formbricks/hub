@@ -582,8 +582,8 @@ func (s *FeedbackRecordsService) DeleteFeedbackRecordsByIDs(
 	return deletedIDs, nil
 }
 
-// validateBatchDeleteIDs re-checks the batch-delete input contract for non-HTTP callers; the handler
-// validates the same rules through struct tags, including the max and uniqueness rules.
+// validateBatchDeleteIDs re-checks the batch-delete ID rules for non-HTTP callers; the handler
+// validates the same rules through struct tags.
 func validateBatchDeleteIDs(ids []uuid.UUID) error {
 	if len(ids) == 0 {
 		return huberrors.NewValidationError("ids", "ids is required and cannot be empty")

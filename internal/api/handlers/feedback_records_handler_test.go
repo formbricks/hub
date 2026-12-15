@@ -655,6 +655,22 @@ func TestFeedbackRecordsHandler_DeleteBatch(t *testing.T) {
 		assert.Contains(t, problem.InvalidParams, response.InvalidParam{Name: "ids[0]", Reason: "is required"})
 	})
 
+	t.Run("all-zero UUID returns validation problem", func(t *testing.T) {
+		handler := NewFeedbackRecordsHandler(&mockFeedbackRecordsService{})
+
+		body, err := json.Marshal(map[string]any{"tenant_id": "org-123", "ids": []string{uuid.Nil.String()}})
+		require.NoError(t, err)
+
+		rec := httptest.NewRecorder()
+		handler.DeleteBatch(rec, deleteBatchRequest(string(body)))
+
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+
+		var problem response.ProblemDetails
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &problem))
+		assert.Contains(t, problem.InvalidParams, response.InvalidParam{Name: "ids[0]", Reason: "is required"})
+	})
+
 	t.Run("invalid tenant_id characters return validation problem", func(t *testing.T) {
 		cases := []struct {
 			name         string

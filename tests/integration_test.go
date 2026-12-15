@@ -1517,10 +1517,12 @@ func TestBatchDeleteFeedbackRecords(t *testing.T) {
 	tenantA := "test-batch-delete-a-" + uuid.NewString()
 	tenantB := "test-batch-delete-b-" + uuid.NewString()
 
-	t.Cleanup(func() {
+	// Registered after defer cleanup() and defer db.Close(), so it runs first while the server is
+	// still serving and the test's tenant data is removed even when a subtest fails.
+	defer func() {
 		cleanupTenantDataBestEffort(ctx, client, server.URL, tenantA)
 		cleanupTenantDataBestEffort(ctx, client, server.URL, tenantB)
-	})
+	}()
 
 	createRecord := func(tenantID, fieldID string) string {
 		t.Helper()
@@ -1758,6 +1760,12 @@ func TestBatchDeleteFeedbackRecords(t *testing.T) {
 				wantReasonIn: "is required",
 			},
 			{
+				name:         "all-zero uuid",
+				payload:      map[string]any{"tenant_id": tenantA, "ids": []string{uuid.Nil.String()}},
+				wantParam:    "ids[0]",
+				wantReasonIn: "is required",
+			},
+			{
 				name:         "unknown field",
 				payload:      map[string]any{"tenant_id": tenantA, "ids": []string{recordA3}, "extra": true},
 				wantParam:    "extra",
@@ -1813,6 +1821,49 @@ func TestBatchDeleteFeedbackRecords(t *testing.T) {
 		requireStatus(recordA3, http.StatusOK)
 		requireEventCountStays(t, eventRecorder, 6)
 	})
+}
+
+// TestFeedbackRecordsRepository_DeleteByIDsNormalizesTenant pins the repository's own tenant
+// normalization: a padded tenant ID must use the same advisory lock key and tenant-scoped WHERE as
+// the normalized tenant the service stores and the purge locks.
+func TestFeedbackRecordsRepository_DeleteByIDsNormalizesTenant(t *testing.T) {
+	ctx := context.Background()
+
+	databaseURL := os.Getenv("DATABASE_URL")
+	if databaseURL == "" {
+		databaseURL = defaultTestDatabaseURL
+	}
+
+	t.Setenv("API_KEY", testAPIKey)
+	t.Setenv("DATABASE_URL", databaseURL)
+
+	cfg, err := config.Load()
+	require.NoError(t, err)
+
+	db, err := database.NewPostgresPool(ctx, cfg.Database.URL,
+		database.WithPoolConfig(cfg.Database.PoolConfig()),
+	)
+	require.NoError(t, err)
+
+	defer db.Close()
+
+	repo := repository.NewFeedbackRecordsRepository(db)
+	tenantID := "repo-batch-delete-" + uuid.NewString()
+	record, err := repo.Create(ctx, &models.CreateFeedbackRecordRequest{
+		SourceType:   "formbricks",
+		SubmissionID: uuid.NewString(),
+		TenantID:     tenantID,
+		FieldID:      "normalize-tenant",
+		FieldType:    models.FieldTypeText,
+	}, nil)
+	require.NoError(t, err)
+
+	deleted, err := repo.DeleteByIDs(ctx, "  "+tenantID+"  ", []uuid.UUID{record.ID})
+	require.NoError(t, err)
+	assert.Equal(t, []uuid.UUID{record.ID}, deleted)
+
+	_, err = repo.GetByID(ctx, record.ID)
+	require.Error(t, err)
 }
 
 func uuidStrings(ids []uuid.UUID) []string {
