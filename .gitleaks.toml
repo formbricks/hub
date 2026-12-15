@@ -1,0 +1,12 @@
+# Extend the built-in rule set and allowlist the dummy API key the integration tests use.
+# It is a fixed non-secret value (tests/helpers.go, tests/README.md, Makefile); keeping the
+# allowlist at the secret-pattern level survives line moves and new commits, unlike
+# commit/line fingerprints in `.gitleaksignore`.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Dummy integration-test API key (test-api-key-12345)"
+regexes = [
+    '''test-api-key-12345''',
+]
