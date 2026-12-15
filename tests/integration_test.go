@@ -28,6 +28,7 @@ import (
 	"github.com/formbricks/hub/internal/api/response"
 	"github.com/formbricks/hub/internal/config"
 	"github.com/formbricks/hub/internal/datatypes"
+	"github.com/formbricks/hub/internal/huberrors"
 	"github.com/formbricks/hub/internal/models"
 	"github.com/formbricks/hub/internal/repository"
 	"github.com/formbricks/hub/internal/service"
@@ -1857,6 +1858,19 @@ func TestFeedbackRecordsRepository_DeleteByIDsNormalizesTenant(t *testing.T) {
 		FieldType:    models.FieldTypeText,
 	}, nil)
 	require.NoError(t, err)
+
+	t.Cleanup(func() {
+		_, _ = db.Exec(ctx, `DELETE FROM feedback_records WHERE tenant_id = $1`, tenantID)
+	})
+
+	// A padded tenant ID must acquire the same tenant write lock key as the normalized tenant the
+	// purge uses, so an active purge blocks the delete before the query runs.
+	release := holdTenantWriteLock(ctx, t, db, tenantID, false)
+	_, err = repo.DeleteByIDs(ctx, "  "+tenantID+"  ", []uuid.UUID{record.ID})
+
+	var conflict *huberrors.TenantWriteConflictError
+	require.ErrorAs(t, err, &conflict)
+	release()
 
 	deleted, err := repo.DeleteByIDs(ctx, "  "+tenantID+"  ", []uuid.UUID{record.ID})
 	require.NoError(t, err)
