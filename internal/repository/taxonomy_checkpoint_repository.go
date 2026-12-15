@@ -59,6 +59,8 @@ func (r *TaxonomyJobsRepository) CheckpointClassificationBatch(ctx context.Conte
 
 		transient := false
 
+		var permanentReason *string
+
 		for _, result := range results {
 			encoded, err := json.Marshal(result)
 			if err != nil {
@@ -74,6 +76,10 @@ func (r *TaxonomyJobsRepository) CheckpointClassificationBatch(ctx context.Conte
 				(*result.Reason == "provider_unavailable" || *result.Reason == "retrieval_unavailable")
 
 			transient = transient || retry
+
+			if models.IsPermanentTaxonomyProviderFailure(result.Status, result.Reason) && permanentReason == nil {
+				permanentReason = result.Reason
+			}
 			if _, err := transaction.Exec(ctx, `UPDATE taxonomy_classification_inputs
  SET state=CASE WHEN $4='pending' AND NOT $8 AND attempts >= $7 THEN 'failed' ELSE $4 END,
  attempts=attempts-CASE WHEN $8 THEN 1 ELSE 0 END,result=$5::jsonb,updated_at=NOW()
@@ -89,6 +95,12 @@ func (r *TaxonomyJobsRepository) CheckpointClassificationBatch(ctx context.Conte
 
 		if err := releaseTaxonomyBatch(ctx, transaction, job, batch.Token); err != nil {
 			return err
+		}
+
+		if permanentReason != nil {
+			finished = true
+
+			return finishPermanentTaxonomyProviderFailure(ctx, transaction, job, *permanentReason)
 		}
 
 		return nil

@@ -134,6 +134,12 @@ func (r *TaxonomyJobsRepository) CheckpointDiscoveryBatch(ctx context.Context,
 			return fmt.Errorf("checkpoint discovery input states: %w", err)
 		}
 
+		if models.IsPermanentTaxonomyProviderFailure(response.Status, response.Reason) {
+			finished = true
+
+			return finishPermanentTaxonomyProviderFailure(ctx, transaction, job, *response.Reason)
+		}
+
 		if err := finishDiscoveryInputs(ctx, transaction, job); err != nil {
 			return err
 		}
