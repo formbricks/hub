@@ -1,0 +1,4 @@
+# Historical dummy-key findings outside the paths allowlisted in .gitleaks.toml:
+# both files were removed or renamed after the initial commit.
+7662f687b31ebcc7630b4952ecc804ef5de811e7:cmd/createkey/main.go:generic-api-key:34
+7662f687b31ebcc7630b4952ecc804ef5de811e7:tests/integration_test.go:generic-api-key:24

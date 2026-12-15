@@ -1,12 +1,24 @@
-# Extend the built-in rule set and allowlist the dummy API key the integration tests use.
-# It is a fixed non-secret value (tests/helpers.go, tests/README.md, Makefile); keeping the
-# allowlist at the secret-pattern level survives line moves and new commits, unlike
-# commit/line fingerprints in `.gitleaksignore`.
+# Extend the built-in rule set and allowlist the fixed dummy API key the test
+# fixtures use. The allowlist is scoped to `generic-api-key` and requires both
+# the exact dummy value and one of the known test paths, so the same string used
+# as a real deployment key is still reported. Older findings outside those paths
+# are pinned by fingerprint in `.gitleaksignore`.
 [extend]
 useDefault = true
 
-[allowlist]
-description = "Dummy integration-test API key (test-api-key-12345)"
-regexes = [
+[[rules]]
+id = "generic-api-key"
+
+  [[rules.allowlists]]
+  description = "Dummy integration-test API key (test-api-key-12345) in test fixtures"
+  condition = "AND"
+  regexes = [
     '''^test-api-key-12345$''',
-]
+  ]
+  # Match both repo-relative paths and absolute paths from a directory scan
+  # invoked with --source pointing outside the working directory.
+  paths = [
+    '''(?:^|/)tests/helpers\.go$''',
+    '''(?:^|/)tests/README\.md$''',
+    '''(?:^|/)Makefile$''',
+  ]
