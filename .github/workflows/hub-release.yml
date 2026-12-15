@@ -124,6 +124,7 @@ jobs:
     if: needs.check-release.outputs.is_stable == 'true'
     permissions:
       contents: read
+      actions: read # the called workflow's guards job reads environments; the caller must grant it
       id-token: write
     uses: ./.github/workflows/build-and-push-ecr.yml
     secrets: inherit
