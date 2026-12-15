@@ -1,10 +1,13 @@
 name: Build & Push to AWS ECR
 
 # Builds Formbricks Hub Docker images for ECR deployment:
+# - push to main: Build a commit image and promote it for Apollo and Artemis
 # - workflow_call: Used by release workflow with explicit SemVer versions
 # - workflow_dispatch: Manual trigger with required version input
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       version_override:
@@ -17,7 +20,7 @@ on:
         default: false
         type: boolean
       deploy_staging:
-        description: "Tag image for staging deployment"
+        description: "Also publish the legacy staging tag"
         required: false
         default: false
         type: boolean
@@ -43,11 +46,6 @@ on:
 permissions:
   contents: read
   id-token: write
-
-env:
-  ECR_REGION: ${{ vars.ECR_REGION }}
-  ECR_REGISTRY: ${{ vars.ECR_REGISTRY }}
-  ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
 
 jobs:
   # A manual run from a release tag can move :latest and production, so it gets the check a release
@@ -94,11 +92,12 @@ jobs:
     if: ${{ !cancelled() && needs.guards.result != 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # A release tag pushes through the protected `release` environment, whose tag rule admits no
-    # branch. A manual run from a branch is the staging deploy: it uses `staging`, which has no
-    # rules, and may not push production (the step below). The AWS role's trust policy is what makes
-    # this binding, and `staging` must not share the release role: see AGENTS.md -> Docker release.
+    # AWS binds the OIDC role to the release or staging environment. Branch builds use the
+    # dedicated staging configuration, including pushes to main.
     environment: ${{ startsWith(github.ref, 'refs/tags/') && 'release' || 'staging' }}
+    concurrency:
+      group: ${{ github.event_name == 'push' && 'hub-ecr-main' || format('hub-ecr-{0}', github.run_id) }}
+      queue: max
     outputs:
       IMAGE_TAG: ${{ steps.resolve_version.outputs.VERSION }}
       TAGS: ${{ steps.tags.outputs.tags }}
@@ -117,13 +116,39 @@ jobs:
         env:
           GIT_REF: ${{ github.ref }}
           DEPLOY_PRODUCTION: ${{ inputs.deploy_production }}
+          MAKE_LATEST: ${{ inputs.MAKE_LATEST }}
         run: |
           set -euo pipefail
 
-          if [[ "${DEPLOY_PRODUCTION}" == "true" && "${GIT_REF}" != refs/tags/* ]]; then
-            echo "::error::deploy_production is only allowed from a release tag, not ${GIT_REF}. Run the workflow from the tag."
+          if [[ "$GIT_REF" != refs/tags/* && ( "$DEPLOY_PRODUCTION" == true || "$MAKE_LATEST" == true ) ]]; then
+            echo "::error::Production and latest image tags require a release tag."
             exit 1
           fi
+
+      - name: Check staging configuration
+        if: startsWith(github.ref, 'refs/heads/')
+        env:
+          STAGING_ECR_PUSH_ROLE_ARN: ${{ secrets.STAGING_ECR_PUSH_ROLE_ARN }}
+          STAGING_DEPOT_PROJECT_ID: ${{ vars.STAGING_DEPOT_PROJECT_ID }}
+          STAGING_DEPOT_PROJECT_TOKEN: ${{ secrets.STAGING_DEPOT_PROJECT_TOKEN }}
+        run: |
+          set -euo pipefail
+          : "${STAGING_ECR_PUSH_ROLE_ARN:?Set STAGING_ECR_PUSH_ROLE_ARN in the staging environment}"
+          : "${STAGING_DEPOT_PROJECT_ID:?Set STAGING_DEPOT_PROJECT_ID in the staging environment}"
+          : "${STAGING_DEPOT_PROJECT_TOKEN:?Set STAGING_DEPOT_PROJECT_TOKEN in the staging environment}"
+
+      - name: Configure ECR destination
+        env:
+          ECR_REGION: ${{ vars[startsWith(github.ref, 'refs/tags/') && 'ECR_REGION' || 'STAGING_ECR_REGION'] }}
+          ECR_REGISTRY: ${{ vars[startsWith(github.ref, 'refs/tags/') && 'ECR_REGISTRY' || 'STAGING_ECR_REGISTRY'] }}
+          ECR_REPOSITORY: ${{ vars[startsWith(github.ref, 'refs/tags/') && 'ECR_REPOSITORY' || 'STAGING_ECR_REPOSITORY'] }}
+        run: |
+          set -euo pipefail
+          : "${ECR_REGION:?Set the ECR region for this environment}"
+          : "${ECR_REGISTRY:?Set the ECR registry for this environment}"
+          : "${ECR_REPOSITORY:?Set the ECR repository for this environment}"
+          printf '%s\n' "ECR_REGION=$ECR_REGION" "ECR_REGISTRY=$ECR_REGISTRY" \
+            "ECR_REPOSITORY=$ECR_REPOSITORY" >> "$GITHUB_ENV"
 
       - name: Resolve image version
         id: resolve_version
@@ -131,6 +156,11 @@ jobs:
           VERSION_INPUT: ${{ inputs.version_override || inputs.image_tag }}
         run: |
           set -euo pipefail
+
+          if [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == "refs/heads/main" ]]; then
+            echo "VERSION=main-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           VERSION="${VERSION_INPUT}"
 
@@ -204,7 +234,7 @@ jobs:
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
-          role-to-assume: ${{ secrets.AWS_ECR_PUSH_ROLE_ARN }}
+          role-to-assume: ${{ secrets[startsWith(github.ref, 'refs/tags/') && 'AWS_ECR_PUSH_ROLE_ARN' || 'STAGING_ECR_PUSH_ROLE_ARN'] }}
           aws-region: ${{ env.ECR_REGION }}
 
       - name: Log in to Amazon ECR
@@ -214,14 +244,45 @@ jobs:
         id: build
         uses: depot/build-push-action@0f27be7c41d76663a98518dfe68f1c46582242c4 # v1.19.0
         with:
-          project: ${{ vars.DEPOT_PROJECT_ID }}
-          token: ${{ secrets.DEPOT_PROJECT_TOKEN }}
+          project: ${{ vars[startsWith(github.ref, 'refs/tags/') && 'DEPOT_PROJECT_ID' || 'STAGING_DEPOT_PROJECT_ID'] }}
+          token: ${{ secrets[startsWith(github.ref, 'refs/tags/') && 'DEPOT_PROJECT_TOKEN' || 'STAGING_DEPOT_PROJECT_TOKEN'] }}
           context: .
           file: ./Dockerfile
           platforms: linux/amd64,linux/arm64
           pull: true
           push: true
           tags: ${{ steps.tags.outputs.tags }}
+
+      - name: Promote the main image for staging
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+
+          # Copy the exact OCI index so both node architectures use the same commit.
+          image=$(aws ecr batch-get-image --repository-name "$ECR_REPOSITORY" \
+            --image-ids "imageDigest=$IMAGE_DIGEST" --query 'images[0]' --output json)
+          manifest=$(jq -er '.imageManifest' <<< "$image")
+          media_type=$(jq -er '.imageManifestMediaType' <<< "$image")
+          jq -e '[.manifests[].platform | select(.os == "linux") | .architecture]
+            | contains(["amd64", "arm64"])' <<< "$manifest" > /dev/null
+
+          current_digest=$(aws ecr batch-get-image --repository-name "$ECR_REPOSITORY" \
+            --image-ids imageTag=main --query 'images[0].imageId.imageDigest' --output text)
+          latest_sha=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq '.object.sha')
+          if [[ "$latest_sha" != "$GITHUB_SHA" ]]; then
+            echo "Main has advanced. Skipping promotion of $GITHUB_SHA." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          if [[ "$current_digest" != "$IMAGE_DIGEST" ]]; then
+            aws ecr put-image --repository-name "$ECR_REPOSITORY" \
+              --image-tag main --image-digest "$IMAGE_DIGEST" --image-manifest "$manifest" \
+              --image-manifest-media-type "$media_type" > /dev/null
+          fi
+          echo "Staging image: \`${ECR_REGISTRY}/${ECR_REPOSITORY}:main@${IMAGE_DIGEST}\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Output build summary
         env:
