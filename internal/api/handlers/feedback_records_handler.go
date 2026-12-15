@@ -22,6 +22,7 @@ type FeedbackRecordsService interface {
 	UpdateFeedbackRecord(ctx context.Context, id uuid.UUID, req *models.UpdateFeedbackRecordRequest) (*models.FeedbackRecord, error)
 	DeleteFeedbackRecord(ctx context.Context, id uuid.UUID) error
 	CountFeedbackRecords(ctx context.Context, filters *models.ListFeedbackRecordsFilters) (int, error)
+	DeleteFeedbackRecordsByIDs(ctx context.Context, tenantID string, ids []uuid.UUID) ([]uuid.UUID, error)
 	DeleteFeedbackRecordsByUser(ctx context.Context, filters *models.DeleteFeedbackRecordsByUserFilters) (int, error)
 }
 
@@ -217,6 +218,51 @@ func (h *FeedbackRecordsHandler) DeleteByUser(w http.ResponseWriter, r *http.Req
 	}
 
 	response.RespondJSON(w, http.StatusOK, resp)
+}
+
+// DeleteBatch handles POST /v1/feedback-records/batch-delete.
+func (h *FeedbackRecordsHandler) DeleteBatch(w http.ResponseWriter, r *http.Request) {
+	var req models.BatchDeleteFeedbackRecordsRequest
+
+	if !decodeAndValidateJSONBody(w, r, &req, maxSmallJSONBodyBytes) {
+		return
+	}
+
+	deletedIDs, err := h.service.DeleteFeedbackRecordsByIDs(r.Context(), req.TenantID, req.IDs)
+	if err != nil {
+		response.RespondErrorWithLogAttrs(w, r, err,
+			"tenant_id_present", req.TenantID != "",
+			"tenant_id_length", len(req.TenantID),
+			"requested_ids", len(req.IDs),
+		)
+
+		return
+	}
+
+	deletedSet := make(map[uuid.UUID]struct{}, len(deletedIDs))
+	for _, id := range deletedIDs {
+		deletedSet[id] = struct{}{}
+	}
+
+	// Echo both lists in request order so callers can reconcile rows deterministically.
+	deleted := make([]uuid.UUID, 0, len(deletedSet))
+
+	notDeleted := make([]uuid.UUID, 0, len(req.IDs))
+
+	for _, id := range req.IDs {
+		if _, ok := deletedSet[id]; ok {
+			deleted = append(deleted, id)
+		} else {
+			notDeleted = append(notDeleted, id)
+		}
+	}
+
+	response.RespondJSON(w, http.StatusOK, models.BatchDeleteFeedbackRecordsResponse{
+		DeletedCount:  int64(len(deleted)),
+		DeletedIDs:    deleted,
+		NotDeletedIDs: notDeleted,
+		Message:       fmt.Sprintf("Successfully deleted %d feedback records", len(deleted)),
+	})
 }
 
 // Count handles GET /v1/feedback-records/count.

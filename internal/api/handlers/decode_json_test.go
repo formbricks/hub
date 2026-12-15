@@ -395,6 +395,7 @@ func TestCustomDecodersReportTheMemberPosition(t *testing.T) {
 var decodedRequestTypes = []any{
 	&models.CreateFeedbackRecordRequest{},
 	&models.UpdateFeedbackRecordRequest{},
+	&models.BatchDeleteFeedbackRecordsRequest{},
 	&SemanticSearchRequest{},
 	&models.CreateWebhookRequest{},
 	&models.UpdateWebhookRequest{},

@@ -634,6 +634,22 @@ type DeleteFeedbackRecordsByUserResponse struct {
 	Message      string `json:"message"`
 }
 
+// BatchDeleteFeedbackRecordsRequest represents the request to delete specific feedback records by ID.
+// Records outside TenantID are never touched; IDs that do not exist in that tenant are reported as
+// not deleted rather than failing the whole request.
+type BatchDeleteFeedbackRecordsRequest struct {
+	TenantID string      `json:"tenant_id" validate:"required,no_null_bytes,no_replacement_char,max=255"`
+	IDs      []uuid.UUID `json:"ids"       validate:"min=1,max=100,unique"`
+}
+
+// BatchDeleteFeedbackRecordsResponse represents the response for deleting specific feedback records by ID.
+type BatchDeleteFeedbackRecordsResponse struct {
+	DeletedCount  int64       `json:"deleted_count"`
+	DeletedIDs    []uuid.UUID `json:"deleted_ids"`
+	NotDeletedIDs []uuid.UUID `json:"not_deleted_ids"`
+	Message       string      `json:"message"`
+}
+
 // CountFeedbackRecordsResponse represents the response for counting feedback records.
 type CountFeedbackRecordsResponse struct {
 	Count int64 `json:"count"`

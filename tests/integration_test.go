@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -171,6 +172,7 @@ func setupTestServerWithEventProviders(
 	protectedMux.HandleFunc("GET /v1/feedback-records/{id}", feedbackRecordsHandler.Get)
 	protectedMux.HandleFunc("PATCH /v1/feedback-records/{id}", feedbackRecordsHandler.Update)
 	protectedMux.HandleFunc("DELETE /v1/feedback-records/{id}", feedbackRecordsHandler.Delete)
+	protectedMux.HandleFunc("POST /v1/feedback-records/batch-delete", feedbackRecordsHandler.DeleteBatch)
 	protectedMux.HandleFunc("DELETE /v1/feedback-records", feedbackRecordsHandler.DeleteByUser)
 	protectedMux.HandleFunc("DELETE /v1/tenants/{tenant_id}/feedback-records", feedbackRecordsPurgeHandler.Purge)
 	protectedMux.HandleFunc("POST /v1/tenants/{tenant_id}/enrichments/retry", enrichmentRetryHandler.Retry)
@@ -1485,6 +1487,230 @@ func cleanupTenantDataBestEffort(ctx context.Context, client *http.Client, serve
 	if err == nil {
 		_ = resp.Body.Close()
 	}
+}
+
+func TestBatchDeleteFeedbackRecords(t *testing.T) {
+	server, cleanup := setupTestServer(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	client := &http.Client{}
+	tenantA := "test-batch-delete-a-" + uuid.NewString()
+	tenantB := "test-batch-delete-b-" + uuid.NewString()
+
+	createRecord := func(tenantID, fieldID string) string {
+		t.Helper()
+
+		body, err := json.Marshal(map[string]any{
+			"source_type":   "formbricks",
+			"submission_id": uuid.NewString(),
+			"tenant_id":     tenantID,
+			"field_id":      fieldID,
+			"field_type":    "text",
+			"value_text":    "batch delete test",
+		})
+		require.NoError(t, err)
+
+		req, err := http.NewRequestWithContext(
+			ctx, http.MethodPost, server.URL+"/v1/feedback-records", bytes.NewReader(body))
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer "+testAPIKey)
+		req.Header.Set("Content-Type", "application/json")
+
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+
+		defer func() { _ = resp.Body.Close() }()
+
+		require.Equal(t, http.StatusCreated, resp.StatusCode)
+
+		var record models.FeedbackRecord
+		require.NoError(t, decodeData(resp, &record))
+
+		return record.ID.String()
+	}
+
+	requireStatus := func(id string, want int) {
+		t.Helper()
+
+		req, err := http.NewRequestWithContext(
+			ctx, http.MethodGet, server.URL+"/v1/feedback-records/"+id, http.NoBody)
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer "+testAPIKey)
+
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+
+		defer func() { _ = resp.Body.Close() }()
+
+		assert.Equal(t, want, resp.StatusCode, "record %s", id)
+	}
+
+	batchDelete := func(payload any) (int, []byte) {
+		t.Helper()
+
+		body, err := json.Marshal(payload)
+		require.NoError(t, err)
+
+		req, err := http.NewRequestWithContext(
+			ctx, http.MethodPost, server.URL+"/v1/feedback-records/batch-delete", bytes.NewReader(body))
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer "+testAPIKey)
+		req.Header.Set("Content-Type", "application/json")
+
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+
+		defer func() { _ = resp.Body.Close() }()
+
+		respBody, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+
+		return resp.StatusCode, respBody
+	}
+
+	recordA1 := createRecord(tenantA, "a1")
+	recordA2 := createRecord(tenantA, "a2")
+	recordA3 := createRecord(tenantA, "a3")
+	recordB1 := createRecord(tenantB, "b1")
+	recordB2 := createRecord(tenantB, "b2")
+	missingID := uuid.NewString()
+
+	requestedIDs := []string{recordA1, recordA2, recordB1, missingID}
+
+	t.Run("deletes only records in the requested tenant and reports not deleted ids", func(t *testing.T) {
+		status, body := batchDelete(map[string]any{"tenant_id": tenantA, "ids": requestedIDs})
+		require.Equal(t, http.StatusOK, status, "body: %s", string(body))
+
+		var resp models.BatchDeleteFeedbackRecordsResponse
+		require.NoError(t, json.Unmarshal(body, &resp))
+		assert.Equal(t, int64(2), resp.DeletedCount)
+		assert.Equal(t, []string{recordA1, recordA2}, uuidStrings(resp.DeletedIDs))
+		assert.Equal(t, []string{recordB1, missingID}, uuidStrings(resp.NotDeletedIDs))
+		assert.Equal(t, "Successfully deleted 2 feedback records", resp.Message)
+
+		requireStatus(recordA1, http.StatusNotFound)
+		requireStatus(recordA2, http.StatusNotFound)
+		requireStatus(recordA3, http.StatusOK)
+		requireStatus(recordB1, http.StatusOK)
+		requireStatus(recordB2, http.StatusOK)
+	})
+
+	t.Run("repeated request is idempotent and deletes nothing", func(t *testing.T) {
+		status, body := batchDelete(map[string]any{"tenant_id": tenantA, "ids": requestedIDs})
+		require.Equal(t, http.StatusOK, status, "body: %s", string(body))
+
+		var resp models.BatchDeleteFeedbackRecordsResponse
+		require.NoError(t, json.Unmarshal(body, &resp))
+		assert.Equal(t, int64(0), resp.DeletedCount)
+		assert.Empty(t, resp.DeletedIDs)
+		assert.Equal(t, requestedIDs, uuidStrings(resp.NotDeletedIDs))
+		assert.Equal(t, "Successfully deleted 0 feedback records", resp.Message)
+	})
+
+	t.Run("invalid requests return validation problems", func(t *testing.T) {
+		tooManyIDs := make([]string, 0, 101)
+		for range 101 {
+			tooManyIDs = append(tooManyIDs, uuid.NewString())
+		}
+
+		cases := []struct {
+			name         string
+			payload      any
+			wantParam    string
+			wantReasonIn string
+		}{
+			{
+				name:         "missing tenant_id",
+				payload:      map[string]any{"ids": []string{recordA3}},
+				wantParam:    "tenant_id",
+				wantReasonIn: "is required",
+			},
+			{
+				name:         "missing ids",
+				payload:      map[string]any{"tenant_id": tenantA},
+				wantParam:    "ids",
+				wantReasonIn: "must be at least 1",
+			},
+			{
+				name:         "empty ids",
+				payload:      map[string]any{"tenant_id": tenantA, "ids": []string{}},
+				wantParam:    "ids",
+				wantReasonIn: "must be at least 1",
+			},
+			{
+				name:         "duplicate ids",
+				payload:      map[string]any{"tenant_id": tenantA, "ids": []string{recordA3, recordA3}},
+				wantParam:    "ids",
+				wantReasonIn: "must not contain duplicate values",
+			},
+			{
+				name:         "more than 100 ids",
+				payload:      map[string]any{"tenant_id": tenantA, "ids": tooManyIDs},
+				wantParam:    "ids",
+				wantReasonIn: "must be at most 100",
+			},
+			{
+				name:         "invalid uuid",
+				payload:      map[string]any{"tenant_id": tenantA, "ids": []string{"not-a-uuid"}},
+				wantParam:    "ids[0]",
+				wantReasonIn: "",
+			},
+			{
+				name:         "unknown field",
+				payload:      map[string]any{"tenant_id": tenantA, "ids": []string{recordA3}, "extra": true},
+				wantParam:    "extra",
+				wantReasonIn: response.ReasonJSONMemberUnknown,
+			},
+			{
+				name:         "overlength tenant_id",
+				payload:      map[string]any{"tenant_id": strings.Repeat("a", 256), "ids": []string{recordA3}},
+				wantParam:    "tenant_id",
+				wantReasonIn: "must be at most 255",
+			},
+		}
+
+		for _, testCase := range cases {
+			t.Run(testCase.name, func(t *testing.T) {
+				status, body := batchDelete(testCase.payload)
+				require.Equal(t, http.StatusBadRequest, status, "body: %s", string(body))
+
+				var problem response.ProblemDetails
+				require.NoError(t, json.Unmarshal(body, &problem))
+				assert.Equal(t, response.CodeValidation, problem.Code)
+				require.NotEmpty(t, problem.InvalidParams)
+
+				var matched bool
+
+				for _, param := range problem.InvalidParams {
+					if param.Name == testCase.wantParam {
+						matched = true
+
+						if testCase.wantReasonIn != "" {
+							assert.Contains(t, param.Reason, testCase.wantReasonIn)
+						}
+					}
+				}
+
+				assert.True(t, matched, "invalid_params = %+v, want %q", problem.InvalidParams, testCase.wantParam)
+			})
+		}
+
+		// None of the rejected calls deleted the still-present record.
+		requireStatus(recordA3, http.StatusOK)
+	})
+
+	cleanupTenantDataBestEffort(ctx, client, server.URL, tenantA)
+	cleanupTenantDataBestEffort(ctx, client, server.URL, tenantB)
+}
+
+func uuidStrings(ids []uuid.UUID) []string {
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		out[i] = id.String()
+	}
+
+	return out
 }
 
 // TestFeedbackRecordsRepository_DeleteByUser tests the repository DeleteByUser return value (deleted IDs).

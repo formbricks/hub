@@ -23,6 +23,7 @@ import (
 type mockFeedbackRecordsService struct {
 	countFunc        func(ctx context.Context, filters *models.ListFeedbackRecordsFilters) (int, error)
 	createFunc       func(ctx context.Context, req *models.CreateFeedbackRecordRequest) (*models.FeedbackRecord, error)
+	deleteByIDsFunc  func(ctx context.Context, tenantID string, ids []uuid.UUID) ([]uuid.UUID, error)
 	deleteByUserFunc func(ctx context.Context, filters *models.DeleteFeedbackRecordsByUserFilters) (int, error)
 	getFunc          func(ctx context.Context, id uuid.UUID) (*models.FeedbackRecord, error)
 }
@@ -79,6 +80,16 @@ func (m *mockFeedbackRecordsService) CountFeedbackRecords(
 	}
 
 	return 0, nil
+}
+
+func (m *mockFeedbackRecordsService) DeleteFeedbackRecordsByIDs(
+	ctx context.Context, tenantID string, ids []uuid.UUID,
+) ([]uuid.UUID, error) {
+	if m.deleteByIDsFunc != nil {
+		return m.deleteByIDsFunc(ctx, tenantID, ids)
+	}
+
+	return nil, nil
 }
 
 func (m *mockFeedbackRecordsService) DeleteFeedbackRecordsByUser(
@@ -448,6 +459,276 @@ func TestFeedbackRecordsHandler_DeleteByUser(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, int64(0), resp.DeletedCount)
 		assert.Equal(t, "Successfully deleted 0 feedback records", resp.Message)
+	})
+}
+
+func TestFeedbackRecordsHandler_DeleteBatch(t *testing.T) {
+	idA := uuid.Must(uuid.NewV7())
+	idB := uuid.Must(uuid.NewV7())
+	idC := uuid.Must(uuid.NewV7())
+
+	deleteBatchRequest := func(body string) *http.Request {
+		return httptest.NewRequestWithContext(
+			context.Background(), http.MethodPost, "http://test/v1/feedback-records/batch-delete", strings.NewReader(body))
+	}
+
+	t.Run("success returns deleted and not deleted IDs in request order", func(t *testing.T) {
+		mock := &mockFeedbackRecordsService{
+			deleteByIDsFunc: func(_ context.Context, tenantID string, ids []uuid.UUID) ([]uuid.UUID, error) {
+				assert.Equal(t, "org-123", tenantID)
+				assert.Equal(t, []uuid.UUID{idA, idB, idC}, ids)
+
+				// Return the deleted IDs out of order to prove the handler echoes request order.
+				return []uuid.UUID{idC, idA}, nil
+			},
+		}
+		handler := NewFeedbackRecordsHandler(mock)
+
+		body, err := json.Marshal(map[string]any{
+			"tenant_id": "org-123",
+			"ids":       []string{idA.String(), idB.String(), idC.String()},
+		})
+		require.NoError(t, err)
+
+		rec := httptest.NewRecorder()
+		handler.DeleteBatch(rec, deleteBatchRequest(string(body)))
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.Contains(t, rec.Header().Get("Content-Type"), "application/json")
+
+		var resp models.BatchDeleteFeedbackRecordsResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Equal(t, int64(2), resp.DeletedCount)
+		assert.Equal(t, []uuid.UUID{idA, idC}, resp.DeletedIDs)
+		assert.Equal(t, []uuid.UUID{idB}, resp.NotDeletedIDs)
+		assert.Equal(t, "Successfully deleted 2 feedback records", resp.Message)
+	})
+
+	t.Run("zero deleted returns 200 with empty arrays, not null", func(t *testing.T) {
+		mock := &mockFeedbackRecordsService{
+			deleteByIDsFunc: func(context.Context, string, []uuid.UUID) ([]uuid.UUID, error) {
+				return []uuid.UUID{}, nil
+			},
+		}
+		handler := NewFeedbackRecordsHandler(mock)
+
+		body, err := json.Marshal(map[string]any{
+			"tenant_id": "org-123",
+			"ids":       []string{idA.String()},
+		})
+		require.NoError(t, err)
+
+		rec := httptest.NewRecorder()
+		handler.DeleteBatch(rec, deleteBatchRequest(string(body)))
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.JSONEq(t, `{
+			"deleted_count": 0,
+			"deleted_ids": [],
+			"not_deleted_ids": ["`+idA.String()+`"],
+			"message": "Successfully deleted 0 feedback records"
+		}`, rec.Body.String())
+	})
+
+	t.Run("missing tenant_id returns validation problem", func(t *testing.T) {
+		handler := NewFeedbackRecordsHandler(&mockFeedbackRecordsService{})
+
+		body, err := json.Marshal(map[string]any{"ids": []string{idA.String()}})
+		require.NoError(t, err)
+
+		rec := httptest.NewRecorder()
+		handler.DeleteBatch(rec, deleteBatchRequest(string(body)))
+
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+
+		var problem response.ProblemDetails
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &problem))
+		assert.Equal(t, response.CodeValidation, problem.Code)
+		assert.Contains(t, problem.InvalidParams, response.InvalidParam{Name: "tenant_id", Reason: "is required"})
+	})
+
+	t.Run("missing ids returns validation problem", func(t *testing.T) {
+		handler := NewFeedbackRecordsHandler(&mockFeedbackRecordsService{})
+
+		rec := httptest.NewRecorder()
+		handler.DeleteBatch(rec, deleteBatchRequest(`{"tenant_id":"org-123"}`))
+
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+
+		var problem response.ProblemDetails
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &problem))
+		assert.Contains(t, problem.InvalidParams, response.InvalidParam{Name: "ids", Reason: "must be at least 1"})
+	})
+
+	t.Run("empty ids returns validation problem", func(t *testing.T) {
+		handler := NewFeedbackRecordsHandler(&mockFeedbackRecordsService{})
+
+		rec := httptest.NewRecorder()
+		handler.DeleteBatch(rec, deleteBatchRequest(`{"tenant_id":"org-123","ids":[]}`))
+
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+
+		var problem response.ProblemDetails
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &problem))
+		assert.Contains(t, problem.InvalidParams, response.InvalidParam{Name: "ids", Reason: "must be at least 1"})
+	})
+
+	t.Run("duplicate ids returns validation problem", func(t *testing.T) {
+		handler := NewFeedbackRecordsHandler(&mockFeedbackRecordsService{})
+
+		body, err := json.Marshal(map[string]any{
+			"tenant_id": "org-123",
+			"ids":       []string{idA.String(), idA.String()},
+		})
+		require.NoError(t, err)
+
+		rec := httptest.NewRecorder()
+		handler.DeleteBatch(rec, deleteBatchRequest(string(body)))
+
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+
+		var problem response.ProblemDetails
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &problem))
+		assert.Contains(t, problem.InvalidParams, response.InvalidParam{
+			Name: "ids", Reason: "must not contain duplicate values",
+		})
+	})
+
+	t.Run("more than 100 ids returns validation problem", func(t *testing.T) {
+		handler := NewFeedbackRecordsHandler(&mockFeedbackRecordsService{})
+
+		ids := make([]string, 0, 101)
+		for range 101 {
+			ids = append(ids, uuid.NewString())
+		}
+
+		body, err := json.Marshal(map[string]any{"tenant_id": "org-123", "ids": ids})
+		require.NoError(t, err)
+
+		rec := httptest.NewRecorder()
+		handler.DeleteBatch(rec, deleteBatchRequest(string(body)))
+
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+
+		var problem response.ProblemDetails
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &problem))
+		assert.Contains(t, problem.InvalidParams, response.InvalidParam{Name: "ids", Reason: "must be at most 100"})
+	})
+
+	t.Run("invalid UUID returns validation problem naming the element", func(t *testing.T) {
+		handler := NewFeedbackRecordsHandler(&mockFeedbackRecordsService{})
+
+		body, err := json.Marshal(map[string]any{"tenant_id": "org-123", "ids": []string{"not-a-uuid"}})
+		require.NoError(t, err)
+
+		rec := httptest.NewRecorder()
+		handler.DeleteBatch(rec, deleteBatchRequest(string(body)))
+
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+
+		var problem response.ProblemDetails
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &problem))
+		assert.Equal(t, response.CodeValidation, problem.Code)
+		require.Len(t, problem.InvalidParams, 1)
+		assert.Equal(t, "ids[0]", problem.InvalidParams[0].Name)
+	})
+
+	t.Run("unknown field returns validation problem", func(t *testing.T) {
+		handler := NewFeedbackRecordsHandler(&mockFeedbackRecordsService{})
+
+		body, err := json.Marshal(map[string]any{
+			"tenant_id": "org-123",
+			"ids":       []string{idA.String()},
+			"extra":     true,
+		})
+		require.NoError(t, err)
+
+		rec := httptest.NewRecorder()
+		handler.DeleteBatch(rec, deleteBatchRequest(string(body)))
+
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+
+		var problem response.ProblemDetails
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &problem))
+		assert.Contains(t, problem.InvalidParams, response.InvalidParam{
+			Name: "extra", Reason: response.ReasonJSONMemberUnknown,
+		})
+	})
+
+	t.Run("oversized body returns 413", func(t *testing.T) {
+		handler := NewFeedbackRecordsHandler(&mockFeedbackRecordsService{})
+
+		body := `{"tenant_id":"org-123","ids":["` + idA.String() + `"],"pad":"` + strings.Repeat("a", maxSmallJSONBodyBytes) + `"}`
+		rec := httptest.NewRecorder()
+		handler.DeleteBatch(rec, deleteBatchRequest(body))
+
+		assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+	})
+
+	t.Run("service validation error returns 400", func(t *testing.T) {
+		mock := &mockFeedbackRecordsService{
+			deleteByIDsFunc: func(context.Context, string, []uuid.UUID) ([]uuid.UUID, error) {
+				return nil, huberrors.NewValidationError("tenant_id", "tenant_id is required and cannot be empty")
+			},
+		}
+		handler := NewFeedbackRecordsHandler(mock)
+
+		body, err := json.Marshal(map[string]any{
+			"tenant_id": "   ",
+			"ids":       []string{idA.String()},
+		})
+		require.NoError(t, err)
+
+		rec := httptest.NewRecorder()
+		handler.DeleteBatch(rec, deleteBatchRequest(string(body)))
+
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.Contains(t, rec.Header().Get("Content-Type"), "application/problem+json")
+	})
+
+	t.Run("tenant write conflict returns 409 with retryable code", func(t *testing.T) {
+		mock := &mockFeedbackRecordsService{
+			deleteByIDsFunc: func(context.Context, string, []uuid.UUID) ([]uuid.UUID, error) {
+				return nil, huberrors.NewTenantWriteConflictError("tenant data purge in progress for this tenant; retry later")
+			},
+		}
+		handler := NewFeedbackRecordsHandler(mock)
+
+		body, err := json.Marshal(map[string]any{
+			"tenant_id": "org-123",
+			"ids":       []string{idA.String()},
+		})
+		require.NoError(t, err)
+
+		rec := httptest.NewRecorder()
+		handler.DeleteBatch(rec, deleteBatchRequest(string(body)))
+
+		assert.Equal(t, http.StatusConflict, rec.Code)
+
+		var problem response.ProblemDetails
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &problem))
+		assert.Equal(t, response.CodeTenantWriteConflict, problem.Code)
+		assert.Equal(t, response.ProblemTypeTenantWriteConflict, problem.Type)
+	})
+
+	t.Run("service error returns 500", func(t *testing.T) {
+		mock := &mockFeedbackRecordsService{
+			deleteByIDsFunc: func(context.Context, string, []uuid.UUID) ([]uuid.UUID, error) {
+				return nil, assert.AnError
+			},
+		}
+		handler := NewFeedbackRecordsHandler(mock)
+
+		body, err := json.Marshal(map[string]any{
+			"tenant_id": "org-123",
+			"ids":       []string{idA.String()},
+		})
+		require.NoError(t, err)
+
+		rec := httptest.NewRecorder()
+		handler.DeleteBatch(rec, deleteBatchRequest(string(body)))
+
+		assert.Equal(t, http.StatusInternalServerError, rec.Code)
 	})
 }
 
