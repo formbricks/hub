@@ -42,6 +42,10 @@ func finishClassificationFailure(ctx context.Context, transaction tenantWriteTx,
 		state, reason = "incomplete", "processing_incomplete"
 	}
 
+	if models.IsPermanentTaxonomyProviderFailure(models.TaxonomyClassifyUnsupported, job.Reason) {
+		state, reason = "unsupported", *job.Reason
+	}
+
 	if _, err := transaction.Exec(ctx, `INSERT INTO taxonomy_record_processing
  (run_id,tenant_id,feedback_record_id,source_hash,state,reason)
  SELECT $3::uuid,tenant_id,feedback_record_id,source_hash,

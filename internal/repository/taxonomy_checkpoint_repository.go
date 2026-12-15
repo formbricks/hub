@@ -99,9 +99,12 @@ func (r *TaxonomyJobsRepository) CheckpointClassificationBatch(ctx context.Conte
 		}
 
 		if permanentReason != nil {
-			finished = true
-
-			return finishPermanentTaxonomyProviderFailure(ctx, transaction, job, *permanentReason)
+			// Persist a recovery marker, not a terminal state. Finalization must acquire
+			// whole-history source guards before publishing successful peers.
+			if _, err := transaction.Exec(ctx, `UPDATE taxonomy_classification_jobs SET reason=$3
+ WHERE tenant_id=$1 AND id=$2`, job.TenantID, job.ID, *permanentReason); err != nil {
+				return fmt.Errorf("record permanent classification failure: %w", err)
+			}
 		}
 
 		return nil
