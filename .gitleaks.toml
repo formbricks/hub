@@ -8,5 +8,5 @@ useDefault = true
 [allowlist]
 description = "Dummy integration-test API key (test-api-key-12345)"
 regexes = [
-    '''test-api-key-12345''',
+    '''^test-api-key-12345$''',
 ]
