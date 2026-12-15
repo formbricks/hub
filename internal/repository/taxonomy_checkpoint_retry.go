@@ -18,3 +18,18 @@ func checkpointTaxonomyProviderRetry(ctx context.Context, transaction tenantWrit
 
 	return nil
 }
+
+func finishPermanentTaxonomyProviderFailure(ctx context.Context, transaction tenantWriteTx,
+	job *models.TaxonomyJob, reason string,
+) error {
+	progress, err := readClassificationProgress(ctx, transaction, job)
+	if err != nil {
+		return err
+	}
+
+	if err := saveClassificationProgress(ctx, transaction, job, progress, true); err != nil {
+		return err
+	}
+
+	return setClassificationJobTerminal(ctx, transaction, job, "unsupported", reason)
+}

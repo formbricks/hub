@@ -81,19 +81,29 @@ func (r *TaxonomyJobsRepository) ResumeJob(ctx context.Context, jobID uuid.UUID,
 
 		if recoverableFailure {
 			table := "taxonomy_classification_inputs"
+			minimumAttempts := 0
+
 			if job.Phase == "discovery" {
 				table = "taxonomy_discovery_inputs"
+				minimumAttempts = 1
 			}
 			// Fixed table names only. Resume preserves each original's lifetime semantic-attempt cap.
 			updated, err := transaction.Exec(ctx, `UPDATE `+table+` SET state='pending',updated_at=NOW()
- WHERE tenant_id=$1 AND job_id=$2 AND state IN ('failed','incomplete','unsupported') AND attempts>0 AND attempts<$3`,
-				job.TenantID, job.ID, models.TaxonomyJobMaxAttempts)
+ WHERE tenant_id=$1 AND job_id=$2 AND state IN ('failed','incomplete','unsupported') AND attempts>=$4 AND attempts<$3`,
+				job.TenantID, job.ID, models.TaxonomyJobMaxAttempts, minimumAttempts)
 			if err != nil {
 				return fmt.Errorf("resume unfinished taxonomy checkpoints: %w", err)
 			}
 
 			if updated.RowsAffected() == 0 {
-				return huberrors.NewConflictError("unfinished originals exhausted their attempts; start a new Refresh")
+				pending, err := hasPendingDiscoveryForResume(ctx, transaction, job)
+				if err != nil {
+					return err
+				}
+
+				if !pending {
+					return huberrors.NewConflictError("unfinished originals exhausted their attempts; start a new Refresh")
+				}
 			}
 		}
 
@@ -124,4 +134,22 @@ func (r *TaxonomyJobsRepository) ResumeJob(ctx context.Context, jobID uuid.UUID,
 	}
 
 	return result, nil
+}
+
+// A permanent discovery failure can leave eligible inputs pending after all attempted inputs are exhausted.
+func hasPendingDiscoveryForResume(ctx context.Context, transaction tenantWriteTx, job *models.TaxonomyJob) (bool, error) {
+	if job.Phase != "discovery" ||
+		!models.IsPermanentTaxonomyProviderFailure(models.TaxonomyClassifyStatus(job.State), job.Reason) {
+		return false, nil
+	}
+
+	var pending bool
+
+	if err := transaction.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM taxonomy_discovery_inputs
+ WHERE tenant_id=$1 AND job_id=$2 AND state='pending' AND attempts<$3)`,
+		job.TenantID, job.ID, models.TaxonomyJobMaxAttempts).Scan(&pending); err != nil {
+		return false, fmt.Errorf("check pending discovery inputs for Resume: %w", err)
+	}
+
+	return pending, nil
 }

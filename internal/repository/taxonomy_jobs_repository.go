@@ -36,9 +36,13 @@ const classificationJobSelect = `SELECT id,tenant_id,run_id,kind,state,phase,
  CASE WHEN phase='discovery' THEN EXISTS(SELECT 1 FROM taxonomy_discovery_inputs input
  WHERE input.tenant_id=taxonomy_classification_jobs.tenant_id AND input.job_id=taxonomy_classification_jobs.id
  AND input.state IN ('failed','unsupported','incomplete') AND input.attempts>0 AND input.attempts<5)
+ OR (state='unsupported' AND reason IN ('provider_invalid_request','unsupported_schema','provider_authentication','provider_permission')
+ AND EXISTS(SELECT 1 FROM taxonomy_discovery_inputs input
+ WHERE input.tenant_id=taxonomy_classification_jobs.tenant_id AND input.job_id=taxonomy_classification_jobs.id
+ AND input.state='pending' AND input.attempts<5))
  ELSE EXISTS(SELECT 1 FROM taxonomy_classification_inputs input
  WHERE input.tenant_id=taxonomy_classification_jobs.tenant_id AND input.job_id=taxonomy_classification_jobs.id
- AND input.state IN ('failed','unsupported','incomplete') AND input.attempts>0 AND input.attempts<5) END ELSE FALSE END
+ AND input.state IN ('failed','unsupported','incomplete') AND input.attempts<5) END ELSE FALSE END
  FROM taxonomy_classification_jobs`
 
 func scanClassificationJob(row pgx.Row) (*models.TaxonomyJob, error) {

@@ -44,6 +44,12 @@ func (r *TaxonomyJobsRepository) ClaimClassificationBatch(ctx context.Context, t
 			return huberrors.NewConflictError("topic discovery has not completed")
 		}
 
+		if models.IsPermanentTaxonomyProviderFailure(models.TaxonomyClassifyUnsupported, job.Reason) {
+			checkCompletion = true
+
+			return nil
+		}
+
 		token, err := leaseTaxonomyBatch(ctx, transaction, job)
 		if err != nil {
 			return err

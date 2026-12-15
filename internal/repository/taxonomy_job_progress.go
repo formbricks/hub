@@ -45,7 +45,8 @@ func finishClassificationInputs(ctx context.Context, transaction tenantWriteTx, 
 		return false, err
 	}
 
-	if progress.pending > 0 {
+	permanentFailure := models.IsPermanentTaxonomyProviderFailure(models.TaxonomyClassifyUnsupported, job.Reason)
+	if progress.pending > 0 && !permanentFailure {
 		return false, saveClassificationProgress(ctx, transaction, job, progress, false)
 	}
 
@@ -61,6 +62,18 @@ func finishClassificationInputs(ctx context.Context, transaction tenantWriteTx, 
 
 	if err != nil || !current {
 		return !current, err
+	}
+
+	if permanentFailure {
+		// The provider cannot process the remainder with this configuration. Retain an
+		// explicit outcome without spending attempts on originals never dispatched.
+		if _, err := transaction.Exec(ctx, `UPDATE taxonomy_classification_inputs SET
+ state=CASE WHEN result->>'status' IN ('failed','unsupported','incomplete') THEN result->>'status' ELSE 'unsupported' END,
+ result=CASE WHEN result->>'status' IN ('failed','unsupported','incomplete') THEN result
+ ELSE jsonb_build_object('reason',$3::text) END,updated_at=NOW()
+ WHERE tenant_id=$1 AND job_id=$2 AND state='pending'`, job.TenantID, job.ID, *job.Reason); err != nil {
+			return false, fmt.Errorf("record undispatched classification outcomes: %w", err)
+		}
 	}
 	// Recount after locking sources: an erasure may have committed while those locks were acquired.
 	progress, err = readClassificationProgress(ctx, transaction, job)
