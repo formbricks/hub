@@ -124,7 +124,8 @@ jobs:
           HUB_EMBEDDING_HARNESS_REPORT: ${{ runner.temp }}/embedding-harness.json
         run: |
           docker exec "${{ job.services.postgres.id }}" createdb -U postgres embedding_harness
-          DATABASE_URL="$HUB_EMBEDDING_HARNESS_DATABASE_URL" make init-db river-migrate
+          goose -dir migrations postgres "$HUB_EMBEDDING_HARNESS_DATABASE_URL" up
+          river migrate-up --database-url "$HUB_EMBEDDING_HARNESS_DATABASE_URL"
           make test-embedding-harness
 
       - name: Upload embedding harness results

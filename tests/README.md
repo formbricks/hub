@@ -34,10 +34,13 @@ go test ./tests/... -v -cover
 
 Run the harness against a fresh pgvector database named `embedding_harness` on a literal loopback
 address. Apply the Hub and River migrations first. Use a new disposable database for every run.
+Pass the harness URL directly to both migration commands so they target that database even when
+`.env` defines `DATABASE_URL`.
 
 ```bash
 export HUB_EMBEDDING_HARNESS_DATABASE_URL='postgres://postgres:postgres@127.0.0.1:5432/embedding_harness?sslmode=disable'
-DATABASE_URL="$HUB_EMBEDDING_HARNESS_DATABASE_URL" make init-db river-migrate
+goose -dir migrations postgres "$HUB_EMBEDDING_HARNESS_DATABASE_URL" up
+river migrate-up --database-url "$HUB_EMBEDDING_HARNESS_DATABASE_URL"
 HUB_EMBEDDING_HARNESS_REPORT=/tmp/hub-embedding-harness.json make test-embedding-harness
 ```
 
