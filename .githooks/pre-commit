@@ -50,9 +50,8 @@ if [ -z "$STAGED_GO_RELEVANT" ]; then
     exit 0
 fi
 
-# Check if golangci-lint is installed
-if ! command -v golangci-lint >/dev/null 2>&1; then
-    echo "Error: golangci-lint not found. Install it with: make install-tools"
+# Check that golangci-lint is installed at the Makefile's pinned version
+if ! make check-golangci-lint; then
     exit 1
 fi
 

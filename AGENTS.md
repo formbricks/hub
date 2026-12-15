@@ -152,6 +152,7 @@ landing page needs checking in light *and* dark mode.
 ## Testing Guidelines
 - Unit tests live beside the code in `internal/**`, `cmd/api` and `cmd/worker` and need no database: `make test-unit`.
 - Integration tests live under `tests/` and require a pgvector-enabled Postgres (`DATABASE_URL` pointing at a `test_db` with migrations applied): `make tests`. `make test-all` runs both.
+- To run them locally, start Docker (on this Mac, Docker Desktop is installed but not auto-started: `open -a Docker`), copy `.env.example` to `.env`, and run `make dev-setup` (or start only `docker compose up -d postgres`, install tools with `make install-tools`, then `make init-db`). When Docker is unavailable, skipping local integration and relying on CI's pg16/pg17/pg18 matrix is acceptable — say so in the PR evidence.
 - Name test files `*_test.go` and test functions `TestXxx`.
 - Use `make tests-coverage` / `make check-coverage` when adding meaningful logic (the threshold excludes the `cmd/*` main packages).
 - Tenant-isolation changes must include an alternate-path regression test (see Multi-Tenancy & Data Isolation).
