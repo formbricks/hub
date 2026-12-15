@@ -1144,7 +1144,9 @@ func (r *FeedbackRecordsRepository) Delete(ctx context.Context, id uuid.UUID) er
 func (r *FeedbackRecordsRepository) DeleteByIDs(
 	ctx context.Context, tenantID string, ids []uuid.UUID,
 ) ([]uuid.UUID, error) {
-	if strings.TrimSpace(tenantID) == "" {
+	// Normalize here too so direct callers take the same advisory lock key as the tenant purge.
+	tenantID = strings.TrimSpace(tenantID)
+	if tenantID == "" {
 		return nil, huberrors.NewValidationError("tenant_id", "tenant_id is required")
 	}
 

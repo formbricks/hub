@@ -23,11 +23,17 @@ type openAPIBatchDeleteSpec struct {
 		Schemas map[string]struct {
 			Required   []string `yaml:"required"`
 			Properties map[string]struct {
-				MinLength   *int  `yaml:"minLength"`
-				MaxLength   *int  `yaml:"maxLength"`
-				MinItems    *int  `yaml:"minItems"`
-				MaxItems    *int  `yaml:"maxItems"`
-				UniqueItems *bool `yaml:"uniqueItems"`
+				Type        any    `yaml:"type"`
+				Pattern     string `yaml:"pattern"`
+				MinLength   *int   `yaml:"minLength"`
+				MaxLength   *int   `yaml:"maxLength"`
+				MinItems    *int   `yaml:"minItems"`
+				MaxItems    *int   `yaml:"maxItems"`
+				UniqueItems *bool  `yaml:"uniqueItems"`
+				Items       struct {
+					Type   string `yaml:"type"`
+					Format string `yaml:"format"`
+				} `yaml:"items"`
 			} `yaml:"properties"`
 		} `yaml:"schemas"`
 	} `yaml:"components"`
@@ -102,8 +108,30 @@ func TestOpenAPIBatchDeleteContractMatchesModel(t *testing.T) {
 		t.Fatalf("ids validate tag %q does not enforce uniqueness", idsTag)
 	}
 
+	if !strings.Contains(","+idsTag+",", ",dive,required,") {
+		t.Fatalf("ids validate tag %q does not reject null or zero UUID elements", idsTag)
+	}
+
+	if *input.Properties["ids"].MaxItems != MaxBatchDeleteFeedbackRecordIDs {
+		t.Fatalf("max batch delete constant = %d, openapi maxItems = %d",
+			MaxBatchDeleteFeedbackRecordIDs, *input.Properties["ids"].MaxItems)
+	}
+
 	if input.Properties["ids"].UniqueItems == nil || !*input.Properties["ids"].UniqueItems {
 		t.Fatal("ids uniqueItems must be true in openapi.yaml")
+	}
+
+	if input.Properties["ids"].Items.Type != "string" || input.Properties["ids"].Items.Format != "uuid" {
+		t.Fatal("ids items must document a uuid string in openapi.yaml")
+	}
+
+	tenantPattern := input.Properties["tenant_id"].Pattern
+	if !strings.Contains(tenantTag, "no_null_bytes") || !strings.Contains(tenantPattern, "\\x00") {
+		t.Fatalf("tenant_id NULL-byte rule drift: tag=%q pattern=%q", tenantTag, tenantPattern)
+	}
+
+	if !strings.Contains(tenantTag, "no_replacement_char") || !strings.Contains(tenantPattern, "\\uFFFD") {
+		t.Fatalf("tenant_id U+FFFD rule drift: tag=%q pattern=%q", tenantTag, tenantPattern)
 	}
 
 	output, found := spec.Components.Schemas["BatchDeleteFeedbackRecordsOutputBody"]
@@ -114,6 +142,21 @@ func TestOpenAPIBatchDeleteContractMatchesModel(t *testing.T) {
 	wantOutputFields := []string{"deleted_count", "deleted_ids", "not_deleted_ids", "message"}
 	if !slices.Equal(output.Required, wantOutputFields) {
 		t.Fatalf("output required = %v, want %v", output.Required, wantOutputFields)
+	}
+
+	for _, field := range []string{"deleted_ids", "not_deleted_ids"} {
+		property := output.Properties[field]
+		if property.Type != "array" || property.Items.Type != "string" || property.Items.Format != "uuid" {
+			t.Fatalf("%s must document an array of uuid strings in openapi.yaml", field)
+		}
+
+		if property.MaxItems == nil || *property.MaxItems != MaxBatchDeleteFeedbackRecordIDs {
+			t.Fatalf("%s maxItems must be %d in openapi.yaml", field, MaxBatchDeleteFeedbackRecordIDs)
+		}
+
+		if property.UniqueItems == nil || !*property.UniqueItems {
+			t.Fatalf("%s uniqueItems must be true in openapi.yaml", field)
+		}
 	}
 }
 

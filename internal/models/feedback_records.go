@@ -634,12 +634,16 @@ type DeleteFeedbackRecordsByUserResponse struct {
 	Message      string `json:"message"`
 }
 
+// MaxBatchDeleteFeedbackRecordIDs is the maximum number of record IDs accepted by one batch delete.
+const MaxBatchDeleteFeedbackRecordIDs = 100
+
 // BatchDeleteFeedbackRecordsRequest represents the request to delete specific feedback records by ID.
 // Records outside TenantID are never touched; IDs that do not exist in that tenant are reported as
-// not deleted rather than failing the whole request.
+// not deleted rather than failing the whole request. The per-element required check rejects both
+// JSON null (decoded as the zero UUID) and an explicit zero UUID.
 type BatchDeleteFeedbackRecordsRequest struct {
 	TenantID string      `json:"tenant_id" validate:"required,no_null_bytes,no_replacement_char,max=255"`
-	IDs      []uuid.UUID `json:"ids"       validate:"min=1,max=100,unique"`
+	IDs      []uuid.UUID `json:"ids"       validate:"min=1,max=100,unique,dive,required"`
 }
 
 // BatchDeleteFeedbackRecordsResponse represents the response for deleting specific feedback records by ID.

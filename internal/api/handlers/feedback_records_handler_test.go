@@ -615,6 +615,80 @@ func TestFeedbackRecordsHandler_DeleteBatch(t *testing.T) {
 		assert.Contains(t, problem.InvalidParams, response.InvalidParam{Name: "ids", Reason: "must be at most 100"})
 	})
 
+	t.Run("exactly 100 ids is accepted", func(t *testing.T) {
+		mock := &mockFeedbackRecordsService{
+			deleteByIDsFunc: func(context.Context, string, []uuid.UUID) ([]uuid.UUID, error) {
+				return []uuid.UUID{}, nil
+			},
+		}
+		handler := NewFeedbackRecordsHandler(mock)
+
+		ids := make([]string, 0, 100)
+		for range 100 {
+			ids = append(ids, uuid.NewString())
+		}
+
+		body, err := json.Marshal(map[string]any{"tenant_id": "org-123", "ids": ids})
+		require.NoError(t, err)
+
+		rec := httptest.NewRecorder()
+		handler.DeleteBatch(rec, deleteBatchRequest(string(body)))
+
+		require.Equal(t, http.StatusOK, rec.Code)
+
+		var resp models.BatchDeleteFeedbackRecordsResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Equal(t, int64(0), resp.DeletedCount)
+		assert.Len(t, resp.NotDeletedIDs, 100)
+	})
+
+	t.Run("null id returns validation problem", func(t *testing.T) {
+		handler := NewFeedbackRecordsHandler(&mockFeedbackRecordsService{})
+
+		rec := httptest.NewRecorder()
+		handler.DeleteBatch(rec, deleteBatchRequest(`{"tenant_id":"org-123","ids":[null]}`))
+
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+
+		var problem response.ProblemDetails
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &problem))
+		assert.Contains(t, problem.InvalidParams, response.InvalidParam{Name: "ids[0]", Reason: "is required"})
+	})
+
+	t.Run("invalid tenant_id characters return validation problem", func(t *testing.T) {
+		cases := []struct {
+			name         string
+			tenantID     string
+			wantReasonIn string
+		}{
+			{name: "NUL byte", tenantID: "org-a\x00b", wantReasonIn: "NULL bytes"},
+			{name: "U+FFFD", tenantID: "org-a\uFFFDb", wantReasonIn: "U+FFFD"},
+		}
+
+		for _, testCase := range cases {
+			t.Run(testCase.name, func(t *testing.T) {
+				handler := NewFeedbackRecordsHandler(&mockFeedbackRecordsService{})
+
+				body, err := json.Marshal(map[string]any{
+					"tenant_id": testCase.tenantID,
+					"ids":       []string{idA.String()},
+				})
+				require.NoError(t, err)
+
+				rec := httptest.NewRecorder()
+				handler.DeleteBatch(rec, deleteBatchRequest(string(body)))
+
+				assert.Equal(t, http.StatusBadRequest, rec.Code)
+
+				var problem response.ProblemDetails
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &problem))
+				require.Len(t, problem.InvalidParams, 1)
+				assert.Equal(t, "tenant_id", problem.InvalidParams[0].Name)
+				assert.Contains(t, problem.InvalidParams[0].Reason, testCase.wantReasonIn)
+			})
+		}
+	})
+
 	t.Run("invalid UUID returns validation problem naming the element", func(t *testing.T) {
 		handler := NewFeedbackRecordsHandler(&mockFeedbackRecordsService{})
 

@@ -430,14 +430,24 @@ func TestFeedbackRecordsService_DeleteFeedbackRecordsByIDs_PropagatesRepoError(t
 func TestFeedbackRecordsService_DeleteFeedbackRecordsByIDs_RejectsInvalidInput(t *testing.T) {
 	ctx := context.Background()
 
+	tooManyIDs := make([]uuid.UUID, 0, models.MaxBatchDeleteFeedbackRecordIDs+1)
+	for range models.MaxBatchDeleteFeedbackRecordIDs + 1 {
+		tooManyIDs = append(tooManyIDs, uuid.Must(uuid.NewV7()))
+	}
+
+	validID := uuid.Must(uuid.NewV7())
+
 	cases := []struct {
 		name     string
 		tenantID string
 		ids      []uuid.UUID
 	}{
-		{name: "blank tenant", tenantID: "   ", ids: []uuid.UUID{uuid.Must(uuid.NewV7())}},
-		{name: "overlength tenant", tenantID: strings.Repeat("a", maxTenantIDLength+1), ids: []uuid.UUID{uuid.Must(uuid.NewV7())}},
+		{name: "blank tenant", tenantID: "   ", ids: []uuid.UUID{validID}},
+		{name: "overlength tenant", tenantID: strings.Repeat("a", maxTenantIDLength+1), ids: []uuid.UUID{validID}},
 		{name: "empty ids", tenantID: "org-123", ids: nil},
+		{name: "too many ids", tenantID: "org-123", ids: tooManyIDs},
+		{name: "duplicate ids", tenantID: "org-123", ids: []uuid.UUID{validID, validID}},
+		{name: "null uuid", tenantID: "org-123", ids: []uuid.UUID{uuid.Nil}},
 	}
 
 	for _, testCase := range cases {

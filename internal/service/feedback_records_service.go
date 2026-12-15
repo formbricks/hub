@@ -563,8 +563,8 @@ func (s *FeedbackRecordsService) DeleteFeedbackRecordsByIDs(
 		return nil, err
 	}
 
-	if len(ids) == 0 {
-		return nil, huberrors.NewValidationError("ids", "ids is required and cannot be empty")
+	if err := validateBatchDeleteIDs(ids); err != nil {
+		return nil, err
 	}
 
 	deletedIDs, err := s.repo.DeleteByIDs(ctx, normalizedTenantID, ids)
@@ -580,6 +580,35 @@ func (s *FeedbackRecordsService) DeleteFeedbackRecordsByIDs(
 	}
 
 	return deletedIDs, nil
+}
+
+// validateBatchDeleteIDs re-checks the batch-delete input contract for non-HTTP callers; the handler
+// validates the same rules through struct tags, including the max and uniqueness rules.
+func validateBatchDeleteIDs(ids []uuid.UUID) error {
+	if len(ids) == 0 {
+		return huberrors.NewValidationError("ids", "ids is required and cannot be empty")
+	}
+
+	if len(ids) > models.MaxBatchDeleteFeedbackRecordIDs {
+		return huberrors.NewValidationError(
+			"ids", fmt.Sprintf("ids must contain at most %d values", models.MaxBatchDeleteFeedbackRecordIDs))
+	}
+
+	seen := make(map[uuid.UUID]struct{}, len(ids))
+
+	for _, id := range ids {
+		if id == uuid.Nil {
+			return huberrors.NewValidationError("ids", "ids must not contain null or zero UUIDs")
+		}
+
+		if _, duplicate := seen[id]; duplicate {
+			return huberrors.NewValidationError("ids", "ids must not contain duplicate values")
+		}
+
+		seen[id] = struct{}{}
+	}
+
+	return nil
 }
 
 // DeleteFeedbackRecordsByUser deletes all feedback records matching user_id.
