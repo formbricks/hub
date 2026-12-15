@@ -30,6 +30,30 @@ Run tests with coverage:
 go test ./tests/... -v -cover
 ```
 
+## Embedding recovery and load harness
+
+Run the harness against a fresh pgvector database named `embedding_harness` on a literal loopback
+address. Apply the Hub and River migrations first. Use a new disposable database for every run.
+
+```bash
+export HUB_EMBEDDING_HARNESS_DATABASE_URL='postgres://postgres:postgres@127.0.0.1:5432/embedding_harness?sslmode=disable'
+DATABASE_URL="$HUB_EMBEDDING_HARNESS_DATABASE_URL" make init-db river-migrate
+HUB_EMBEDDING_HARNESS_REPORT=/tmp/hub-embedding-harness.json make test-embedding-harness
+```
+
+The harness starts the built API and worker with temporary configuration and a local synthetic
+provider. After checking provider readiness recovery, it creates 256 versioned synthetic records
+across two opted-in tenants with concurrent semantic search and checks that search and taxonomy
+vectors converge. It then checks batch 429 handling across a graceful worker restart and
+reconciliation of missing and stale vectors. It fails if an acknowledged record lacks a current
+vector at the end of the drain, a failed batch retries early, or a later sweep calls the provider
+for a repaired fixture. The PostgreSQL 18 integration job runs the same harness and uploads the
+JSON report.
+
+The report includes API request counts, latency percentiles, ingest rate, sampled queue depth and
+age, provider calls, drain, and repair time. These measurements describe the synthetic workload
+and local provider profile. Production capacity and provider sizing require real-provider runs.
+
 ## Test Structure
 
 - `integration_test.go` - Main integration tests for all API endpoints

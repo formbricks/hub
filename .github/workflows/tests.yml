@@ -117,6 +117,24 @@ jobs:
       - name: Run integration tests
         run: make tests
 
+      - name: Run embedding recovery and load harness
+        if: matrix.postgres_image == 'pg18'
+        env:
+          HUB_EMBEDDING_HARNESS_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/embedding_harness?sslmode=disable
+          HUB_EMBEDDING_HARNESS_REPORT: ${{ runner.temp }}/embedding-harness.json
+        run: |
+          docker exec "${{ job.services.postgres.id }}" createdb -U postgres embedding_harness
+          DATABASE_URL="$HUB_EMBEDDING_HARNESS_DATABASE_URL" make init-db river-migrate
+          make test-embedding-harness
+
+      - name: Upload embedding harness results
+        if: always() && matrix.postgres_image == 'pg18'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: embedding-harness
+          path: ${{ runner.temp }}/embedding-harness.json
+          if-no-files-found: ignore
+
   coverage:
     name: Coverage
     runs-on: ubuntu-24.04
