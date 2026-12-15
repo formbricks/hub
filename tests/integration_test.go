@@ -1846,7 +1846,8 @@ func TestFeedbackRecordsRepository_DeleteByIDsNormalizesTenant(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	defer db.Close()
+	// LIFO cleanup: holdTenantWriteLock's release, then the row cleanup, then closing the pool.
+	t.Cleanup(db.Close)
 
 	repo := repository.NewFeedbackRecordsRepository(db)
 	tenantID := "repo-batch-delete-" + uuid.NewString()
