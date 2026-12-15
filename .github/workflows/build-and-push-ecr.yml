@@ -95,10 +95,6 @@ jobs:
     # AWS binds the OIDC role to the release or staging environment. Branch builds use the
     # dedicated staging configuration, including pushes to main.
     environment: ${{ startsWith(github.ref, 'refs/tags/') && 'release' || 'staging' }}
-    env:
-      ECR_REGION: ${{ vars[startsWith(github.ref, 'refs/tags/') && 'ECR_REGION' || 'STAGING_ECR_REGION'] }}
-      ECR_REGISTRY: ${{ vars[startsWith(github.ref, 'refs/tags/') && 'ECR_REGISTRY' || 'STAGING_ECR_REGISTRY'] }}
-      ECR_REPOSITORY: ${{ vars[startsWith(github.ref, 'refs/tags/') && 'ECR_REPOSITORY' || 'STAGING_ECR_REPOSITORY'] }}
     concurrency:
       group: ${{ github.event_name == 'push' && 'hub-ecr-main' || format('hub-ecr-{0}', github.run_id) }}
       queue: max
@@ -137,12 +133,22 @@ jobs:
           STAGING_DEPOT_PROJECT_TOKEN: ${{ secrets.STAGING_DEPOT_PROJECT_TOKEN }}
         run: |
           set -euo pipefail
-          : "${ECR_REGION:?Set STAGING_ECR_REGION in the staging environment}"
-          : "${ECR_REGISTRY:?Set STAGING_ECR_REGISTRY in the staging environment}"
-          : "${ECR_REPOSITORY:?Set STAGING_ECR_REPOSITORY in the staging environment}"
           : "${STAGING_ECR_PUSH_ROLE_ARN:?Set STAGING_ECR_PUSH_ROLE_ARN in the staging environment}"
           : "${STAGING_DEPOT_PROJECT_ID:?Set STAGING_DEPOT_PROJECT_ID in the staging environment}"
           : "${STAGING_DEPOT_PROJECT_TOKEN:?Set STAGING_DEPOT_PROJECT_TOKEN in the staging environment}"
+
+      - name: Configure ECR destination
+        env:
+          ECR_REGION: ${{ vars[startsWith(github.ref, 'refs/tags/') && 'ECR_REGION' || 'STAGING_ECR_REGION'] }}
+          ECR_REGISTRY: ${{ vars[startsWith(github.ref, 'refs/tags/') && 'ECR_REGISTRY' || 'STAGING_ECR_REGISTRY'] }}
+          ECR_REPOSITORY: ${{ vars[startsWith(github.ref, 'refs/tags/') && 'ECR_REPOSITORY' || 'STAGING_ECR_REPOSITORY'] }}
+        run: |
+          set -euo pipefail
+          : "${ECR_REGION:?Set the ECR region for this environment}"
+          : "${ECR_REGISTRY:?Set the ECR registry for this environment}"
+          : "${ECR_REPOSITORY:?Set the ECR repository for this environment}"
+          printf '%s\n' "ECR_REGION=$ECR_REGION" "ECR_REGISTRY=$ECR_REGISTRY" \
+            "ECR_REPOSITORY=$ECR_REPOSITORY" >> "$GITHUB_ENV"
 
       - name: Resolve image version
         id: resolve_version
