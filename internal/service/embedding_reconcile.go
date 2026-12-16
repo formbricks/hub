@@ -18,9 +18,11 @@ import (
 var ErrEmbeddingReconcileInserterUnset = errors.New("embedding reconcile: inserter not set")
 
 // embeddingRepairPriority is River's lowest priority. Every repair job carries it, the sweep's on
-// its own lane and the operator backfill's on the live queue: River runs a queue's jobs in priority
-// order, so a backfill drains at full worker concurrency only while no live job is waiting, and one
-// tenant's backfill of a large backlog cannot hold back records other tenants are writing now.
+// its own lane and the operator backfill's on the live queue. River gives each free worker slot to
+// the waiting job with the highest priority, so a live job queued behind a large backfill takes the
+// next slot that frees up rather than waiting for the backlog to drain. It does not preempt
+// backfill jobs already running: a live job can still wait up to about one backfill job's duration
+// (and, with request batching on, behind provider requests already in flight).
 const embeddingRepairPriority = 4
 
 // EmbeddingReconcileRepository is the data boundary needed by the embedding repair sweep.

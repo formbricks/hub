@@ -135,18 +135,22 @@ to a service-account key path when running outside Google Cloud). A custom
 
 #### Embedding repair
 
-Embedding work runs on two River queues on `hub-worker`, so a repair backlog cannot delay new
-records:
+Embedding work runs on three River queues on `hub-worker`. Repairs queued by the sweep have a lane
+of their own, so a repair backlog does not take worker slots from new records:
 
-| Queue                  | Work                                                                     | Concurrency per worker replica       |
-| ---------------------- | ------------------------------------------------------------------------ | ------------------------------------ |
-| `embeddings`           | Records as they are written, then `backfill-embeddings` jobs behind them | `EMBEDDING_MAX_CONCURRENT`           |
-| `embeddings_reconcile` | Repairs queued by the periodic sweep                                     | `EMBEDDING_RECONCILE_MAX_CONCURRENT` |
+| Queue                  | Work                                                                     | Class                                                      | Concurrency per worker replica       |
+| ---------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------- | ------------------------------------ |
+| `embeddings`           | Records as they are written, then `backfill-embeddings` jobs behind them | Latency: a new record is searchable once its job here runs | `EMBEDDING_MAX_CONCURRENT`           |
+| `embeddings_reconcile` | Repairs queued by the periodic sweep                                     | Throughput: bounded background repair                      | `EMBEDDING_RECONCILE_MAX_CONCURRENT` |
+| `embedding_reconcile`  | The periodic sweep itself, which selects and queues repairs              | One sweep at a time, on the leader                         | `1`                                  |
+
+Search queries embed their query text synchronously on `hub-api`, outside these queues.
 
 Concurrency is per replica: `N` worker replicas run up to `N ×` these values of jobs at once, so
-size the provider for the total (with request batching on, `EMBEDDING_BATCH_MAX_IN_FLIGHT` caps
-each replica's concurrent provider requests instead). The `embeddings_reconcile` queue keeps draining when the sweep
-is later switched off.
+size the provider for the total. With request batching on, `EMBEDDING_BATCH_MAX_IN_FLIGHT` caps
+each replica's concurrent provider requests across both embedding queues; jobs still hold their
+worker slots while they wait for one. The `embeddings_reconcile` queue keeps draining when the
+sweep is later switched off.
 
 `hub-api` queues a record's embedding jobs in the same transaction that writes it, so a crash
 cannot lose them; if the jobs cannot be queued, the write fails and the client can retry. What can
@@ -191,10 +195,12 @@ tenant gets its second, so one tenant's large backlog takes only its share of ea
 
 For incident recovery, `backfill-embeddings` queues the same work on demand, on the live
 embeddings queue so it drains at full worker concurrency. Its jobs run at River's lowest
-priority, so records written while it runs are still embedded first: a backfill only uses the
-workers live jobs leave idle. It selects what the sweep would, except
-that it does not wait out the transient-failure cooldown: it is meant to run once the provider has
-recovered. Records with a job already in flight (including the sweep's) and records the provider
+priority, so a record written while it runs takes the next free worker ahead of the backlog. A
+running backfill job is not interrupted, so a new record can still wait up to about one embedding
+call. Without `-tenant-id` the backfill queues records in id order across the deployment, not
+tenant by tenant; to keep one tenant's backlog from delaying another's repairs, run it per tenant.
+It selects what the sweep would, except that it does not wait out the transient-failure cooldown:
+it is meant to run once the provider has recovered. Records with a job already in flight (including the sweep's) and records the provider
 rejected outright are skipped, so running it twice queues nothing the second time.
 
 | Flag               | Description                                                                                                                                                                                      |

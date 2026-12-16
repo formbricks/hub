@@ -125,8 +125,8 @@ func testTaxonomyEmbeddingRecovery(t *testing.T, fieldType models.FieldType, val
 	var recordID uuid.UUID
 
 	// The fixture is its tenant's only record, so the deployment-wide sweep, which takes every
-	// tenant's first record before any tenant's second, reaches it within its bound in a shared
-	// database.
+	// tenant's first record before any tenant's second, reaches it within its 1,000-job bound unless
+	// a shared database holds that many other tenants owed work for this model.
 	err = db.QueryRow(ctx, `
 		INSERT INTO feedback_records (
 			source_type, source_id, field_id, field_label, field_type,
@@ -381,9 +381,8 @@ func TestTaxonomyEmbeddingEligibilityAgreesAcrossPaths(t *testing.T) {
 	_, err = db.Exec(ctx, `DELETE FROM river_job WHERE args->>'model' = $1`, model)
 	require.NoError(t, err)
 
-	pendingTargets, err := embeddingsRepo.ListPendingEmbeddingTargets(
-		ctx, model, models.EmbeddingInputKindTaxonomyTranslated, time.Now(), 10_000)
-	require.NoError(t, err)
+	pendingTargets := listAllPendingEmbeddingTargets(
+		ctx, t, embeddingsRepo, model, models.EmbeddingInputKindTaxonomyTranslated, time.Now())
 
 	pending := embeddingTargetIDs(pendingTargets)
 

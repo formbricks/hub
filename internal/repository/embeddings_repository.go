@@ -475,8 +475,11 @@ func (r *EmbeddingsRepository) ListPendingEmbeddingTargets(
 // owed anyway (see ListPendingEmbeddingTargets), so this costs the backlog case what the steady
 // state already costs. Measured on PostgreSQL 18, 200k records over 100 tenants, raw model, limit
 // 100, against the collected_at ordering it replaced: nothing owed ~120 ms (was ~450 ms), 1% owed
-// ~105 ms (was ~20 ms), everything owed ~215 ms (was under 1 ms). tenant_rank <= limit lets
-// Postgres stop numbering a tenant's records once no later rank could be returned.
+// ~105 ms (was ~20 ms), everything owed ~215 ms (was under 1 ms). At 1M records over 500 tenants
+// with everything owed (a new model's rollout) it takes ~1.4 s, sorting on disk under the default
+// 4 MB work_mem: within the worker deadline and below the nothing-owed cost of the old query at
+// that size. tenant_rank <= limit lets Postgres stop numbering a tenant's records once no later
+// rank could be returned.
 func tenantFairPendingEmbeddingsQuery(filter PendingEmbeddingsFilter, limit int) (string, []any) {
 	filter.AfterID = uuid.Nil
 	inner, args := pendingEmbeddingsQuery(filter, nil,

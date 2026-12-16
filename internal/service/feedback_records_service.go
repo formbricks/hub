@@ -709,7 +709,10 @@ func (s *FeedbackRecordsService) CountEmbeddingBackfill(ctx context.Context, par
 
 // BackfillEmbeddings queues an embedding job for every record owed one under params, on the live
 // embeddings queue so incident recovery runs at full worker concurrency, at River's lowest
-// priority so live jobs are always picked first (see embeddingRepairPriority). It selects what the repair
+// priority so a live job takes the next free worker slot ahead of it (see
+// embeddingRepairPriority). Without a tenant it pages in record-id order across the deployment, so
+// one tenant's large backlog is queued ahead of other tenants' repairs; run it per tenant for
+// fairness between tenants. It selects what the repair
 // sweep would (repository.PendingEmbeddingsFilter): missing, stale and orphaned vectors, skipping
 // records with a job already in flight on any queue and terminal failures, but not waiting out the
 // transient-failure cooldown (see filter). Its jobs share the sweep's unique key, so the two never

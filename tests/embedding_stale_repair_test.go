@@ -51,7 +51,8 @@ func newStaleRepairFixtures(t *testing.T) *staleRepairFixtures {
 
 // seed inserts a record directly, as a write whose event (or job) was lost would leave it. Each
 // fixture set has its own tenant and only a few records, so the deployment-wide sweep, which takes
-// tenants round-robin, reaches them within its bound in a shared database.
+// tenants round-robin, reaches them within its first rounds even in a shared database (unless
+// thousands of other tenants are owed work for the same model).
 func (f *staleRepairFixtures) seed(
 	ctx context.Context, t *testing.T, fieldType models.FieldType, valueText, valueTextTranslated *string,
 ) *models.FeedbackRecord {
@@ -247,8 +248,7 @@ func testListPendingEmbeddingIDsFindsStaleAndOrphanedVectors(
 	assert.ElementsMatch(t, want, ids)
 
 	// The deployment-wide sweep agrees with the tenant-scoped operator path on this tenant.
-	allTargets, err := embeddingsRepo.ListPendingEmbeddingTargets(ctx, model, kind, time.Now().Add(-15*time.Minute), 10_000)
-	require.NoError(t, err)
+	allTargets := listAllPendingEmbeddingTargets(ctx, t, embeddingsRepo, model, kind, time.Now().Add(-15*time.Minute))
 
 	all := embeddingTargetIDs(allTargets)
 	assert.Subset(t, all, want)

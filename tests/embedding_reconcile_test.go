@@ -152,12 +152,10 @@ func testListPendingEmbeddingIDsAppliesFailureAndJobRules(t *testing.T, fieldTyp
 	require.NoError(t, err)
 
 	// This repository is shared by local integration runs, and a unique model makes every existing
-	// fixture look missing. The sweep takes tenants round-robin, so this tenant's few fixtures come
-	// within the first rounds whatever else is pending; bounded production top-up is asserted in the
-	// service unit test.
-	idsTargets, err := embeddingsRepo.ListPendingEmbeddingTargets(
-		ctx, model, models.EmbeddingInputKindTaxonomyTranslated, time.Now().Add(-15*time.Minute), 1_000)
-	require.NoError(t, err)
+	// fixture look missing, so the listing is sized to the whole pending set; bounded production
+	// top-up is asserted in the service unit test.
+	idsTargets := listAllPendingEmbeddingTargets(
+		ctx, t, embeddingsRepo, model, models.EmbeddingInputKindTaxonomyTranslated, time.Now().Add(-15*time.Minute))
 
 	ids := embeddingTargetIDs(idsTargets)
 
@@ -224,9 +222,8 @@ func TestPendingEmbeddingTargetsTakeTenantsInTurn(t *testing.T) {
 
 	quiet := []uuid.UUID{seed(quietTenant, "2026-01-01"), seed(quietTenant, "2026-01-01")}
 
-	targets, err := repository.NewEmbeddingsRepository(db).ListPendingEmbeddingTargets(
-		ctx, model, models.EmbeddingInputKindRaw, time.Now(), 10_000)
-	require.NoError(t, err)
+	targets := listAllPendingEmbeddingTargets(
+		ctx, t, repository.NewEmbeddingsRepository(db), model, models.EmbeddingInputKindRaw, time.Now())
 
 	position := make(map[uuid.UUID]int, len(targets))
 	for i, target := range targets {
@@ -255,4 +252,25 @@ func TestPendingEmbeddingTargetsTakeTenantsInTurn(t *testing.T) {
 	boundedIDs := embeddingTargetIDs(bounded)
 	assert.Subset(t, boundedIDs, quiet, "a bound below the busy backlog must still reach the quiet tenant")
 	assert.NotContains(t, boundedIDs, busy[2])
+}
+
+// listAllPendingEmbeddingTargets lists the whole deployment-wide pending set for model, the way the
+// repair sweep orders it. Each test uses a fresh model, so every record left in a shared database
+// is pending too; sizing the limit from the count keeps a test's fixtures in the result however
+// many other tenants that is.
+func listAllPendingEmbeddingTargets(
+	ctx context.Context, t *testing.T, repo *repository.EmbeddingsRepository, model string,
+	kind models.EmbeddingInputKind, retryBefore time.Time,
+) []models.EmbeddingTarget {
+	t.Helper()
+
+	count, err := repo.CountPendingEmbeddings(ctx, repository.PendingEmbeddingsFilter{
+		Model: model, InputKind: kind, RetryBefore: retryBefore,
+	})
+	require.NoError(t, err)
+
+	targets, err := repo.ListPendingEmbeddingTargets(ctx, model, kind, retryBefore, count+1)
+	require.NoError(t, err)
+
+	return targets
 }
