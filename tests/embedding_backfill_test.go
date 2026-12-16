@@ -498,6 +498,24 @@ func TestEmbeddingBackfillSelectsWhatTheSweepWould(t *testing.T) {
 	assert.ElementsMatch(t, []uuid.UUID{missing.ID, stale.ID, cooling.ID}, queued(),
 		"not the record with a live job in flight, not the rejected one, not the trusted legacy vector")
 
+	// The backfill shares the live queue for its concurrency, at River's lowest priority, so a
+	// record written now is still picked ahead of a large backlog (River works a queue's jobs in
+	// priority order). The live job above kept River's default.
+	var backfillQueue string
+
+	var backfillPriorities, livePriorities []int
+
+	require.NoError(t, db.QueryRow(ctx, `
+		SELECT MIN(queue), array_agg(DISTINCT priority) FROM river_job
+		WHERE args->>'model' = $1 AND args->>'value_text_hash' = $2`, model, service.ValueTextHashRepair).
+		Scan(&backfillQueue, &backfillPriorities))
+	require.NoError(t, db.QueryRow(ctx, `
+		SELECT array_agg(DISTINCT priority) FROM river_job
+		WHERE args->>'model' = $1 AND args->>'value_text_hash' = 'live'`, model).Scan(&livePriorities))
+	assert.Equal(t, service.EmbeddingsQueueName, backfillQueue)
+	assert.Equal(t, []int{4}, backfillPriorities, "backfill jobs run at River's lowest priority")
+	assert.Equal(t, []int{1}, livePriorities, "live jobs keep River's default, highest priority")
+
 	count, err := svc.CountEmbeddingBackfill(ctx, params)
 	require.NoError(t, err)
 	assert.Zero(t, count, "-count-only agrees: everything owed is now in flight")

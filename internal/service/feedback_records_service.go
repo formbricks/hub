@@ -708,7 +708,8 @@ func (s *FeedbackRecordsService) CountEmbeddingBackfill(ctx context.Context, par
 }
 
 // BackfillEmbeddings queues an embedding job for every record owed one under params, on the live
-// embeddings queue so incident recovery runs at full worker concurrency. It selects what the repair
+// embeddings queue so incident recovery runs at full worker concurrency, at River's lowest
+// priority so live jobs are always picked first (see embeddingRepairPriority). It selects what the repair
 // sweep would (repository.PendingEmbeddingsFilter): missing, stale and orphaned vectors, skipping
 // records with a job already in flight on any queue and terminal failures, but not waiting out the
 // transient-failure cooldown (see filter). Its jobs share the sweep's unique key, so the two never
@@ -752,7 +753,7 @@ func (s *FeedbackRecordsService) BackfillEmbeddings(
 
 		jobs := make([]river.InsertManyParams, 0, len(page))
 		for _, id := range page {
-			jobs = append(jobs, repairEmbeddingJob(id, target, s.embeddingQueueName, 0, s.embeddingMaxAttempts))
+			jobs = append(jobs, repairEmbeddingJob(id, target, s.embeddingQueueName, s.embeddingMaxAttempts))
 		}
 
 		inserted, err := s.embeddingInserter.InsertMany(ctx, jobs)

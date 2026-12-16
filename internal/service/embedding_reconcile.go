@@ -17,6 +17,10 @@ import (
 // ErrEmbeddingReconcileInserterUnset reports a sweep invoked before the River client was attached.
 var ErrEmbeddingReconcileInserterUnset = errors.New("embedding reconcile: inserter not set")
 
+// embeddingRepairPriority is River's lowest priority. Every repair job carries it, the sweep's on
+// its own lane and the operator backfill's on the live queue: River runs a queue's jobs in priority
+// order, so a backfill drains at full worker concurrency only while no live job is waiting, and one
+// tenant's backfill of a large backlog cannot hold back records other tenants are writing now.
 const embeddingRepairPriority = 4
 
 // EmbeddingReconcileRepository is the data boundary needed by the embedding repair sweep.
@@ -219,15 +223,15 @@ func (s *EmbeddingReconcileService) nextFirstTarget() int {
 
 // repairJob is one record's repair on the low-priority repair lane.
 func (s *EmbeddingReconcileService) repairJob(target EmbeddingReconcileTarget, record models.EmbeddingTarget) river.InsertManyParams {
-	return repairEmbeddingJob(record, target, EmbeddingsReconcileQueueName, embeddingRepairPriority, s.maxAttempts)
+	return repairEmbeddingJob(record, target, EmbeddingsReconcileQueueName, s.maxAttempts)
 }
 
 // repairEmbeddingJob is the one shape of a repair job, for the sweep and the operator backfill
 // alike. Both use ValueTextHashRepair and the in-flight-only unique options, so their jobs for the
 // same record are one River unique key (the queue is not part of it) and neither can queue a repair
-// the other already has in flight. priority 0 is River's default.
+// the other already has in flight, and both run at embeddingRepairPriority.
 func repairEmbeddingJob(
-	record models.EmbeddingTarget, target EmbeddingReconcileTarget, queue string, priority, maxAttempts int,
+	record models.EmbeddingTarget, target EmbeddingReconcileTarget, queue string, maxAttempts int,
 ) river.InsertManyParams {
 	return river.InsertManyParams{
 		Args: FeedbackEmbeddingArgs{
@@ -239,7 +243,7 @@ func repairEmbeddingJob(
 		},
 		InsertOpts: &river.InsertOpts{
 			Queue:       queue,
-			Priority:    priority,
+			Priority:    embeddingRepairPriority,
 			MaxAttempts: maxAttempts,
 			UniqueOpts:  inFlightUniqueOpts(),
 		},
