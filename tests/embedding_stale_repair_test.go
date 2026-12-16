@@ -49,9 +49,9 @@ func newStaleRepairFixtures(t *testing.T) *staleRepairFixtures {
 	return fixtures
 }
 
-// seed inserts a record directly, as a write whose event (or job) was lost would leave it. An epoch
-// collected_at sorts it ahead of anything else in the shared database, so the deployment-wide,
-// oldest-first sweep reaches it within its bound.
+// seed inserts a record directly, as a write whose event (or job) was lost would leave it. Each
+// fixture set has its own tenant and only a few records, so the deployment-wide sweep, which takes
+// tenants round-robin, reaches them within its bound in a shared database.
 func (f *staleRepairFixtures) seed(
 	ctx context.Context, t *testing.T, fieldType models.FieldType, valueText, valueTextTranslated *string,
 ) *models.FeedbackRecord {

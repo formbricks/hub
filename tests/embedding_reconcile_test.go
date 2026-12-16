@@ -152,8 +152,9 @@ func testListPendingEmbeddingIDsAppliesFailureAndJobRules(t *testing.T, fieldTyp
 	require.NoError(t, err)
 
 	// This repository is shared by local integration runs, and a unique model makes every existing
-	// fixture look missing. The fixture timestamps sort first so the assertion does not depend on a
-	// database-wide inspection limit; bounded production top-up is asserted in the service unit test.
+	// fixture look missing. The sweep takes tenants round-robin, so this tenant's few fixtures come
+	// within the first rounds whatever else is pending; bounded production top-up is asserted in the
+	// service unit test.
 	idsTargets, err := embeddingsRepo.ListPendingEmbeddingTargets(
 		ctx, model, models.EmbeddingInputKindTaxonomyTranslated, time.Now().Add(-15*time.Minute), 1_000)
 	require.NoError(t, err)
@@ -176,4 +177,82 @@ func testListPendingEmbeddingIDsAppliesFailureAndJobRules(t *testing.T, fieldTyp
 	for _, record := range whitespaceOnly {
 		assert.NotContains(t, got, record.ID, "whitespace-only record %s must not be selected", record.ID)
 	}
+}
+
+// TestPendingEmbeddingTargetsTakeTenantsInTurn pins the repair sweep's fairness (ENG-2794): one
+// tenant's backlog must not fill the bounded sweep ahead of another tenant's records. The busy
+// tenant here imported old history (an epoch collected_at, which the client controls) before the
+// quiet tenant wrote anything, so ordering by collected_at or by write order would both put all of
+// it first. Round-robin by tenant must instead return each quiet record before the busy tenant's
+// third.
+func TestPendingEmbeddingTargetsTakeTenantsInTurn(t *testing.T) {
+	ctx := context.Background()
+	cfg, err := config.Load()
+	require.NoError(t, err)
+
+	db, err := database.NewPostgresPool(ctx, cfg.Database.URL, database.WithPoolConfig(cfg.Database.PoolConfig()))
+	require.NoError(t, err)
+	t.Cleanup(db.Close)
+
+	busyTenant := "embedding-fair-busy-" + uuid.NewString()
+	quietTenant := "embedding-fair-quiet-" + uuid.NewString()
+	model := "fairness-" + uuid.NewString()
+
+	t.Cleanup(func() {
+		_, _ = db.Exec(context.Background(), `DELETE FROM feedback_records WHERE tenant_id = ANY($1)`,
+			[]string{busyTenant, quietTenant})
+	})
+
+	seed := func(tenantID, collectedAt string) uuid.UUID {
+		t.Helper()
+
+		var id uuid.UUID
+		require.NoError(t, db.QueryRow(ctx, `
+			INSERT INTO feedback_records (
+				source_type, field_id, field_label, field_type, value_text, tenant_id, submission_id, collected_at
+			)
+			VALUES ('formbricks', 'q1', 'How was it?', 'text', 'Needs a vector', $1, $2, $3::timestamptz)
+			RETURNING id`, tenantID, "submission-"+uuid.NewString(), collectedAt).Scan(&id))
+
+		return id
+	}
+
+	busy := make([]uuid.UUID, 0, 6)
+	for range 6 {
+		busy = append(busy, seed(busyTenant, "1970-01-01"))
+	}
+
+	quiet := []uuid.UUID{seed(quietTenant, "2026-01-01"), seed(quietTenant, "2026-01-01")}
+
+	targets, err := repository.NewEmbeddingsRepository(db).ListPendingEmbeddingTargets(
+		ctx, model, models.EmbeddingInputKindRaw, time.Now(), 10_000)
+	require.NoError(t, err)
+
+	position := make(map[uuid.UUID]int, len(targets))
+	for i, target := range targets {
+		position[target.FeedbackRecordID] = i
+	}
+
+	for _, id := range append(append([]uuid.UUID{}, busy...), quiet...) {
+		require.Contains(t, position, id, "every pending fixture must be selected")
+	}
+
+	for i := 1; i < len(busy); i++ {
+		assert.Less(t, position[busy[i-1]], position[busy[i]], "a tenant's records stay oldest-write first")
+	}
+
+	for _, id := range quiet {
+		assert.Less(t, position[id], position[busy[2]],
+			"the quiet tenant's records must come before the busy tenant's third")
+	}
+
+	// The same order holds under a bound that stops before the busy tenant's third record: the
+	// LIMIT applies after the round-robin, so the quiet tenant is still reached.
+	bounded, err := repository.NewEmbeddingsRepository(db).ListPendingEmbeddingTargets(
+		ctx, model, models.EmbeddingInputKindRaw, time.Now(), position[busy[2]])
+	require.NoError(t, err)
+
+	boundedIDs := embeddingTargetIDs(bounded)
+	assert.Subset(t, boundedIDs, quiet, "a bound below the busy backlog must still reach the quiet tenant")
+	assert.NotContains(t, boundedIDs, busy[2])
 }

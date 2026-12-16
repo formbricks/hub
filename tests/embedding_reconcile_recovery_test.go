@@ -124,8 +124,9 @@ func testTaxonomyEmbeddingRecovery(t *testing.T, fieldType models.FieldType, val
 
 	var recordID uuid.UUID
 
-	// An epoch collected_at sorts the fixture ahead of anything else in the shared database, so the
-	// deployment-wide, oldest-first sweep reaches it within its bound.
+	// The fixture is its tenant's only record, so the deployment-wide sweep, which takes every
+	// tenant's first record before any tenant's second, reaches it within its bound in a shared
+	// database.
 	err = db.QueryRow(ctx, `
 		INSERT INTO feedback_records (
 			source_type, source_id, field_id, field_label, field_type,
