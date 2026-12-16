@@ -306,8 +306,9 @@ GOLANGCI_LINT_VERSION := v2.15.0
 GOVULNCHECK_VERSION := v1.9.0
 GOOSE_VERSION := v3.30.0
 RIVER_VERSION := v0.51.2
-# Use pinned path so lint uses the version from make install-tools, not PATH
-GOLANGCI_LINT ?= $(HOME)/go/bin/golangci-lint
+# Use the path `go install` (make install-tools) writes to, not PATH: GOBIN, else the
+# first GOPATH entry's bin. Recursive (?=), so `go env` runs only when a target uses it.
+GOLANGCI_LINT ?= $(or $(shell go env GOBIN),$(firstword $(subst :, ,$(shell go env GOPATH)))/bin)/golangci-lint
 
 install-tools:
 	@echo "Installing development tools..."
