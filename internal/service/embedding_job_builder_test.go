@@ -93,6 +93,10 @@ func TestEmbeddingEnqueuer_EnqueueTx_FeedbackRecordCreated_withValueText_enqueue
 	assert.NotNil(t, inserter.insertCalls[0].opts)
 	assert.Equal(t, "embeddings", inserter.insertCalls[0].opts.Queue)
 	assert.Equal(t, 3, inserter.insertCalls[0].opts.MaxAttempts)
+	// Live jobs keep River's default priority (0 is stored as 1, the highest), so they take the
+	// next free worker ahead of the backfill jobs that share this queue (ENG-2794).
+	assert.Zero(t, inserter.insertCalls[0].opts.Priority)
+	assert.Greater(t, embeddingRepairPriority, 1, "repairs must rank below River's default priority")
 }
 
 func TestEmbeddingEnqueuer_EnqueueTx_FeedbackRecordCreated_dataIsValueNotPointer_skips(t *testing.T) {
