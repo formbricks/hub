@@ -78,9 +78,23 @@ func TestEmbeddingHarness(t *testing.T) {
 	require.NoError(t, err)
 	second, err := run.create(t.Context(), tenants[1], "synthetic repair fixture two")
 	require.NoError(t, err)
-	run.awaitCurrent(t, []uuid.UUID{first, second}, modelName, models.EmbeddingInputKindRaw)
+
+	fixtures := []models.EmbeddingTarget{
+		{FeedbackRecordID: first, TenantID: tenants[0]},
+		{FeedbackRecordID: second, TenantID: tenants[1]},
+	}
+	run.awaitCurrent(t, fixtures, modelName, models.EmbeddingInputKindRaw)
 	taxonomyModel := service.TaxonomyEmbeddingModel(modelName, "")
-	run.awaitCurrent(t, []uuid.UUID{first, second}, taxonomyModel, models.EmbeddingInputKindTaxonomyTranslated)
+	run.awaitCurrent(t, fixtures, taxonomyModel, models.EmbeddingInputKindTaxonomyTranslated)
+
+	repo := repository.NewEmbeddingsRepository(run.db)
+	count, err := repo.CountCurrentEmbeddingTargets(t.Context(), []models.EmbeddingTarget{
+		{FeedbackRecordID: first, TenantID: tenants[1]},
+		{FeedbackRecordID: second, TenantID: tenants[0]},
+	}, modelName, models.EmbeddingInputKindRaw)
+	require.NoError(t, err)
+	require.Zero(t, count, "the bulk count must match each record to its own tenant")
+
 	require.NoError(t, run.search(t.Context(), tenants[0], first, second))
 	require.NoError(t, run.search(t.Context(), tenants[1], second, first))
 
@@ -94,7 +108,7 @@ func TestEmbeddingHarness(t *testing.T) {
 	run.report.DrainSeconds = time.Since(drainStart).Seconds()
 	require.LessOrEqual(t, run.provider.snapshot().LargestInputBytes, maxInput, "provider input must stay within the cap")
 	require.GreaterOrEqual(t, run.provider.snapshot().LargestInputBytes, maxInput-3, "exercise the UTF-8 cap boundary")
-	run.verifyRepair(t, worker, records[len(records)-8:], first, taxonomyModel)
+	run.verifyRepair(t, worker, records[len(records)-8:], fixtures[0], taxonomyModel)
 
 	await(t, "the embedding queues drained", func() bool { return run.report.sampleQueue(t, run.db) == 0 })
 
@@ -109,9 +123,10 @@ func newHarness(t *testing.T, binDir string) *harness {
 	t.Helper()
 
 	dbURL := os.Getenv("HUB_EMBEDDING_HARNESS_DATABASE_URL")
+	require.NotEmpty(t, dbURL, "set HUB_EMBEDDING_HARNESS_DATABASE_URL to the disposable database URL")
+
 	dbConfig, err := pgxpool.ParseConfig(dbURL)
 	require.NoError(t, err)
-	require.NotEmpty(t, dbURL, "provide the disposable database explicitly")
 	require.True(t, net.ParseIP(dbConfig.ConnConfig.Host).IsLoopback(), "use a literal loopback address")
 	require.Equal(t, "embedding_harness", dbConfig.ConnConfig.Database)
 
@@ -254,7 +269,7 @@ func (p *childProcess) stop() error {
 	}
 }
 
-func (h *harness) awaitCurrent(t *testing.T, records []uuid.UUID, model string, kind models.EmbeddingInputKind) {
+func (h *harness) awaitCurrent(t *testing.T, targets []models.EmbeddingTarget, model string, kind models.EmbeddingInputKind) {
 	t.Helper()
 
 	repo := repository.NewEmbeddingsRepository(h.db)
@@ -262,22 +277,16 @@ func (h *harness) awaitCurrent(t *testing.T, records []uuid.UUID, model string, 
 	await(t, "all acknowledged records have current vectors", func() bool {
 		h.report.sampleQueue(t, h.db)
 
-		count := 0
+		count, err := repo.CountCurrentEmbeddingTargets(t.Context(), targets, model, kind)
+		require.NoError(t, err)
 
-		for _, id := range records {
-			current, err := repo.EmbeddingIsCurrent(t.Context(), id, model, kind)
-			require.NoError(t, err)
-
-			if current {
-				count++
-			}
-		}
-
-		return count == len(records)
+		return count == len(targets)
 	})
 }
 
-func (h *harness) verifyRepair(t *testing.T, worker *childProcess, missing []uuid.UUID, stale uuid.UUID, taxonomyModel string) {
+func (h *harness) verifyRepair(
+	t *testing.T, worker *childProcess, missing []models.EmbeddingTarget, stale models.EmbeddingTarget, taxonomyModel string,
+) {
 	t.Helper()
 
 	ctx := t.Context()
@@ -288,15 +297,20 @@ func (h *harness) verifyRepair(t *testing.T, worker *childProcess, missing []uui
 
 	defer func() { _ = transaction.Rollback(ctx) }()
 
+	missingIDs := make([]uuid.UUID, len(missing))
+	for index, target := range missing {
+		missingIDs[index] = target.FeedbackRecordID
+	}
+
 	deleted, err := transaction.Exec(ctx, `
 		DELETE FROM embeddings WHERE feedback_record_id = ANY($1) AND model = $2
-	`, missing, modelName)
+	`, missingIDs, modelName)
 	require.NoError(t, err)
 	require.EqualValues(t, len(missing), deleted.RowsAffected())
 
 	staled, err := transaction.Exec(ctx, `
 		UPDATE embeddings SET source_hash = ''::bytea WHERE feedback_record_id = $1 AND model = $2
-	`, stale, taxonomyModel)
+	`, stale.FeedbackRecordID, taxonomyModel)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, staled.RowsAffected())
 
@@ -327,7 +341,7 @@ func (h *harness) verifyRepair(t *testing.T, worker *childProcess, missing []uui
 	h.report.WorkerRestarts++
 
 	h.awaitCurrent(t, missing, modelName, models.EmbeddingInputKindRaw)
-	h.awaitCurrent(t, []uuid.UUID{stale}, taxonomyModel, models.EmbeddingInputKindTaxonomyTranslated)
+	h.awaitCurrent(t, []models.EmbeddingTarget{stale}, taxonomyModel, models.EmbeddingInputKindTaxonomyTranslated)
 	h.report.Recovered = len(missing) + 1
 	h.report.RecoverySeconds = time.Since(started).Seconds()
 	require.Zero(t, h.provider.snapshot().EarlyRetries, "a failed batch must respect Retry-After")

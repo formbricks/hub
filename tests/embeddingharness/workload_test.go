@@ -62,7 +62,7 @@ type runReport struct {
 	Provider         providerStats  `json:"provider"`
 }
 
-func (h *harness) traffic(t *testing.T, anchors []uuid.UUID) []uuid.UUID {
+func (h *harness) traffic(t *testing.T, anchors []uuid.UUID) []models.EmbeddingTarget {
 	t.Helper()
 
 	group, ctx := errgroup.WithContext(t.Context())
@@ -71,7 +71,7 @@ func (h *harness) traffic(t *testing.T, anchors []uuid.UUID) []uuid.UUID {
 	var ingests, searches observations
 
 	tenants := h.provider.tenants
-	records := make([]uuid.UUID, fixtureSize)
+	records := make([]models.EmbeddingTarget, fixtureSize)
 	finish := make(chan struct{})
 	searchErr := make(chan error, 1)
 	started := time.Now()
@@ -99,7 +99,7 @@ func (h *harness) traffic(t *testing.T, anchors []uuid.UUID) []uuid.UUID {
 			id, err := h.create(ctx, tenant, text)
 			ingests.observe(start, err)
 
-			records[index] = id
+			records[index] = models.EmbeddingTarget{FeedbackRecordID: id, TenantID: tenant}
 
 			return err
 		})
