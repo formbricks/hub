@@ -321,7 +321,7 @@ install-tools:
 # Keep local fmt/lint on the same golangci-lint version as CI; a stale binary can pass
 # locally and fail code-quality.yml.
 check-golangci-lint:
-	@test -x $(GOLANGCI_LINT) || { echo "Error: golangci-lint not found. Install it with: make install-tools"; exit 1; }
+	@test -x "$(GOLANGCI_LINT)" || { echo "Error: golangci-lint not found at $(GOLANGCI_LINT). Install it with: make install-tools (needs go on PATH)"; exit 1; }
 	@installed=$$($(GOLANGCI_LINT) version 2>/dev/null | awk '{print $$4}'); \
 	pinned="$(GOLANGCI_LINT_VERSION)"; \
 	if [ "$${installed#v}" != "$${pinned#v}" ]; then \
