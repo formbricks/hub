@@ -506,6 +506,33 @@ func (r *EmbeddingsRepository) EmbeddingIsCurrent(
 	return current, nil
 }
 
+// CountCurrentEmbeddingTargets counts targets whose tenant and record have a vector for the
+// model built from the current content. Legacy vectors without a source hash do not count.
+func (r *EmbeddingsRepository) CountCurrentEmbeddingTargets(
+	ctx context.Context, targets []models.EmbeddingTarget, model string, inputKind models.EmbeddingInputKind,
+) (int, error) {
+	ids := make([]uuid.UUID, len(targets))
+	tenantIDs := make([]string, len(targets))
+
+	for index, target := range targets {
+		ids[index] = target.FeedbackRecordID
+		tenantIDs[index] = target.TenantID
+	}
+
+	var count int
+	if err := r.db.QueryRow(ctx, `
+		SELECT count(*)
+		FROM unnest($1::uuid[], $2::text[]) AS target(record_id, tenant_id)
+		JOIN feedback_records fr ON fr.id = target.record_id AND fr.tenant_id = target.tenant_id
+		JOIN embeddings e ON e.feedback_record_id = fr.id AND e.model = $3
+		WHERE e.source_hash = `+embeddingSourceHashSQL(inputKind), ids, tenantIDs, model,
+	).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count current embedding targets: %w", err)
+	}
+
+	return count, nil
+}
+
 //nolint:funcorder // scoped helpers stay with the public pending-set methods
 func (r *EmbeddingsRepository) listPendingEmbeddingTargets(
 	ctx context.Context, filter PendingEmbeddingsFilter, tenantID *string, orderBy string, limit int,
