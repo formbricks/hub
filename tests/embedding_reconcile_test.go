@@ -217,10 +217,14 @@ func TestPendingEmbeddingTargetsTakeTenantsInTurn(t *testing.T) {
 		return id
 	}
 
+	// The busy tenant's last write is backdated furthest, so ranking a tenant's records by
+	// collected_at instead of id would move it to the front.
 	busy := make([]uuid.UUID, 0, 6)
-	for range 6 {
+	for range 5 {
 		busy = append(busy, seed(busyTenant, "1970-01-01"))
 	}
+
+	busy = append(busy, seed(busyTenant, "1900-01-01"))
 
 	quiet := []uuid.UUID{seed(quietTenant, "2026-01-01"), seed(quietTenant, "2026-01-01")}
 
