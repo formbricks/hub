@@ -56,9 +56,54 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash .github/scripts/resolve-latest-release.sh
 
+  # Nothing is pushed unless the release is for a tag whose commit is on the default branch and the
+  # `release` environment exists and admits release tags. Both image jobs run in that environment
+  # (set in the workflows they call) and `needs` this job, so a failed or skipped check skips them.
+  # A job that names a missing environment creates it with no protection rules, so this runs
+  # first. See .github/scripts/verify-release-guards.mjs, and AGENTS.md -> Docker release for
+  # what it cannot do.
+  guards:
+    name: Verify release guards
+    needs: check-release
+    if: needs.check-release.outputs.is_stable == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # the compare API: is the tagged commit on the default branch?
+      actions: read # the environments API
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout the release scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+
+      # GITHUB_REF, GITHUB_SHA and GITHUB_REPOSITORY come from the runner, so nothing ref-derived is
+      # interpolated into this script.
+      - name: Verify the release guards
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          # Must match the `environment:` of the jobs in release-docker-ghcr.yml and
+          # build-and-push-ecr.yml.
+          PUBLISH_ENVIRONMENT: release
+        run: node .github/scripts/verify-release-guards.mjs
+
   docker-build-ghcr:
     name: Build & push to GitHub Container Registry
-    needs: check-release
+    needs:
+      - check-release
+      - guards
     if: needs.check-release.outputs.is_stable == 'true'
     permissions:
       contents: read
@@ -74,10 +119,12 @@ jobs:
     name: Build & push to AWS ECR
     needs:
       - check-release
+      - guards
       - docker-build-ghcr
     if: needs.check-release.outputs.is_stable == 'true'
     permissions:
       contents: read
+      actions: read # the called workflow's guards job reads environments; the caller must grant it
       id-token: write
     uses: ./.github/workflows/build-and-push-ecr.yml
     secrets: inherit

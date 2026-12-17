@@ -1,4 +1,5 @@
 .PHONY: all test help tests tests-coverage check-coverage build build-api build-worker build-taxonomy-preflight build-backfill-embeddings build-backfill-translations build-backfill-classify run run-api run-worker run-backfill-embeddings run-backfill-translations run-backfill-classify init-db clean docker-up docker-down docker-clean deps install-tools check-golangci-lint fmt lint lint-new lint-openapi dev-setup test-all test-unit schemathesis install-hooks migrate-status migrate-validate river-migrate
+.PHONY: test-embedding-harness
 
 # Aliases for checkmake/lint expectations
 all: build
@@ -24,6 +25,7 @@ help:
 	@echo "  make run-backfill-classify TYPE=sentiment|emotions - Run the classify backfill (enqueues jobs for NULL rows; loads .env)"
 	@echo "  make test-unit        - Run unit tests (fast, no database)"
 	@echo "  make tests            - Run integration tests"
+	@echo "  make test-embedding-harness - Run the embedding recovery and load harness against a disposable database"
 	@echo "  make test-all         - Run all tests (unit + integration)"
 	@echo "  make tests-coverage   - Run tests with coverage report"
 	@echo "  make check-coverage   - Run tests and fail if coverage below COVERAGE_THRESHOLD"
@@ -53,6 +55,10 @@ lint-openapi:
 tests:
 	@echo "Running integration tests..."
 	@(set -a && [ -f .env ] && . ./.env && set +a; go test ./tests/... -v -timeout 300s)
+
+# The harness starts the shipping binaries with an isolated environment and its own provider.
+test-embedding-harness: build
+	HUB_EMBEDDING_HARNESS_BIN="$(CURDIR)/bin" go test ./tests/embeddingharness -count=1 -v -timeout=3m
 
 # Run unit tests (fast, no database required)
 test-unit:

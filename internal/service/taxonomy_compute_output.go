@@ -31,6 +31,10 @@ func computeFailureValid(status models.TaxonomyClassifyStatus, reason *string) b
 		status != models.TaxonomyClassifyIncomplete) || reason == nil {
 		return false
 	}
+
+	if models.IsPermanentTaxonomyProviderFailure(status, reason) {
+		return true
+	}
 	// These are the shared bounded-compute failure categories, never upstream exception text.
 	switch *reason {
 	case "per_answer_processing_disabled", "context_budget_exceeded", "processing_budget_exhausted", "processing_deadline_exceeded",

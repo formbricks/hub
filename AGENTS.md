@@ -41,8 +41,8 @@ The published [`@formbricks/hub`](https://www.npmjs.com/package/@formbricks/hub)
 - `src/index.ts` — the hand-written entry point, and the place for anything that cannot be generated (it exports `createHubClient` on top of the generated client).
 - `src/hub-fetch.ts` — the retry and per-attempt timeout policy every request goes through, hand-written because the generated client has none. `createHubClient` uses it, and `src/client-config.ts` gives it to the generated default client through the generator's `runtimeConfigPath` hook. The policy only re-sends a request when that cannot apply it twice — the Hub has no idempotency keys; the one known exception, a retried tenant purge `DELETE` starting a second run, is documented in the README — so do not widen it to retry POST/PATCH on 5xx, network errors or timeouts (a 408 or 503 only with `Retry-After`). It decides from status and headers, keeps the attempt's deadline running until the returned body is read, and holds the attempt's `Request`s until then: Node's fetch links a Request's signal only weakly, and a collected Request takes the timeout and the caller's abort with it.
 - `src/schemas.ts` — re-exports the generated zod validators behind the `@formbricks/hub/schemas` entry, so importing the client itself pulls in no dependencies and `zod` stays an optional peer.
-- `scripts/` — the CI-only helpers, not in `files`, so not shipped: `prepare-comparison.mjs` packs this package and fetches the one on npm (shared by both workflows, so the release's summary and the preview measure the same things), `compare-packed.mjs` diffs the packed contents for the release's summary, `surface.mjs` diffs the public surface for the preview, and `verify-publish-guards.mjs` is the release's last check before the publish job (below).
-- `tests/` — `wire.test.mjs` and `retry.test.mjs` import the **built** package by its own name, so they resolve through the exports map (`wire.test.mjs` loads the CJS build through `require` too), and `retry.test.mjs` pins each retry and timeout case against a real local server, including under forced garbage collection; `compare-packed.test.mjs`, `surface.test.mjs` and `verify-publish-guards.test.mjs` cover the CI helpers, since a check that quietly stops checking is the failure mode that matters for all three.
+- `scripts/` — the CI-only helpers, not in `files`, so not shipped: `prepare-comparison.mjs` packs this package and fetches the one on npm (shared by both workflows, so the release's summary and the preview measure the same things), `compare-packed.mjs` diffs the packed contents for the release's summary, `surface.mjs` diffs the public surface for the preview, and the release guard (`.github/scripts/verify-release-guards.mjs`, shared with the Docker release) is the release's last check before the publish job (below).
+- `tests/` — `wire.test.mjs` and `retry.test.mjs` import the **built** package by its own name, so they resolve through the exports map (`wire.test.mjs` loads the CJS build through `require` too), and `retry.test.mjs` pins each retry and timeout case against a real local server, including under forced garbage collection; `compare-packed.test.mjs` and `surface.test.mjs` cover the CI helpers, since a check that quietly stops checking is the failure mode that matters for both; the release guard's own test lives beside it in `.github/scripts/`.
 
 Commands, from `sdks/typescript/`: `pnpm install`, `pnpm generate`, `pnpm build`, `pnpm check`, `pnpm test`.
 
@@ -61,7 +61,7 @@ The generator version is pinned exactly. Bumping it is a deliberate change: rege
 - **No `registry-url` on `setup-node` in the publish job.** It writes an `.npmrc` with a `${NODE_AUTH_TOKEN}` placeholder; when the trusted-publisher login fails, npm then sends that placeholder and the registry answers the `PUT` with a bare `404 Not Found`, which is how Hub 0.9.0's publish failed. Without it, a failed login is an honest `ENEEDAUTH`. npm logs why the login failed only at verbose level, so the publish writes its log to its own `--logs-dir` and, on failure, prints the `oidc` lines from it (npm does not log tokens).
 - **No dependency cache in the release build.** Its output is what gets published and its hash is computed there too, so a poisoned cache would go unnoticed; setup-node's guidance is to disable caching in publishing workflows.
 
-**Only a release tag publishes, and only through a protected `npm-publish` environment.** npm's trusted-publisher binding covers the repository, the workflow file and the environment name — not the ref — so the environment's rules decide which runs can obtain the publishing identity. A job that references a missing environment creates it on the spot with *no* protection rules, so the release path refuses to run without one: the `guards` job in `publish-sdk.yml` runs `scripts/verify-publish-guards.mjs`, which fails the release unless the run is for a tag, the tagged commit is on `main`, and `npm-publish` exists with rules that restrict it and still admit a release. It warns — without failing — when the rules work but are looser than they need to be.
+**Only a release tag publishes, and only through a protected `npm-publish` environment.** npm's trusted-publisher binding covers the repository, the workflow file and the environment name — not the ref — so the environment's rules decide which runs can obtain the publishing identity. A job that references a missing environment creates it on the spot with *no* protection rules, so the release path refuses to run without one: the `guards` job in `publish-sdk.yml` runs `.github/scripts/verify-release-guards.mjs`, which fails the release unless the run is for a tag, the tagged commit is on `main`, and `npm-publish` exists with rules that restrict it and still admit a release. It warns — without failing — when the rules work but are looser than they need to be.
 
 The configuration it expects (repo settings → Environments → `npm-publish`; needs admin):
 
@@ -75,12 +75,31 @@ To check a configuration without cutting a release, either run `publish-sdk.yml`
 ```bash
 GITHUB_TOKEN="$(gh auth token)" GITHUB_REPOSITORY=formbricks/hub \
   GITHUB_REF=refs/tags/<latest release> GITHUB_SHA="$(gh api repos/formbricks/hub/commits/<latest release> --jq .sha)" \
-  PUBLISH_ENVIRONMENT=npm-publish node sdks/typescript/scripts/verify-publish-guards.mjs
+  PUBLISH_ENVIRONMENT=npm-publish node .github/scripts/verify-release-guards.mjs
 ```
 
 **The npm side can be read back, not validated.** npm does not check a trusted-publisher configuration when it is saved; a wrong one surfaces only as `Unable to authenticate` on the first publish, which fails safely — the build job holds no credentials and nothing is published. But a package maintainer can confirm what is saved with `npm trust list @formbricks/hub` (npm ≥ 11.15, logged in, 2FA on). The field to check hardest is **environment = `npm-publish`**: it is optional on npm's side, and if it is blank, npm accepts a publish from a workflow that never enters the environment at all, which sidesteps every protection above.
 
 **Keep `example:` values in `openapi.yaml` synthetic.** They now ship twice — into the published SDK's docblocks and onto the docs site — so a real tenant id, key or customer name in an example is published, not merely committed.
+
+## Docker release (`hub-release.yml`)
+
+A stable release pushes `ghcr.io/formbricks/hub` (cosign-signed) and the ECR image, and moves `:latest` and `production` when it is the latest release. Both pushes run in the **`release` environment**, and a `guards` job runs `.github/scripts/verify-release-guards.mjs` (the same script as the SDK publish) before either starts: it fails the release unless the run is for a tag, the tagged commit is on `main`, and `release` exists with rules that restrict it and still admit a release.
+
+The configuration it expects (repo settings → Environments → `release`; needs admin), the same as `npm-publish`:
+
+- **"Selected branches and tags"** with one **tag** rule, `[0-9]*.[0-9]*.[0-9]*` (bare semver, not `v*`). Not "Protected branches only": that admits no tags.
+- **No required reviewers**, as for the SDK (ENG-3857): the team is small and releases are trust-based. **"Allow administrators to bypass" unticked.**
+
+An environment is not a gate by itself: a release runs the workflow file at the tagged commit, so whoever cuts the tag can edit the environment out of it. What makes the rules bind is outside this workflow:
+
+- **ECR:** the AWS role must trust `repo:formbricks/hub:environment:release`, not a ref, so a run that skips the environment cannot get credentials. A job that sets `environment:` presents `environment:<name>` instead of its ref as the OIDC subject, so **change the role's trust (`formbricks/infra`) before this ships**, or every ECR push fails to authenticate. ECR tags are mutable, so whoever holds a role that can push can overwrite any version tag and `production`.
+- **Staging uses a dedicated role.** The staging role must trust only `repo:formbricks/hub:environment:staging` and have the permissions needed to pull and push in its configured repository. Configure the `staging` environment with secrets `STAGING_ECR_PUSH_ROLE_ARN` and `STAGING_DEPOT_PROJECT_TOKEN` and variables `STAGING_ECR_REGION`, `STAGING_ECR_REGISTRY`, `STAGING_ECR_REPOSITORY`, and `STAGING_DEPOT_PROJECT_ID`. ECR push access is repository-wide, so use a separate staging repository to isolate release tags and point the staging Image Updater at that repository.
+- **GHCR:** `GITHUB_TOKEN` cannot be bound to an environment, so a **tag ruleset** on `[0-9]*.[0-9]*.[0-9]*` — creation limited to the people who cut releases, updates and deletions blocked — is the only server-side control. Treat it as required, not optional.
+
+What remains accepted, as for the SDK: whoever may create a release tag can ship unreviewed code, so keep that list short. The tag rule matches names, so it also admits `1.0.0-anything`; only the ruleset limits who creates them.
+
+`build-and-push-ecr.yml` runs on pushes to `main` and supports manual runs. A push to `main` builds `main-<commit>` in `staging` and moves the staging repository's `main` tag to the same digest when the commit still heads `main`. A manual run from a branch uses `staging`. A manual run from a tag gets the same `guards` check as a release. Moving `production` or `latest` requires a release tag.
 
 ## Enrichment Framework
 
