@@ -711,13 +711,13 @@ func (s *FeedbackRecordsService) CountEmbeddingBackfill(ctx context.Context, par
 // embeddings queue so incident recovery runs at full worker concurrency, at River's lowest priority
 // so a live job takes the next free worker slot ahead of it (see embeddingRepairPriority). Without
 // a tenant it pages in record-id order across the deployment, so one tenant's large backlog is
-// queued ahead of other tenants' repairs; run it per tenant for fairness between tenants. It
-// selects what the repair sweep would (repository.PendingEmbeddingsFilter): missing, stale and
-// orphaned vectors, skipping records with a job already in flight on any queue and terminal
-// failures, but not waiting out the transient-failure cooldown (see filter). Its jobs share the
-// sweep's unique key, so the two never queue the same repair twice. One pass in id-ordered keyset
-// pages, so the full set is never materialized and records whose job finishes mid-run are not
-// visited twice.
+// queued ahead of other tenants' repairs. Its jobs drain in queue order, so separate per-tenant
+// runs only pick which tenant goes first; the repair sweep is the tenant-fair path. It selects what
+// the repair sweep would (repository.PendingEmbeddingsFilter): missing, stale and orphaned vectors,
+// skipping records with a job already in flight on any queue and terminal failures, but not waiting
+// out the transient-failure cooldown (see filter). Its jobs share the sweep's unique key, so the
+// two never queue the same repair twice. One pass in id-ordered keyset pages, so the full set is
+// never materialized and records whose job finishes mid-run are not visited twice.
 func (s *FeedbackRecordsService) BackfillEmbeddings(
 	ctx context.Context, params EmbeddingBackfillParams,
 ) (EmbeddingBackfillResult, error) {

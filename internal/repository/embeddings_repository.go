@@ -478,8 +478,12 @@ func (r *EmbeddingsRepository) ListPendingEmbeddingTargets(
 // ~105 ms (was ~20 ms), everything owed ~215 ms (was under 1 ms). At 1M records over 500 tenants
 // with everything owed (a new model's rollout) it takes ~1.4 s, sorting on disk under the default
 // 4 MB work_mem: within the worker deadline and below the nothing-owed cost of the old query at
-// that size. tenant_rank <= limit lets Postgres stop numbering a tenant's records once no later
-// rank could be returned.
+// that size. tenant_rank <= limit lets Postgres skip numbering the rest of a tenant's records (the
+// sort still covers the whole set).
+//
+// Rounds are ordered by each tenant's oldest pending id and nothing rotates between sweeps, so when
+// more tenants owe work than the sweep has room for, each sweep serves the tenants with the oldest
+// work. Every tenant still gets at most one slot per round, so none can crowd out the rest.
 func tenantFairPendingEmbeddingsQuery(filter PendingEmbeddingsFilter, limit int) (string, []any) {
 	filter.AfterID = uuid.Nil
 	inner, args := pendingEmbeddingsQuery(filter, nil,

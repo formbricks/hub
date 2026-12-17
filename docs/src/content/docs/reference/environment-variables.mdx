@@ -197,9 +197,11 @@ For incident recovery, `backfill-embeddings` queues the same work on demand, on 
 embeddings queue so it drains at full worker concurrency. Its jobs run at River's lowest priority,
 so a record written while it runs takes the next free worker ahead of the backlog. A running
 backfill job is not interrupted, so a new record can still wait up to about one job's duration
-(`EMBEDDING_JOB_TIMEOUT_SECONDS`). Without `-tenant-id` the backfill queues records in id order
-across the deployment, not tenant by tenant; to keep one tenant's backlog from delaying another's
-repairs, run it per tenant. It selects what the sweep would, except that it does not wait out the
+(`EMBEDDING_JOB_TIMEOUT_SECONDS`). Backfill jobs drain in the order they were queued, and without
+`-tenant-id` the backfill queues records in id order across the deployment, not tenant by tenant.
+Separate per-tenant runs share that one queue too, so they only choose which tenant goes first:
+run small or urgent tenants before a large one, or leave a large backlog to the sweep, which takes
+tenants in turn. It selects what the sweep would, except that it does not wait out the
 transient-failure cooldown: it is meant to run once the provider has recovered. Records with a job
 already in flight (including the sweep's) and records the provider rejected outright are skipped,
 so running it twice queues nothing the second time.
