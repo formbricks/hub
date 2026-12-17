@@ -1,6 +1,6 @@
-// verify-publish-guards.mjs is the last thing between a release and the npm
-// publishing identity, and the failure it exists for is silent: a publish job
-// that references a missing environment creates it unprotected and succeeds. So
+// verify-release-guards.mjs is the last thing between a release and the
+// credentials it pushes with (the npm publishing identity, the GHCR and ECR
+// push), and the failure it exists for is silent: a publish job that references a missing environment creates it unprotected and succeeds. So
 // these pin each configuration that must stop a publish, each one that must
 // not, and the difference between the two. Several are modelled on real
 // environments — pypa/pip's `PyPI`, astral-sh/ruff's `release`, psf/black's
@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
 
 const script = fileURLToPath(
-  new URL("../scripts/verify-publish-guards.mjs", import.meta.url),
+  new URL("./verify-release-guards.mjs", import.meta.url),
 );
 
 const REPO = "formbricks/hub";

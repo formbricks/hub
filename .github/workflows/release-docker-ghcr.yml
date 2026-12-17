@@ -29,6 +29,9 @@ jobs:
     name: Build and push GHCR image
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Only a release tag may push. The environment's tag rule is the server-side half; its name
+    # must match PUBLISH_ENVIRONMENT in hub-release.yml. See AGENTS.md -> Docker release.
+    environment: release
     permissions:
       contents: read
       packages: write

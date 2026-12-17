@@ -257,7 +257,7 @@ jobs:
   # one that matters most: a job that references a missing environment creates
   # it with no protection rules and carries on, so without this the first
   # release would publish through an unprotected environment and look like a
-  # success. See scripts/verify-publish-guards.mjs for the checks themselves,
+  # success. See .github/scripts/verify-release-guards.mjs for the checks themselves,
   # and for what they deliberately cannot do.
   #
   # Its own job, so the checks run with first-party code only: the build job
@@ -309,7 +309,7 @@ jobs:
           # Must match the publish job's `environment:` and the environment named
           # in npm's trusted-publisher configuration.
           PUBLISH_ENVIRONMENT: npm-publish
-        run: node sdks/typescript/scripts/verify-publish-guards.mjs
+        run: node .github/scripts/verify-release-guards.mjs
 
   # Holds the publish credential and nothing else: it downloads the packed
   # package and runs npm publish with lifecycle scripts disabled, so none of the

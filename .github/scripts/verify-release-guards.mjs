@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 
 /**
- * Checks, before an npm publish, that the publish can only happen the way it is
- * meant to. It runs in its own job in publish-sdk.yml — first-party code only,
- * read-only token — and the publish job needs it to pass.
+ * Checks, before a release pushes anything, that the release can only happen the
+ * way it is meant to. It runs in its own job — first-party code only, read-only
+ * token — in publish-sdk.yml (the npm publish, environment npm-publish) and in
+ * hub-release.yml (the GHCR and ECR images, environment release), and the jobs
+ * that publish need it to pass. One script for both, so the two paths cannot
+ * drift apart.
  *
  * Three checks, each closing a way a legitimate-looking run could publish what
  * it should not:
@@ -13,7 +16,7 @@
  *   2. The tagged commit is reachable from the default branch, which is where
  *      review happens. A release can be created at any commit, and provenance
  *      would then faithfully attest code nobody reviewed.
- *   3. The publish environment exists and restricts its use in a way that still
+ *   3. The release environment exists and restricts its use in a way that still
  *      admits a release. npm's trusted-publisher binding covers the repository,
  *      the workflow file and the environment name, but not the ref, so the
  *      environment is what stands between an arbitrary ref and the publishing
@@ -134,7 +137,7 @@ async function checkEnvironment() {
 
   if (!environment) {
     failures.push(
-      `The ${name} environment does not exist. The publish job would create it on first use with no protection rules, leaving any ref free to obtain the publishing identity. Create and protect it first — see AGENTS.md, "TypeScript SDK".`,
+      `The ${name} environment does not exist. The publish job would create it on first use with no protection rules, leaving any ref free to obtain the publishing identity. Create and protect it first — see AGENTS.md, "TypeScript SDK" and "Docker release".`,
     );
     return;
   }
@@ -214,22 +217,22 @@ try {
   await checkEnvironment();
 } catch (error) {
   console.log(
-    `::error title=Publish guards::${escapeData(`Could not verify the publish guards: ${error.message}`)}`,
+    `::error title=Release guards::${escapeData(`Could not verify the release guards: ${error.message}`)}`,
   );
   process.exit(2);
 }
 
 for (const line of passed) console.log(`✓ ${line}`);
 for (const line of warnings) {
-  console.log(`::warning title=Publish guards::${escapeData(line)}`);
+  console.log(`::warning title=Release guards::${escapeData(line)}`);
 }
 for (const line of failures) {
-  console.log(`::error title=Publish guards::${escapeData(line)}`);
+  console.log(`::error title=Release guards::${escapeData(line)}`);
 }
 
 if (GITHUB_STEP_SUMMARY) {
   const summary = [
-    "## Publish guards",
+    "## Release guards",
     "",
     ...passed.map((line) => `- ✅ ${line}`),
     ...warnings.map((line) => `- ⚠️ ${line}`),
