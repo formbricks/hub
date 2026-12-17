@@ -467,7 +467,8 @@ func (r *EmbeddingsRepository) ListPendingEmbeddingTargets(
 // tenantFairPendingEmbeddingsQuery selects up to limit records of the deployment-wide pending set
 // round-robin across tenants: rank each tenant's records by id, then take rank 1 of every tenant,
 // then rank 2, and so on. Ids are server-assigned UUIDv7s, so within a tenant, and between tenants
-// in one round, older writes come first. collected_at is not used: it is client-supplied and
+// in one round, older writes come first (to the millisecond before PostgreSQL 18, whose bootstrap
+// uuidv7() fills the rest at random). collected_at is not used: it is client-supplied and
 // unbounded, so a tenant importing old history would otherwise sort ahead of everyone.
 //
 // The ranking sorts the whole pending set, so unlike a plain ORDER BY ... LIMIT it cannot stop at

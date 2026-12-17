@@ -1,8 +1,10 @@
 package tests
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -222,6 +224,11 @@ func TestPendingEmbeddingTargetsTakeTenantsInTurn(t *testing.T) {
 
 	quiet := []uuid.UUID{seed(quietTenant, "2026-01-01"), seed(quietTenant, "2026-01-01")}
 
+	// The sweep ranks a tenant's records by id. Before PostgreSQL 18 the bootstrap uuidv7() is only
+	// ordered to the millisecond, so rows written in the same millisecond need not follow insert
+	// order: rank the fixtures the way the query does.
+	slices.SortFunc(busy, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+
 	targets := listAllPendingEmbeddingTargets(
 		ctx, t, repository.NewEmbeddingsRepository(db), model, models.EmbeddingInputKindRaw, time.Now())
 
@@ -235,7 +242,7 @@ func TestPendingEmbeddingTargetsTakeTenantsInTurn(t *testing.T) {
 	}
 
 	for i := 1; i < len(busy); i++ {
-		assert.Less(t, position[busy[i-1]], position[busy[i]], "a tenant's records stay oldest-write first")
+		assert.Less(t, position[busy[i-1]], position[busy[i]], "a tenant's records stay in id order")
 	}
 
 	for _, id := range quiet {
