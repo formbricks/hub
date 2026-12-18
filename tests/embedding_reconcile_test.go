@@ -1,8 +1,10 @@
 package tests
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -152,11 +154,10 @@ func testListPendingEmbeddingIDsAppliesFailureAndJobRules(t *testing.T, fieldTyp
 	require.NoError(t, err)
 
 	// This repository is shared by local integration runs, and a unique model makes every existing
-	// fixture look missing. The fixture timestamps sort first so the assertion does not depend on a
-	// database-wide inspection limit; bounded production top-up is asserted in the service unit test.
-	idsTargets, err := embeddingsRepo.ListPendingEmbeddingTargets(
-		ctx, model, models.EmbeddingInputKindTaxonomyTranslated, time.Now().Add(-15*time.Minute), 1_000)
-	require.NoError(t, err)
+	// fixture look missing, so the listing is sized to the whole pending set; bounded production
+	// top-up is asserted in the service unit test.
+	idsTargets := listAllPendingEmbeddingTargets(
+		ctx, t, embeddingsRepo, model, models.EmbeddingInputKindTaxonomyTranslated, time.Now().Add(-15*time.Minute))
 
 	ids := embeddingTargetIDs(idsTargets)
 
@@ -176,4 +177,135 @@ func testListPendingEmbeddingIDsAppliesFailureAndJobRules(t *testing.T, fieldTyp
 	for _, record := range whitespaceOnly {
 		assert.NotContains(t, got, record.ID, "whitespace-only record %s must not be selected", record.ID)
 	}
+}
+
+// TestPendingEmbeddingTargetsTakeTenantsInTurn pins the repair sweep's fairness (ENG-2794): one
+// tenant's backlog must not fill the bounded sweep ahead of another tenant's records. The busy
+// tenant here imported old history (an epoch collected_at, which the client controls) before the
+// quiet tenant wrote anything, so ordering by collected_at or by write order would both put all of
+// it first. Round-robin by tenant must instead return each quiet record before the busy tenant's
+// third.
+func TestPendingEmbeddingTargetsTakeTenantsInTurn(t *testing.T) {
+	ctx := context.Background()
+	cfg, err := config.Load()
+	require.NoError(t, err)
+
+	db, err := database.NewPostgresPool(ctx, cfg.Database.URL, database.WithPoolConfig(cfg.Database.PoolConfig()))
+	require.NoError(t, err)
+	t.Cleanup(db.Close)
+
+	busyTenant := "embedding-fair-busy-" + uuid.NewString()
+	quietTenant := "embedding-fair-quiet-" + uuid.NewString()
+	model := "fairness-" + uuid.NewString()
+
+	t.Cleanup(func() {
+		_, _ = db.Exec(context.Background(), `DELETE FROM feedback_records WHERE tenant_id = ANY($1)`,
+			[]string{busyTenant, quietTenant})
+	})
+
+	seed := func(tenantID, collectedAt string) uuid.UUID {
+		t.Helper()
+
+		var id uuid.UUID
+		require.NoError(t, db.QueryRow(ctx, `
+			INSERT INTO feedback_records (
+				source_type, field_id, field_label, field_type, value_text, tenant_id, submission_id, collected_at
+			)
+			VALUES ('formbricks', 'q1', 'How was it?', 'text', 'Needs a vector', $1, $2, $3::timestamptz)
+			RETURNING id`, tenantID, "submission-"+uuid.NewString(), collectedAt).Scan(&id))
+
+		return id
+	}
+
+	// The busy tenant's last write is backdated furthest, so ranking a tenant's records by
+	// collected_at instead of id would move it to the front.
+	busy := make([]uuid.UUID, 0, 6)
+	for range 5 {
+		busy = append(busy, seed(busyTenant, "1970-01-01"))
+	}
+
+	busy = append(busy, seed(busyTenant, "1900-01-01"))
+
+	quiet := []uuid.UUID{seed(quietTenant, "2026-01-01"), seed(quietTenant, "2026-01-01")}
+
+	// The sweep ranks a tenant's records by id. Before PostgreSQL 18 the bootstrap uuidv7() is only
+	// ordered to the millisecond, so rows written in the same millisecond need not follow insert
+	// order: rank the fixtures the way the query does.
+	slices.SortFunc(busy, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+
+	targets := listAllPendingEmbeddingTargets(
+		ctx, t, repository.NewEmbeddingsRepository(db), model, models.EmbeddingInputKindRaw, time.Now())
+
+	position := make(map[uuid.UUID]int, len(targets))
+	for i, target := range targets {
+		position[target.FeedbackRecordID] = i
+	}
+
+	for _, id := range append(append([]uuid.UUID{}, busy...), quiet...) {
+		require.Contains(t, position, id, "every pending fixture must be selected")
+	}
+
+	for i := 1; i < len(busy); i++ {
+		assert.Less(t, position[busy[i-1]], position[busy[i]], "a tenant's records stay in id order")
+	}
+
+	for _, id := range quiet {
+		assert.Less(t, position[id], position[busy[2]],
+			"the quiet tenant's records must come before the busy tenant's third")
+	}
+
+	// The same order holds under a bound that stops before the busy tenant's third record: the
+	// LIMIT applies after the round-robin, so the quiet tenant is still reached.
+	bounded, err := repository.NewEmbeddingsRepository(db).ListPendingEmbeddingTargets(
+		ctx, model, models.EmbeddingInputKindRaw, time.Now(), position[busy[2]])
+	require.NoError(t, err)
+
+	boundedIDs := embeddingTargetIDs(bounded)
+	assert.Subset(t, boundedIDs, quiet, "a bound below the busy backlog must still reach the quiet tenant")
+	assert.NotContains(t, boundedIDs, busy[2])
+}
+
+// listAllPendingEmbeddingTargets lists the whole deployment-wide pending set for model, the way the
+// repair sweep orders it. Each test uses a fresh model, so every record left in a shared database
+// is pending too; sizing the limit from the count keeps a test's fixtures in the result however
+// many other tenants that is.
+func listAllPendingEmbeddingTargets(
+	ctx context.Context, t *testing.T, repo *repository.EmbeddingsRepository, model string,
+	kind models.EmbeddingInputKind, retryBefore time.Time,
+) []models.EmbeddingTarget {
+	t.Helper()
+
+	count, err := repo.CountPendingEmbeddings(ctx, repository.PendingEmbeddingsFilter{
+		Model: model, InputKind: kind, RetryBefore: retryBefore,
+	})
+	require.NoError(t, err)
+
+	targets, err := repo.ListPendingEmbeddingTargets(ctx, model, kind, retryBefore, count+1)
+	require.NoError(t, err)
+
+	return targets
+}
+
+// repairSweepDepthFor returns a target depth that leaves a sweep room for every record pending
+// for targets, on top of the repair jobs already queued. A test sweep sized this way reaches its
+// own fixtures however many other tenants a reused database holds.
+func repairSweepDepthFor(
+	ctx context.Context, t *testing.T, repo *repository.EmbeddingsRepository, retryBefore time.Time,
+	targets ...service.EmbeddingReconcileTarget,
+) int {
+	t.Helper()
+
+	depth, err := repo.CountRunnableEmbeddingJobs(ctx, service.EmbeddingsReconcileQueueName)
+	require.NoError(t, err)
+
+	for _, target := range targets {
+		pending, err := repo.CountPendingEmbeddings(ctx, repository.PendingEmbeddingsFilter{
+			Model: target.Model, InputKind: target.InputKind, RetryBefore: retryBefore,
+		})
+		require.NoError(t, err)
+
+		depth += pending
+	}
+
+	return depth + 1
 }

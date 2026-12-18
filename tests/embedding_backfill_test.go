@@ -470,9 +470,8 @@ func TestEmbeddingBackfillSelectsWhatTheSweepWould(t *testing.T) {
 		SourceUpdatedAt: &cooling.UpdatedAt,
 	}))
 
-	sweepIDsTargets, err := embeddingsRepo.ListPendingEmbeddingTargets(
-		ctx, model, models.EmbeddingInputKindRaw, time.Now().Add(-15*time.Minute), 10_000)
-	require.NoError(t, err)
+	sweepIDsTargets := listAllPendingEmbeddingTargets(
+		ctx, t, embeddingsRepo, model, models.EmbeddingInputKindRaw, time.Now().Add(-15*time.Minute))
 
 	sweepIDs := embeddingTargetIDs(sweepIDsTargets)
 	require.NotContains(t, sweepIDs, cooling.ID, "precondition: the sweep is still cooling it down")
@@ -497,6 +496,25 @@ func TestEmbeddingBackfillSelectsWhatTheSweepWould(t *testing.T) {
 	assert.Equal(t, service.EmbeddingBackfillResult{Selected: 3, Enqueued: 3}, result)
 	assert.ElementsMatch(t, []uuid.UUID{missing.ID, stale.ID, cooling.ID}, queued(),
 		"not the record with a live job in flight, not the rejected one, not the trusted legacy vector")
+
+	// The backfill shares the live queue for its concurrency, at River's lowest priority, so a
+	// record written now takes the next free worker ahead of a large backlog (River hands out a
+	// queue's jobs in priority order). The live job above was inserted without a priority, as
+	// hub-api's live enqueue does, so it has River's default.
+	var backfillQueue string
+
+	var backfillPriorities, livePriorities []int
+
+	require.NoError(t, db.QueryRow(ctx, `
+		SELECT MIN(queue), array_agg(DISTINCT priority) FROM river_job
+		WHERE args->>'model' = $1 AND args->>'value_text_hash' = $2`, model, service.ValueTextHashRepair).
+		Scan(&backfillQueue, &backfillPriorities))
+	require.NoError(t, db.QueryRow(ctx, `
+		SELECT array_agg(DISTINCT priority) FROM river_job
+		WHERE args->>'model' = $1 AND args->>'value_text_hash' = 'live'`, model).Scan(&livePriorities))
+	assert.Equal(t, service.EmbeddingsQueueName, backfillQueue)
+	assert.Equal(t, []int{4}, backfillPriorities, "backfill jobs run at River's lowest priority")
+	assert.Equal(t, []int{1}, livePriorities, "a job inserted without a priority gets River's default, the highest")
 
 	count, err := svc.CountEmbeddingBackfill(ctx, params)
 	require.NoError(t, err)

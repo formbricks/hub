@@ -124,8 +124,8 @@ func testTaxonomyEmbeddingRecovery(t *testing.T, fieldType models.FieldType, val
 
 	var recordID uuid.UUID
 
-	// An epoch collected_at sorts the fixture ahead of anything else in the shared database, so the
-	// deployment-wide, oldest-first sweep reaches it within its bound.
+	// The sweep is deployment-wide, so a reused database's older records are pending for this
+	// model too; step 4 sizes the sweep to the whole pending set so it reaches this fixture.
 	err = db.QueryRow(ctx, `
 		INSERT INTO feedback_records (
 			source_type, source_id, field_id, field_label, field_type,
@@ -210,9 +210,12 @@ func testTaxonomyEmbeddingRecovery(t *testing.T, fieldType models.FieldType, val
 	// 4. The provider has recovered. The periodic sweep must pick the record up on its own.
 	provider.healthy = true
 
-	reconciler := service.NewEmbeddingReconcileService(embeddingsRepo, []service.EmbeddingReconcileTarget{
+	targets := []service.EmbeddingReconcileTarget{
 		{Model: model, InputKind: models.EmbeddingInputKindTaxonomyTranslated},
-	}, 1_000, maxAttempts, retryAfter)
+	}
+	depth := repairSweepDepthFor(ctx, t, embeddingsRepo, time.Now().Add(-retryAfter), targets...)
+
+	reconciler := service.NewEmbeddingReconcileService(embeddingsRepo, targets, depth, maxAttempts, retryAfter)
 	reconciler.SetInserter(riverClient)
 
 	_, err = reconciler.Sweep(ctx)
@@ -380,9 +383,8 @@ func TestTaxonomyEmbeddingEligibilityAgreesAcrossPaths(t *testing.T) {
 	_, err = db.Exec(ctx, `DELETE FROM river_job WHERE args->>'model' = $1`, model)
 	require.NoError(t, err)
 
-	pendingTargets, err := embeddingsRepo.ListPendingEmbeddingTargets(
-		ctx, model, models.EmbeddingInputKindTaxonomyTranslated, time.Now(), 10_000)
-	require.NoError(t, err)
+	pendingTargets := listAllPendingEmbeddingTargets(
+		ctx, t, embeddingsRepo, model, models.EmbeddingInputKindTaxonomyTranslated, time.Now())
 
 	pending := embeddingTargetIDs(pendingTargets)
 
