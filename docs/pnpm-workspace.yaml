@@ -17,5 +17,6 @@ overrides:
   # so move svgo onto both. Drop these once svgo depends on css-select >=7.
   svgo>css-select: ^7.0.0
   svgo>css-what: ^8.1.0
+  css-select>css-what: ^8.1.0
   # semver 7.8.5 (via sharp and volar) is vulnerable to GHSA-rfgr-cjwv-66j6.
   semver@7: ^7.8.6
