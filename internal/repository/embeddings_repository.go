@@ -341,7 +341,8 @@ type PendingEmbeddingsFilter struct {
 }
 
 // pendingEmbeddingsQuery builds the pending-set query for filter, restricted to tenantID when it is
-// non-nil, with columns as its select list and orderBy/limit appended (orderBy "" counts instead).
+// non-nil, with columns as its select list and orderBy/limit appended. With orderBy "" it appends
+// no ORDER BY or LIMIT, for a count or for a caller that bounds the result itself.
 // It selects records whose vector for the model is:
 //
 //   - missing: eligible for the input kind (embeddingEligibleTextSQL) and no vector;

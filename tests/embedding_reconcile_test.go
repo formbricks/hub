@@ -285,3 +285,27 @@ func listAllPendingEmbeddingTargets(
 
 	return targets
 }
+
+// repairSweepDepthFor returns a target depth that leaves a sweep room for every record pending
+// for targets, on top of the repair jobs already queued. A test sweep sized this way reaches its
+// own fixtures however many other tenants a reused database holds.
+func repairSweepDepthFor(
+	ctx context.Context, t *testing.T, repo *repository.EmbeddingsRepository, retryBefore time.Time,
+	targets ...service.EmbeddingReconcileTarget,
+) int {
+	t.Helper()
+
+	depth, err := repo.CountRunnableEmbeddingJobs(ctx, service.EmbeddingsReconcileQueueName)
+	require.NoError(t, err)
+
+	for _, target := range targets {
+		pending, err := repo.CountPendingEmbeddings(ctx, repository.PendingEmbeddingsFilter{
+			Model: target.Model, InputKind: target.InputKind, RetryBefore: retryBefore,
+		})
+		require.NoError(t, err)
+
+		depth += pending
+	}
+
+	return depth + 1
+}

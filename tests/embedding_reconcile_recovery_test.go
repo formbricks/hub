@@ -124,9 +124,8 @@ func testTaxonomyEmbeddingRecovery(t *testing.T, fieldType models.FieldType, val
 
 	var recordID uuid.UUID
 
-	// The fixture is its tenant's only record, so the deployment-wide sweep, which takes every
-	// tenant's first record before any tenant's second, reaches it within its 1,000-job bound unless
-	// a shared database holds that many other tenants owed work for this model.
+	// The sweep is deployment-wide, so a reused database's older records are pending for this
+	// model too; step 4 sizes the sweep to the whole pending set so it reaches this fixture.
 	err = db.QueryRow(ctx, `
 		INSERT INTO feedback_records (
 			source_type, source_id, field_id, field_label, field_type,
@@ -211,9 +210,12 @@ func testTaxonomyEmbeddingRecovery(t *testing.T, fieldType models.FieldType, val
 	// 4. The provider has recovered. The periodic sweep must pick the record up on its own.
 	provider.healthy = true
 
-	reconciler := service.NewEmbeddingReconcileService(embeddingsRepo, []service.EmbeddingReconcileTarget{
+	targets := []service.EmbeddingReconcileTarget{
 		{Model: model, InputKind: models.EmbeddingInputKindTaxonomyTranslated},
-	}, 1_000, maxAttempts, retryAfter)
+	}
+	depth := repairSweepDepthFor(ctx, t, embeddingsRepo, time.Now().Add(-retryAfter), targets...)
+
+	reconciler := service.NewEmbeddingReconcileService(embeddingsRepo, targets, depth, maxAttempts, retryAfter)
 	reconciler.SetInserter(riverClient)
 
 	_, err = reconciler.Sweep(ctx)
