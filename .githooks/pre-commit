@@ -51,8 +51,15 @@ if [ -z "$STAGED_GO_RELEVANT" ]; then
     exit 0
 fi
 
-# Check that golangci-lint is installed at the Makefile's pinned version
-if ! make check-golangci-lint; then
+# Check that golangci-lint is installed at the Makefile's pinned version. An installed
+# hook outlives branch switches, so fall back to a presence check on a branch whose
+# Makefile predates the check-golangci-lint target.
+if grep -q '^check-golangci-lint:' Makefile; then
+    if ! make check-golangci-lint; then
+        exit 1
+    fi
+elif ! command -v golangci-lint >/dev/null 2>&1; then
+    echo "Error: golangci-lint not found. Install it with: make install-tools"
     exit 1
 fi
 

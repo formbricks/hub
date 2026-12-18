@@ -313,8 +313,9 @@ GOVULNCHECK_VERSION := v1.9.0
 GOOSE_VERSION := v3.30.0
 RIVER_VERSION := v0.51.2
 # Use the path `go install` (make install-tools) writes to, not PATH: GOBIN, else the
-# first GOPATH entry's bin. Recursive (?=), so `go env` runs only when a target uses it.
-GOLANGCI_LINT ?= $(or $(shell go env GOBIN),$(firstword $(subst :, ,$(shell go env GOPATH)))/bin)/golangci-lint
+# first GOPATH entry's bin. Resolved in the shell so a directory with spaces survives;
+# recipes quote it. Recursive (?=), so `go env` runs only when a target uses it.
+GOLANGCI_LINT ?= $(shell d="$$(go env GOBIN)"; [ -n "$$d" ] || d="$$(go env GOPATH | cut -d: -f1)/bin"; printf '%s/golangci-lint' "$$d")
 
 install-tools:
 	@echo "Installing development tools..."
@@ -328,7 +329,7 @@ install-tools:
 # locally and fail code-quality.yml.
 check-golangci-lint:
 	@test -x "$(GOLANGCI_LINT)" || { echo "Error: golangci-lint not found at $(GOLANGCI_LINT). Install it with: make install-tools (needs go on PATH)"; exit 1; }
-	@installed=$$($(GOLANGCI_LINT) version 2>/dev/null | awk '{print $$4}'); \
+	@installed=$$("$(GOLANGCI_LINT)" version 2>/dev/null | awk '{print $$4}'); \
 	pinned="$(GOLANGCI_LINT_VERSION)"; \
 	if [ "$${installed#v}" != "$${pinned#v}" ]; then \
 		echo "Error: golangci-lint $${installed:-unknown} does not match pinned $${pinned}. Install it with: make install-tools"; \
@@ -338,13 +339,13 @@ check-golangci-lint:
 # Format code (golangci-lint applies gofumpt + gci from .golangci.yml formatters).
 fmt: check-golangci-lint
 	@echo "Formatting code..."
-	$(GOLANGCI_LINT) fmt ./...
+	"$(GOLANGCI_LINT)" fmt ./...
 	@echo "Code formatted"
 
 # Lint code
 lint: check-golangci-lint
 	@echo "Linting code..."
-	$(GOLANGCI_LINT) run ./...
+	"$(GOLANGCI_LINT)" run ./...
 
 # Lint only new code since base branch (for CI: fail on new issues, not existing ones).
 # Default: origin/main so results don't depend on stale local main. When LINT_BASE_REV
@@ -354,7 +355,7 @@ LINT_BASE_REV ?= origin/main
 lint-new: check-golangci-lint
 	@echo "Linting new code since $(LINT_BASE_REV)..."
 	@if [ "$(LINT_BASE_REV)" = "origin/main" ]; then git fetch origin main; fi
-	$(GOLANGCI_LINT) run --new-from-rev=$(LINT_BASE_REV) ./...
+	"$(GOLANGCI_LINT)" run --new-from-rev=$(LINT_BASE_REV) ./...
 
 # Install git hooks from .githooks directory
 install-hooks:
