@@ -537,6 +537,114 @@ paths:
                         application/problem+json:
                             schema:
                                 $ref: '#/components/schemas/ErrorModel'
+    /v1/feedback-records/batch-delete:
+        post:
+            tags:
+                - Feedback Records
+            summary: Delete feedback records by ID
+            description: |
+                Permanently deletes up to 100 specific feedback records in one transaction, scoped to the
+                required `tenant_id`. Each ID in `ids` must be unique. Records are only ever matched within
+                `tenant_id`; IDs that do not exist in that tenant, or belong to another tenant, are left
+                untouched and returned in `not_deleted_ids` instead of failing the request.
+
+                The deletion is idempotent and safe to retry, but the response describes only the current
+                attempt. A repeated call returns `deleted_count` 0 with every requested ID in
+                `not_deleted_ids`, because those records are already gone. So if an earlier attempt committed
+                and its response was lost, the retry reports the IDs it deleted in `not_deleted_ids`, the same
+                as IDs that never matched `tenant_id`. A caller recovering from a timeout should re-read the
+                records before treating `not_deleted_ids` as failed deletions.
+
+                This is a POST custom method rather than a `DELETE` on the collection: the collection `DELETE`
+                is the GDPR erase-by-`user_id` operation, and a collection-level delete that loses its filters
+                would widen into an entire-dataset erase. Derived embeddings and taxonomy associations are
+                removed by foreign-key cascade. When at least one record is deleted, one
+                `feedback_record.deleted` webhook event carrying the tenant and all deleted IDs is queued for
+                publication after the deletion commits. Publication is best-effort: the event is dropped if,
+                for example, the event queue is full, the webhook delivery job cannot be enqueued, or the
+                process stops before the event is sent. A retry cannot recover it,
+                because the records are already gone and the retry deletes nothing.
+
+                If a tenant data purge is in progress for `tenant_id`, no records are deleted and the request
+                answers 409 with code `tenant_write_conflict`; retry unchanged after the purge completes.
+            operationId: batch-delete-feedback-records
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/BatchDeleteFeedbackRecordsInputBody'
+                        examples:
+                            deleteTwo:
+                                summary: Delete two feedback records
+                                value:
+                                    tenant_id: "org-123"
+                                    ids:
+                                        - "018e1234-5678-9abc-def0-123456789abc"
+                                        - "018e1234-5678-9abc-def0-123456789abd"
+            responses:
+                "200":
+                    description: >-
+                        Deletion processed. Only matching records in `tenant_id` were deleted; `deleted_count`
+                        may be lower than `ids.length` when some IDs were missing, already deleted by an
+                        earlier attempt, or belonged to another tenant, which is not an error.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/BatchDeleteFeedbackRecordsOutputBody'
+                            examples:
+                                partial:
+                                    summary: One record deleted, one already gone or another tenant
+                                    value:
+                                        deleted_count: 1
+                                        deleted_ids:
+                                            - "018e1234-5678-9abc-def0-123456789abc"
+                                        not_deleted_ids:
+                                            - "018e1234-5678-9abc-def0-123456789abd"
+                                        message: "Successfully deleted 1 feedback records"
+                "400":
+                    description: >-
+                        Bad Request (malformed JSON, unknown member, invalid UUID, duplicate IDs, missing or
+                        empty `ids`, more than 100 IDs, or invalid `tenant_id`)
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                            examples:
+                                validation_error:
+                                    summary: Validation error
+                                    value:
+                                        type: "https://hub.formbricks.com/problems/validation"
+                                        title: "Validation Error"
+                                        status: 400
+                                        code: "validation"
+                                        detail: "One or more request parameters are invalid"
+                                        instance: "/v1/feedback-records/batch-delete"
+                                        request_id: "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
+                                        invalid_params:
+                                            - name: "ids"
+                                              reason: "must be at most 100"
+                "409":
+                    description: |
+                        Conflict (code `tenant_write_conflict`) – a tenant data purge is in progress for
+                        `tenant_id`. No records were deleted. The conflict is transient; retry the request
+                        unchanged after the purge completes.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "413":
+                    description: Request body exceeds the maximum allowed size.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                default:
+                    description: Error
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
     /v1/feedback-records/count:
         get:
             tags:
@@ -4340,6 +4448,73 @@ components:
             required:
                 - deleted_count
                 - message
+        BatchDeleteFeedbackRecordsInputBody:
+            type: object
+            additionalProperties: false
+            required:
+                - tenant_id
+                - ids
+            properties:
+                tenant_id:
+                    type: string
+                    description: Tenant/dataset scope. Only records belonging to this tenant can be deleted. NULL bytes and U+FFFD are not allowed.
+                    examples:
+                        - org-123
+                    minLength: 1
+                    maxLength: 255
+                    pattern: '^[^\x00\uFFFD]*$'
+                ids:
+                    type: array
+                    description: Feedback record IDs to delete, at most 100 per call, all unique and all scoped to `tenant_id`. Missing or other-tenant IDs are reported in `not_deleted_ids`.
+                    minItems: 1
+                    maxItems: 100
+                    uniqueItems: true
+                    items:
+                        type: string
+                        format: uuid
+                        description: A UUID other than the all-zero UUID (`00000000-0000-0000-0000-000000000000`), which is rejected with 400.
+        BatchDeleteFeedbackRecordsOutputBody:
+            type: object
+            additionalProperties: false
+            required:
+                - deleted_count
+                - deleted_ids
+                - not_deleted_ids
+                - message
+            properties:
+                deleted_count:
+                    type: integer
+                    format: int64
+                    minimum: 0
+                    description: Number of records actually deleted. May be lower than `ids.length` when some IDs did not exist in `tenant_id` or belonged to another tenant.
+                    examples:
+                        - 2
+                deleted_ids:
+                    type: array
+                    description: IDs of records deleted by this request, in request order.
+                    maxItems: 100
+                    uniqueItems: true
+                    items:
+                        type: string
+                        format: uuid
+                    examples:
+                        - - "018e1234-5678-9abc-def0-123456789abc"
+                          - "018e1234-5678-9abc-def0-123456789abd"
+                not_deleted_ids:
+                    type: array
+                    description: Requested IDs this request did not delete, in request order. An ID is listed when it does not exist in `tenant_id`, belongs to another tenant, or was already deleted by an earlier attempt, so after a retry this list can include records that are gone.
+                    maxItems: 100
+                    uniqueItems: true
+                    items:
+                        type: string
+                        format: uuid
+                    examples:
+                        - []
+                message:
+                    type: string
+                    description: Human-readable status message
+                    examples:
+                        - "Successfully deleted 2 feedback records"
         CountFeedbackRecordsOutputBody:
             type: object
             additionalProperties: false

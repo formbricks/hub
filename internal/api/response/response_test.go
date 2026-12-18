@@ -491,20 +491,24 @@ func TestRespondErrorNestedValidationFieldPath(t *testing.T) {
 
 func TestFormatFieldErrorReasons(t *testing.T) {
 	type body struct {
-		Req   string `validate:"required"`
-		Min   string `validate:"min=5"`
-		Max   string `validate:"max=2"`
-		Gte   int    `validate:"gte=10"`
-		Lte   int    `validate:"lte=1"`
-		One   string `validate:"oneof=alpha"`
-		UUID  string `validate:"uuid"`
-		HTTP  string `validate:"http_url"`
-		URL   string `validate:"url"`
-		Alnum string `validate:"alphanum"`
+		Req    string   `validate:"required"`
+		Min    string   `validate:"min=5"`
+		Max    string   `validate:"max=2"`
+		Gte    int      `validate:"gte=10"`
+		Lte    int      `validate:"lte=1"`
+		One    string   `validate:"oneof=alpha"`
+		UUID   string   `validate:"uuid"`
+		HTTP   string   `validate:"http_url"`
+		URL    string   `validate:"url"`
+		Unique []string `validate:"unique"`
+		Alnum  string   `validate:"alphanum"`
 	}
 
 	validate := validator.New()
-	err := validate.Struct(body{Min: "x", Max: "toolong", Gte: 1, Lte: 5, One: "z", UUID: "nope", HTTP: "nope", URL: "nope", Alnum: "!!"})
+	err := validate.Struct(body{
+		Min: "x", Max: "toolong", Gte: 1, Lte: 5, One: "z", UUID: "nope", HTTP: "nope", URL: "nope",
+		Unique: []string{"a", "a"}, Alnum: "!!",
+	})
 
 	var validationErrors validator.ValidationErrors
 	require.ErrorAs(t, err, &validationErrors)
@@ -523,6 +527,7 @@ func TestFormatFieldErrorReasons(t *testing.T) {
 	assert.Equal(t, "must be a valid UUID", got["UUID"])
 	assert.Equal(t, "must be a valid HTTP or HTTPS URL", got["HTTP"])
 	assert.Equal(t, "must be a valid URL", got["URL"])
+	assert.Equal(t, "must not contain duplicate values", got["Unique"])
 	assert.Equal(t, "is invalid", got["Alnum"])
 }
 

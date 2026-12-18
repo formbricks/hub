@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -27,6 +28,7 @@ import (
 	"github.com/formbricks/hub/internal/api/response"
 	"github.com/formbricks/hub/internal/config"
 	"github.com/formbricks/hub/internal/datatypes"
+	"github.com/formbricks/hub/internal/huberrors"
 	"github.com/formbricks/hub/internal/models"
 	"github.com/formbricks/hub/internal/repository"
 	"github.com/formbricks/hub/internal/service"
@@ -171,6 +173,7 @@ func setupTestServerWithEventProviders(
 	protectedMux.HandleFunc("GET /v1/feedback-records/{id}", feedbackRecordsHandler.Get)
 	protectedMux.HandleFunc("PATCH /v1/feedback-records/{id}", feedbackRecordsHandler.Update)
 	protectedMux.HandleFunc("DELETE /v1/feedback-records/{id}", feedbackRecordsHandler.Delete)
+	protectedMux.HandleFunc("POST /v1/feedback-records/batch-delete", feedbackRecordsHandler.DeleteBatch)
 	protectedMux.HandleFunc("DELETE /v1/feedback-records", feedbackRecordsHandler.DeleteByUser)
 	protectedMux.HandleFunc("DELETE /v1/tenants/{tenant_id}/feedback-records", feedbackRecordsPurgeHandler.Purge)
 	protectedMux.HandleFunc("POST /v1/tenants/{tenant_id}/enrichments/retry", enrichmentRetryHandler.Retry)
@@ -1184,6 +1187,13 @@ func (r *tenantDataEventRecorder) PublishEvent(_ context.Context, event service.
 	r.events = append(r.events, event)
 }
 
+func (r *tenantDataEventRecorder) snapshotEvents() []service.Event {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return append([]service.Event(nil), r.events...)
+}
+
 func (r *tenantDataEventRecorder) tenantDataDeleteEventCount() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1485,6 +1495,399 @@ func cleanupTenantDataBestEffort(ctx context.Context, client *http.Client, serve
 	if err == nil {
 		_ = resp.Body.Close()
 	}
+}
+
+func TestBatchDeleteFeedbackRecords(t *testing.T) {
+	eventRecorder := &tenantDataEventRecorder{}
+
+	server, cleanup := setupTestServerWithEventProviders(t, eventRecorder)
+	defer cleanup()
+
+	ctx := context.Background()
+	cfg, err := config.Load()
+	require.NoError(t, err)
+
+	db, err := database.NewPostgresPool(ctx, cfg.Database.URL,
+		database.WithPoolConfig(cfg.Database.PoolConfig()),
+	)
+	require.NoError(t, err)
+
+	defer db.Close()
+
+	client := &http.Client{}
+	tenantA := "test-batch-delete-a-" + uuid.NewString()
+	tenantB := "test-batch-delete-b-" + uuid.NewString()
+
+	// Registered after defer cleanup() and defer db.Close(), so it runs first while the server is
+	// still serving and the test's tenant data is removed even when a subtest fails.
+	defer func() {
+		cleanupTenantDataBestEffort(ctx, client, server.URL, tenantA)
+		cleanupTenantDataBestEffort(ctx, client, server.URL, tenantB)
+	}()
+
+	createRecord := func(tenantID, fieldID string) string {
+		t.Helper()
+
+		body, err := json.Marshal(map[string]any{
+			"source_type":   "formbricks",
+			"submission_id": uuid.NewString(),
+			"tenant_id":     tenantID,
+			"field_id":      fieldID,
+			"field_type":    "text",
+			"value_text":    "batch delete test",
+		})
+		require.NoError(t, err)
+
+		req, err := http.NewRequestWithContext(
+			ctx, http.MethodPost, server.URL+"/v1/feedback-records", bytes.NewReader(body))
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer "+testAPIKey)
+		req.Header.Set("Content-Type", "application/json")
+
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+
+		defer func() { _ = resp.Body.Close() }()
+
+		require.Equal(t, http.StatusCreated, resp.StatusCode)
+
+		var record models.FeedbackRecord
+		require.NoError(t, decodeData(resp, &record))
+
+		return record.ID.String()
+	}
+
+	requireStatus := func(id string, want int) {
+		t.Helper()
+
+		req, err := http.NewRequestWithContext(
+			ctx, http.MethodGet, server.URL+"/v1/feedback-records/"+id, http.NoBody)
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer "+testAPIKey)
+
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+
+		defer func() { _ = resp.Body.Close() }()
+
+		assert.Equal(t, want, resp.StatusCode, "record %s", id)
+	}
+
+	batchDelete := func(payload any) (int, []byte) {
+		t.Helper()
+
+		body, err := json.Marshal(payload)
+		require.NoError(t, err)
+
+		req, err := http.NewRequestWithContext(
+			ctx, http.MethodPost, server.URL+"/v1/feedback-records/batch-delete", bytes.NewReader(body))
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer "+testAPIKey)
+		req.Header.Set("Content-Type", "application/json")
+
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+
+		defer func() { _ = resp.Body.Close() }()
+
+		respBody, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+
+		return resp.StatusCode, respBody
+	}
+
+	recordA1 := createRecord(tenantA, "a1")
+	recordA2 := createRecord(tenantA, "a2")
+	recordA3 := createRecord(tenantA, "a3")
+	recordB1 := createRecord(tenantB, "b1")
+	recordB2 := createRecord(tenantB, "b2")
+	missingID := uuid.NewString()
+
+	recordA1ID := uuid.MustParse(recordA1)
+	recordA2ID := uuid.MustParse(recordA2)
+	recordB1ID := uuid.MustParse(recordB1)
+
+	// Attach derived rows in both tenants so the delete proves FK cascade and tenant isolation
+	// for derived data, not only for the feedback_records row itself.
+	embeddingsRepo := repository.NewEmbeddingsRepository(db)
+	embedding := make([]float32, models.EmbeddingVectorDimensions)
+	embedding[0] = 0.25
+	require.NoError(t, embeddingsRepo.Upsert(ctx, recordA1ID, "model-name", models.EmbeddingInputKindRaw, embedding, nil))
+	require.NoError(t, embeddingsRepo.Upsert(ctx, recordB1ID, "model-name", models.EmbeddingInputKindRaw, embedding, nil))
+	createTenantDataTaxonomyGraph(
+		ctx, t, db, tenantA, recordA1ID, "batch-delete-tax-a-"+uuid.NewString(), "a1-taxonomy",
+	)
+	createTenantDataTaxonomyGraph(
+		ctx, t, db, tenantB, recordB1ID, "batch-delete-tax-b-"+uuid.NewString(), "b1-taxonomy",
+	)
+
+	requestedIDs := []string{recordA1, recordA2, recordB1, missingID}
+
+	t.Run("deletes only records in the requested tenant and reports not deleted ids", func(t *testing.T) {
+		status, body := batchDelete(map[string]any{"tenant_id": tenantA, "ids": requestedIDs})
+		require.Equal(t, http.StatusOK, status, "body: %s", string(body))
+
+		var resp models.BatchDeleteFeedbackRecordsResponse
+		require.NoError(t, json.Unmarshal(body, &resp))
+		assert.Equal(t, int64(2), resp.DeletedCount)
+		assert.Equal(t, []string{recordA1, recordA2}, uuidStrings(resp.DeletedIDs))
+		assert.Equal(t, []string{recordB1, missingID}, uuidStrings(resp.NotDeletedIDs))
+		assert.Equal(t, "Successfully deleted 2 feedback records", resp.Message)
+
+		requireStatus(recordA1, http.StatusNotFound)
+		requireStatus(recordA2, http.StatusNotFound)
+		requireStatus(recordA3, http.StatusOK)
+		requireStatus(recordB1, http.StatusOK)
+		requireStatus(recordB2, http.StatusOK)
+
+		// FK cascades removed tenant A's derived rows; tenant B's derived rows stayed intact.
+		_, err = embeddingsRepo.GetEmbeddingByFeedbackRecordAndModel(ctx, recordA1ID, "model-name")
+		require.ErrorIs(t, err, repository.ErrEmbeddingNotFound)
+		_, err = embeddingsRepo.GetEmbeddingByFeedbackRecordAndModel(ctx, recordB1ID, "model-name")
+		require.NoError(t, err)
+
+		var membershipCount int
+		require.NoError(t, db.QueryRow(ctx, `
+			SELECT count(*) FROM taxonomy_cluster_memberships
+			WHERE tenant_id = $1 AND feedback_record_id = $2`, tenantA, recordA1ID).Scan(&membershipCount))
+		assert.Zero(t, membershipCount)
+
+		require.NoError(t, db.QueryRow(ctx, `
+			SELECT count(*) FROM taxonomy_cluster_memberships
+			WHERE tenant_id = $1 AND feedback_record_id = $2`, tenantB, recordB1ID).Scan(&membershipCount))
+		assert.Equal(t, 1, membershipCount)
+
+		// Five creates plus the one batch-delete event; the event carries only the deleted IDs.
+		waitForEventCount(t, eventRecorder, 6)
+
+		var deletedEvents []models.DeletedIDsEventData
+
+		for _, event := range eventRecorder.snapshotEvents() {
+			if event.Type != datatypes.FeedbackRecordDeleted {
+				continue
+			}
+
+			data, ok := event.Data.(models.DeletedIDsEventData)
+			require.True(t, ok, "deleted event data type = %T", event.Data)
+
+			deletedEvents = append(deletedEvents, data)
+		}
+
+		require.Len(t, deletedEvents, 1)
+		assert.Equal(t, tenantA, deletedEvents[0].TenantID)
+		assert.ElementsMatch(t, []uuid.UUID{recordA1ID, recordA2ID}, deletedEvents[0].IDs)
+	})
+
+	t.Run("repeated request is idempotent and deletes nothing", func(t *testing.T) {
+		status, body := batchDelete(map[string]any{"tenant_id": tenantA, "ids": requestedIDs})
+		require.Equal(t, http.StatusOK, status, "body: %s", string(body))
+
+		var resp models.BatchDeleteFeedbackRecordsResponse
+		require.NoError(t, json.Unmarshal(body, &resp))
+		assert.Equal(t, int64(0), resp.DeletedCount)
+		assert.Empty(t, resp.DeletedIDs)
+		assert.Equal(t, requestedIDs, uuidStrings(resp.NotDeletedIDs))
+		assert.Equal(t, "Successfully deleted 0 feedback records", resp.Message)
+	})
+
+	t.Run("exactly 100 ids is accepted", func(t *testing.T) {
+		ids := make([]string, 0, models.MaxBatchDeleteFeedbackRecordIDs)
+		for range models.MaxBatchDeleteFeedbackRecordIDs {
+			ids = append(ids, uuid.NewString())
+		}
+
+		status, body := batchDelete(map[string]any{"tenant_id": tenantA, "ids": ids})
+		require.Equal(t, http.StatusOK, status, "body: %s", string(body))
+
+		var resp models.BatchDeleteFeedbackRecordsResponse
+		require.NoError(t, json.Unmarshal(body, &resp))
+		assert.Equal(t, int64(0), resp.DeletedCount)
+		assert.Empty(t, resp.DeletedIDs)
+		assert.Len(t, resp.NotDeletedIDs, models.MaxBatchDeleteFeedbackRecordIDs)
+	})
+
+	t.Run("invalid requests return validation problems", func(t *testing.T) {
+		tooManyIDs := make([]string, 0, 101)
+		for range 101 {
+			tooManyIDs = append(tooManyIDs, uuid.NewString())
+		}
+
+		cases := []struct {
+			name         string
+			payload      any
+			wantParam    string
+			wantReasonIn string
+		}{
+			{
+				name:         "missing tenant_id",
+				payload:      map[string]any{"ids": []string{recordA3}},
+				wantParam:    "tenant_id",
+				wantReasonIn: "is required",
+			},
+			{
+				name:         "missing ids",
+				payload:      map[string]any{"tenant_id": tenantA},
+				wantParam:    "ids",
+				wantReasonIn: "must be at least 1",
+			},
+			{
+				name:         "empty ids",
+				payload:      map[string]any{"tenant_id": tenantA, "ids": []string{}},
+				wantParam:    "ids",
+				wantReasonIn: "must be at least 1",
+			},
+			{
+				name:         "duplicate ids",
+				payload:      map[string]any{"tenant_id": tenantA, "ids": []string{recordA3, recordA3}},
+				wantParam:    "ids",
+				wantReasonIn: "must not contain duplicate values",
+			},
+			{
+				name:         "more than 100 ids",
+				payload:      map[string]any{"tenant_id": tenantA, "ids": tooManyIDs},
+				wantParam:    "ids",
+				wantReasonIn: "must be at most 100",
+			},
+			{
+				name:         "invalid uuid",
+				payload:      map[string]any{"tenant_id": tenantA, "ids": []string{"not-a-uuid"}},
+				wantParam:    "ids[0]",
+				wantReasonIn: "",
+			},
+			{
+				name:         "null id",
+				payload:      map[string]any{"tenant_id": tenantA, "ids": []any{nil}},
+				wantParam:    "ids[0]",
+				wantReasonIn: "is required",
+			},
+			{
+				name:         "all-zero uuid",
+				payload:      map[string]any{"tenant_id": tenantA, "ids": []string{uuid.Nil.String()}},
+				wantParam:    "ids[0]",
+				wantReasonIn: "is required",
+			},
+			{
+				name:         "unknown field",
+				payload:      map[string]any{"tenant_id": tenantA, "ids": []string{recordA3}, "extra": true},
+				wantParam:    "extra",
+				wantReasonIn: response.ReasonJSONMemberUnknown,
+			},
+			{
+				name:         "overlength tenant_id",
+				payload:      map[string]any{"tenant_id": strings.Repeat("a", 256), "ids": []string{recordA3}},
+				wantParam:    "tenant_id",
+				wantReasonIn: "must be at most 255",
+			},
+			{
+				name:         "NUL tenant_id",
+				payload:      map[string]any{"tenant_id": "org-a\x00b", "ids": []string{recordA3}},
+				wantParam:    "tenant_id",
+				wantReasonIn: "NULL bytes",
+			},
+			{
+				name:         "U+FFFD tenant_id",
+				payload:      map[string]any{"tenant_id": "org-a\uFFFDb", "ids": []string{recordA3}},
+				wantParam:    "tenant_id",
+				wantReasonIn: "U+FFFD",
+			},
+		}
+
+		for _, testCase := range cases {
+			t.Run(testCase.name, func(t *testing.T) {
+				status, body := batchDelete(testCase.payload)
+				require.Equal(t, http.StatusBadRequest, status, "body: %s", string(body))
+
+				var problem response.ProblemDetails
+				require.NoError(t, json.Unmarshal(body, &problem))
+				assert.Equal(t, response.CodeValidation, problem.Code)
+				require.NotEmpty(t, problem.InvalidParams)
+
+				var matched bool
+
+				for _, param := range problem.InvalidParams {
+					if param.Name == testCase.wantParam {
+						matched = true
+
+						if testCase.wantReasonIn != "" {
+							assert.Contains(t, param.Reason, testCase.wantReasonIn)
+						}
+					}
+				}
+
+				assert.True(t, matched, "invalid_params = %+v, want %q", problem.InvalidParams, testCase.wantParam)
+			})
+		}
+
+		// None of the rejected calls deleted the still-present record or published an event.
+		requireStatus(recordA3, http.StatusOK)
+		requireEventCountStays(t, eventRecorder, 6)
+	})
+}
+
+// TestFeedbackRecordsRepository_DeleteByIDsNormalizesTenant pins the repository's own tenant
+// normalization: a padded tenant ID must use the same advisory lock key and tenant-scoped WHERE as
+// the normalized tenant the service stores and the purge locks.
+func TestFeedbackRecordsRepository_DeleteByIDsNormalizesTenant(t *testing.T) {
+	ctx := context.Background()
+
+	databaseURL := os.Getenv("DATABASE_URL")
+	if databaseURL == "" {
+		databaseURL = defaultTestDatabaseURL
+	}
+
+	t.Setenv("API_KEY", testAPIKey)
+	t.Setenv("DATABASE_URL", databaseURL)
+
+	cfg, err := config.Load()
+	require.NoError(t, err)
+
+	db, err := database.NewPostgresPool(ctx, cfg.Database.URL,
+		database.WithPoolConfig(cfg.Database.PoolConfig()),
+	)
+	require.NoError(t, err)
+
+	// LIFO cleanup: holdTenantWriteLock's release, then the row cleanup, then closing the pool.
+	t.Cleanup(db.Close)
+
+	repo := repository.NewFeedbackRecordsRepository(db)
+	tenantID := "repo-batch-delete-" + uuid.NewString()
+	record, err := repo.Create(ctx, &models.CreateFeedbackRecordRequest{
+		SourceType:   "formbricks",
+		SubmissionID: uuid.NewString(),
+		TenantID:     tenantID,
+		FieldID:      "normalize-tenant",
+		FieldType:    models.FieldTypeText,
+	}, nil)
+	require.NoError(t, err)
+
+	t.Cleanup(func() {
+		_, _ = db.Exec(ctx, `DELETE FROM feedback_records WHERE tenant_id = $1`, tenantID)
+	})
+
+	// A padded tenant ID must acquire the same tenant write lock key as the normalized tenant the
+	// purge uses, so an active purge blocks the delete before the query runs.
+	release := holdTenantWriteLock(ctx, t, db, tenantID, false)
+	_, err = repo.DeleteByIDs(ctx, "  "+tenantID+"  ", []uuid.UUID{record.ID})
+
+	var conflict *huberrors.TenantWriteConflictError
+	require.ErrorAs(t, err, &conflict)
+	release()
+
+	deleted, err := repo.DeleteByIDs(ctx, "  "+tenantID+"  ", []uuid.UUID{record.ID})
+	require.NoError(t, err)
+	assert.Equal(t, []uuid.UUID{record.ID}, deleted)
+
+	_, err = repo.GetByID(ctx, record.ID)
+	require.Error(t, err)
+}
+
+func uuidStrings(ids []uuid.UUID) []string {
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		out[i] = id.String()
+	}
+
+	return out
 }
 
 // TestFeedbackRecordsRepository_DeleteByUser tests the repository DeleteByUser return value (deleted IDs).

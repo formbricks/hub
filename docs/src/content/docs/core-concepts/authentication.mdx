@@ -52,6 +52,7 @@ All `/v1/*` endpoints require authentication, including:
 - `GET /v1/feedback-records/{id}` - Get feedback record
 - `PATCH /v1/feedback-records/{id}` - Update feedback record
 - `DELETE /v1/feedback-records/{id}` - Delete feedback record
+- `POST /v1/feedback-records/batch-delete` - Delete up to 100 feedback records by ID in one tenant
 - `DELETE /v1/feedback-records?user_id=<id>` - Bulk delete feedback records by user
 - `POST /v1/feedback-records/search/semantic` - Search feedback records semantically
 - `GET /v1/feedback-records/{id}/similar?tenant_id=<id>` - Find similar feedback records

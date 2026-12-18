@@ -1137,6 +1137,57 @@ func (r *FeedbackRecordsRepository) Delete(ctx context.Context, id uuid.UUID) er
 	})
 }
 
+// DeleteByIDs deletes the specified feedback records that belong to tenantID and returns the IDs
+// actually deleted. One statement runs under the tenant's shared write lock, so it is serialized
+// against tenant data purges; IDs that do not exist or belong to another tenant are not touched and
+// are not returned. Callers report those as not deleted rather than treating them as an error.
+func (r *FeedbackRecordsRepository) DeleteByIDs(
+	ctx context.Context, tenantID string, ids []uuid.UUID,
+) ([]uuid.UUID, error) {
+	// Normalize here too so direct callers take the same advisory lock key as the tenant purge.
+	tenantID = strings.TrimSpace(tenantID)
+	if tenantID == "" {
+		return nil, huberrors.NewValidationError("tenant_id", "tenant_id is required")
+	}
+
+	if len(ids) == 0 {
+		return []uuid.UUID{}, nil
+	}
+
+	deletedIDs := make([]uuid.UUID, 0, len(ids))
+
+	err := withTenantWritePoolTx(ctx, r.db, []string{tenantID}, func(dbTx tenantWriteTx) error {
+		rows, err := dbTx.Query(ctx, `
+			DELETE FROM feedback_records
+			WHERE tenant_id = $1 AND id = ANY($2::uuid[])
+			RETURNING id`, tenantID, ids)
+		if err != nil {
+			return fmt.Errorf("failed to delete feedback records by ids: %w", err)
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var id uuid.UUID
+			if err := rows.Scan(&id); err != nil {
+				return fmt.Errorf("failed to scan deleted feedback record id: %w", err)
+			}
+
+			deletedIDs = append(deletedIDs, id)
+		}
+
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("error iterating deleted feedback record ids: %w", err)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return deletedIDs, nil
+}
+
 // DeleteByUser deletes all feedback records matching user_id.
 // When tenant_id is provided, deletion is restricted to that tenant; otherwise all user records
 // are deleted across tenants (documented GDPR/right-to-erasure exception).

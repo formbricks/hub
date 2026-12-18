@@ -666,6 +666,8 @@ func FormatFieldError(fieldErr validator.FieldError) string {
 		return "must be at least " + fieldErr.Param()
 	case "max":
 		return "must be at most " + fieldErr.Param()
+	case "unique":
+		return "must not contain duplicate values"
 	case "gte":
 		return "must be greater than or equal to " + fieldErr.Param()
 	case "lte":

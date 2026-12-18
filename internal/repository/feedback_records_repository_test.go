@@ -1,7 +1,9 @@
 package repository
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -9,16 +11,39 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/formbricks/hub/internal/huberrors"
 	"github.com/formbricks/hub/internal/models"
 )
 
-// DeleteByUser is tested by integration tests in tests/integration_test.go:
+// DeleteByUser and DeleteByIDs are tested by integration tests in tests/integration_test.go:
 //   - TestFeedbackRecordsRepository_DeleteByUser exercises the repository directly and asserts
 //     the optional tenant filter and tenant-grouped return values.
 //   - TestDeleteFeedbackRecordsByUser exercises the full stack (handler, service, repo) including
 //     tenant-scoped deletion, GDPR user_id erasure across tenants, and response shape.
+//   - TestBatchDeleteFeedbackRecords exercises DeleteByIDs end to end: tenant scoping, idempotency,
+//     not-deleted reporting, and validation.
 func TestFeedbackRecordsRepository_Package(_ *testing.T) {
-	// No DB in unit tests; DeleteByUser coverage is in tests/.
+	// No DB in unit tests; DeleteByUser and DeleteByIDs coverage is in tests/.
+}
+
+func TestFeedbackRecordsRepository_DeleteByIDs_FailsClosedWithoutTenant(t *testing.T) {
+	// The nil pool proves the guard returns before touching the database: a blank tenant must never
+	// widen into an unscoped delete even if a caller bypasses the service layer.
+	repo := NewFeedbackRecordsRepository(nil)
+
+	_, err := repo.DeleteByIDs(context.Background(), "   ", []uuid.UUID{uuid.New()})
+	if !errors.Is(err, huberrors.ErrValidation) {
+		t.Fatalf("DeleteByIDs() error = %v, want validation error", err)
+	}
+
+	deleted, err := repo.DeleteByIDs(context.Background(), "org-123", nil)
+	if err != nil {
+		t.Fatalf("DeleteByIDs() with no ids error = %v, want nil", err)
+	}
+
+	if len(deleted) != 0 {
+		t.Fatalf("DeleteByIDs() deleted = %v, want empty", deleted)
+	}
 }
 
 // TestBuildUpdateQuery_ClearsStaleEnrichmentOnContentChange locks the eager-clear trigger scope in

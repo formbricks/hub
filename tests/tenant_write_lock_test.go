@@ -275,6 +275,13 @@ func TestTenantWritesRejectedDuringPurge(t *testing.T) {
 		requireTenantWriteConflict(t, status, body)
 	})
 
+	t.Run("feedback record batch delete rejected", func(t *testing.T) {
+		status, body := doTenantLockRequest(ctx, t, client, http.MethodPost,
+			server.URL+"/v1/feedback-records/batch-delete",
+			map[string]any{"tenant_id": tenantA, "ids": []string{record.ID.String()}})
+		requireTenantWriteConflict(t, status, body)
+	})
+
 	t.Run("webhook create rejected", func(t *testing.T) {
 		status, body := doTenantLockRequest(ctx, t, client, http.MethodPost, server.URL+"/v1/webhooks",
 			map[string]any{"url": testWebhookURL + "/tenant-lock-blocked", "tenant_id": tenantA})
@@ -471,6 +478,65 @@ func TestGDPRDeleteByUserDuringPurge(t *testing.T) {
 	})
 
 	cleanupTenantDataBestEffort(ctx, client, server.URL, tenantA)
+}
+
+func TestBatchDeleteFeedbackRecordsDuringPurge(t *testing.T) {
+	server, cleanup := setupTestServer(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	db := newTenantLockDB(ctx, t)
+	client := &http.Client{}
+	tenantA := "tenant-lock-batch-delete-a-" + uuid.NewString()
+	tenantB := "tenant-lock-batch-delete-b-" + uuid.NewString()
+
+	recordA := createTenantDataFeedbackRecord(ctx, t, client, server.URL, tenantA, uuid.NewString(), "tenant-lock-field")
+	recordB := createTenantDataFeedbackRecord(ctx, t, client, server.URL, tenantB, uuid.NewString(), "tenant-lock-field")
+
+	release := holdTenantWriteLock(ctx, t, db, tenantA, false)
+	defer release()
+
+	batchDelete := func(tenantID string, ids []uuid.UUID) (int, []byte) {
+		t.Helper()
+
+		return doTenantLockRequest(ctx, t, client, http.MethodPost, server.URL+"/v1/feedback-records/batch-delete",
+			map[string]any{"tenant_id": tenantID, "ids": uuidStrings(ids)})
+	}
+
+	t.Run("tenant under purge conflicts and deletes nothing", func(t *testing.T) {
+		status, body := batchDelete(tenantA, []uuid.UUID{recordA.ID})
+		requireTenantWriteConflict(t, status, body)
+
+		getStatus, getBody := doTenantLockRequest(
+			ctx, t, client, http.MethodGet, server.URL+"/v1/feedback-records/"+recordA.ID.String(), nil)
+		require.Equal(t, http.StatusOK, getStatus, "body: %s", string(getBody))
+	})
+
+	t.Run("unlocked tenant batch delete proceeds", func(t *testing.T) {
+		status, body := batchDelete(tenantB, []uuid.UUID{recordB.ID})
+		require.Equal(t, http.StatusOK, status, "body: %s", string(body))
+
+		var resp models.BatchDeleteFeedbackRecordsResponse
+		require.NoError(t, json.Unmarshal(body, &resp))
+		assert.Equal(t, int64(1), resp.DeletedCount)
+		assert.Equal(t, []uuid.UUID{recordB.ID}, resp.DeletedIDs)
+		assert.Empty(t, resp.NotDeletedIDs)
+	})
+
+	t.Run("tenant batch delete succeeds after purge releases", func(t *testing.T) {
+		release()
+
+		status, body := batchDelete(tenantA, []uuid.UUID{recordA.ID})
+		require.Equal(t, http.StatusOK, status, "body: %s", string(body))
+
+		var resp models.BatchDeleteFeedbackRecordsResponse
+		require.NoError(t, json.Unmarshal(body, &resp))
+		assert.Equal(t, int64(1), resp.DeletedCount)
+		assert.Equal(t, []uuid.UUID{recordA.ID}, resp.DeletedIDs)
+	})
+
+	cleanupTenantDataBestEffort(ctx, client, server.URL, tenantA)
+	cleanupTenantDataBestEffort(ctx, client, server.URL, tenantB)
 }
 
 // TestWebhookTenantMoveLocksTargetTenant covers tenant-changing webhook

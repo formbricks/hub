@@ -23,6 +23,11 @@ type mockFeedbackRecordsRepo struct {
 	createReq                  *models.CreateFeedbackRecordRequest
 	deleteByUserGroups         []models.DeletedFeedbackRecordsByTenant
 	deletedID                  uuid.UUID
+	deleteByIDsCalled          bool
+	deleteByIDsTenantID        string
+	deleteByIDsIDs             []uuid.UUID
+	deleteByIDsResult          []uuid.UUID
+	deleteByIDsErr             error
 	deleteByUserFilters        *models.DeleteFeedbackRecordsByUserFilters
 	translationBackfillTargets []models.TranslationBackfillTarget
 	translationBackfillErr     error
@@ -236,6 +241,16 @@ func (m *mockFeedbackRecordsRepo) Delete(_ context.Context, id uuid.UUID) error 
 	return nil
 }
 
+func (m *mockFeedbackRecordsRepo) DeleteByIDs(
+	_ context.Context, tenantID string, ids []uuid.UUID,
+) ([]uuid.UUID, error) {
+	m.deleteByIDsCalled = true
+	m.deleteByIDsTenantID = tenantID
+	m.deleteByIDsIDs = ids
+
+	return m.deleteByIDsResult, m.deleteByIDsErr
+}
+
 func (m *mockFeedbackRecordsRepo) DeleteByUser(
 	_ context.Context, filters *models.DeleteFeedbackRecordsByUserFilters,
 ) ([]models.DeletedFeedbackRecordsByTenant, error) {
@@ -336,6 +351,120 @@ func TestFeedbackRecordsService_DeleteFeedbackRecord_PublishesTenantAwareDeleted
 	}
 
 	assertDeletedEventData(t, publisher, datatypes.FeedbackRecordDeleted, tenantID, []uuid.UUID{recordID})
+}
+
+func TestFeedbackRecordsService_DeleteFeedbackRecordsByIDs_PublishesTenantAwareDeletedEvent(t *testing.T) {
+	ctx := context.Background()
+	idA := uuid.Must(uuid.NewV7())
+	idB := uuid.Must(uuid.NewV7())
+	idC := uuid.Must(uuid.NewV7())
+	tenantID := "org-123"
+	repo := &mockFeedbackRecordsRepo{deleteByIDsResult: []uuid.UUID{idA, idC}}
+	publisher := &capturePublisher{}
+	svc := NewFeedbackRecordsService(repo, nil, "", publisher, nil, "", 0, "")
+
+	deletedIDs, err := svc.DeleteFeedbackRecordsByIDs(ctx, " "+tenantID+" ", []uuid.UUID{idA, idB, idC})
+	if err != nil {
+		t.Fatalf("DeleteFeedbackRecordsByIDs() error = %v", err)
+	}
+
+	if !repo.deleteByIDsCalled {
+		t.Fatal("repo DeleteByIDs was not called")
+	}
+
+	if repo.deleteByIDsTenantID != tenantID {
+		t.Fatalf("repo tenantID = %q, want %q", repo.deleteByIDsTenantID, tenantID)
+	}
+
+	if len(repo.deleteByIDsIDs) != 3 {
+		t.Fatalf("repo ids length = %d, want 3", len(repo.deleteByIDsIDs))
+	}
+
+	if len(deletedIDs) != 2 || deletedIDs[0] != idA || deletedIDs[1] != idC {
+		t.Fatalf("deletedIDs = %v, want [%v %v]", deletedIDs, idA, idC)
+	}
+
+	assertDeletedEventData(t, publisher, datatypes.FeedbackRecordDeleted, tenantID, []uuid.UUID{idA, idC})
+}
+
+func TestFeedbackRecordsService_DeleteFeedbackRecordsByIDs_NoEventWhenNothingDeleted(t *testing.T) {
+	ctx := context.Background()
+	repo := &mockFeedbackRecordsRepo{deleteByIDsResult: []uuid.UUID{}}
+	publisher := &capturePublisher{}
+	svc := NewFeedbackRecordsService(repo, nil, "", publisher, nil, "", 0, "")
+
+	deletedIDs, err := svc.DeleteFeedbackRecordsByIDs(ctx, "org-123", []uuid.UUID{uuid.Must(uuid.NewV7())})
+	if err != nil {
+		t.Fatalf("DeleteFeedbackRecordsByIDs() error = %v", err)
+	}
+
+	if len(deletedIDs) != 0 {
+		t.Fatalf("deletedIDs = %v, want empty", deletedIDs)
+	}
+
+	if publisher.callCount != 0 {
+		t.Fatalf("published %d event(s), want 0", publisher.callCount)
+	}
+}
+
+func TestFeedbackRecordsService_DeleteFeedbackRecordsByIDs_PropagatesRepoError(t *testing.T) {
+	ctx := context.Background()
+	repo := &mockFeedbackRecordsRepo{deleteByIDsErr: errors.New("db error")}
+	publisher := &capturePublisher{}
+	svc := NewFeedbackRecordsService(repo, nil, "", publisher, nil, "", 0, "")
+
+	_, err := svc.DeleteFeedbackRecordsByIDs(ctx, "org-123", []uuid.UUID{uuid.Must(uuid.NewV7())})
+	if err == nil {
+		t.Fatal("DeleteFeedbackRecordsByIDs() error = nil, want propagated error")
+	}
+
+	if !strings.Contains(err.Error(), "db error") {
+		t.Fatalf("error = %v, want to contain 'db error'", err)
+	}
+
+	if publisher.callCount != 0 {
+		t.Fatalf("published %d event(s) on error, want 0", publisher.callCount)
+	}
+}
+
+func TestFeedbackRecordsService_DeleteFeedbackRecordsByIDs_RejectsInvalidInput(t *testing.T) {
+	ctx := context.Background()
+
+	tooManyIDs := make([]uuid.UUID, 0, models.MaxBatchDeleteFeedbackRecordIDs+1)
+	for range models.MaxBatchDeleteFeedbackRecordIDs + 1 {
+		tooManyIDs = append(tooManyIDs, uuid.Must(uuid.NewV7()))
+	}
+
+	validID := uuid.Must(uuid.NewV7())
+
+	cases := []struct {
+		name     string
+		tenantID string
+		ids      []uuid.UUID
+	}{
+		{name: "blank tenant", tenantID: "   ", ids: []uuid.UUID{validID}},
+		{name: "overlength tenant", tenantID: strings.Repeat("a", maxTenantIDLength+1), ids: []uuid.UUID{validID}},
+		{name: "empty ids", tenantID: "org-123", ids: nil},
+		{name: "too many ids", tenantID: "org-123", ids: tooManyIDs},
+		{name: "duplicate ids", tenantID: "org-123", ids: []uuid.UUID{validID, validID}},
+		{name: "null uuid", tenantID: "org-123", ids: []uuid.UUID{uuid.Nil}},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			repo := &mockFeedbackRecordsRepo{}
+			svc := NewFeedbackRecordsService(repo, nil, "", nil, nil, "", 0, "")
+
+			_, err := svc.DeleteFeedbackRecordsByIDs(ctx, testCase.tenantID, testCase.ids)
+			if !errors.Is(err, huberrors.ErrValidation) {
+				t.Fatalf("DeleteFeedbackRecordsByIDs() error = %v, want validation error", err)
+			}
+
+			if repo.deleteByIDsCalled {
+				t.Fatal("repo DeleteByIDs was called, want validation before repository")
+			}
+		})
+	}
 }
 
 func TestFeedbackRecordsService_CreateFeedbackRecord_NormalizesTenantID(t *testing.T) {

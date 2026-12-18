@@ -74,6 +74,7 @@ type FeedbackRecordsRepository interface { //nolint:interfacebloat // one cohesi
 	ListEmotionsBackfillTargets(ctx context.Context, afterID uuid.UUID, limit int) ([]uuid.UUID, error)
 	Count(ctx context.Context, filters *models.ListFeedbackRecordsFilters) (int, error)
 	Delete(ctx context.Context, id uuid.UUID) error
+	DeleteByIDs(ctx context.Context, tenantID string, ids []uuid.UUID) ([]uuid.UUID, error)
 	DeleteByUser(ctx context.Context, filters *models.DeleteFeedbackRecordsByUserFilters) ([]models.DeletedFeedbackRecordsByTenant, error)
 }
 
@@ -545,6 +546,66 @@ func (s *FeedbackRecordsService) DeleteFeedbackRecord(ctx context.Context, id uu
 			TenantID: record.TenantID,
 			IDs:      []uuid.UUID{id},
 		})
+	}
+
+	return nil
+}
+
+// DeleteFeedbackRecordsByIDs deletes the specified feedback records within a tenant.
+// Only records belonging to tenantID are deleted; missing or other-tenant IDs are left untouched
+// and only the actually deleted IDs are returned. Publishes one tenant-aware FeedbackRecordDeleted
+// event with all deleted IDs when at least one record was deleted.
+func (s *FeedbackRecordsService) DeleteFeedbackRecordsByIDs(
+	ctx context.Context, tenantID string, ids []uuid.UUID,
+) ([]uuid.UUID, error) {
+	normalizedTenantID, err := normalizeRequiredTenantIDValue(tenantID)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := validateBatchDeleteIDs(ids); err != nil {
+		return nil, err
+	}
+
+	deletedIDs, err := s.repo.DeleteByIDs(ctx, normalizedTenantID, ids)
+	if err != nil {
+		return nil, fmt.Errorf("delete feedback records by ids: %w", err)
+	}
+
+	if len(deletedIDs) > 0 && s.publisher != nil {
+		s.publisher.PublishEvent(ctx, datatypes.FeedbackRecordDeleted, models.DeletedIDsEventData{
+			TenantID: normalizedTenantID,
+			IDs:      deletedIDs,
+		})
+	}
+
+	return deletedIDs, nil
+}
+
+// validateBatchDeleteIDs re-checks the batch-delete ID rules for non-HTTP callers; the handler
+// validates the same rules through struct tags.
+func validateBatchDeleteIDs(ids []uuid.UUID) error {
+	if len(ids) == 0 {
+		return huberrors.NewValidationError("ids", "ids is required and cannot be empty")
+	}
+
+	if len(ids) > models.MaxBatchDeleteFeedbackRecordIDs {
+		return huberrors.NewValidationError(
+			"ids", fmt.Sprintf("ids must contain at most %d values", models.MaxBatchDeleteFeedbackRecordIDs))
+	}
+
+	seen := make(map[uuid.UUID]struct{}, len(ids))
+
+	for _, id := range ids {
+		if id == uuid.Nil {
+			return huberrors.NewValidationError("ids", "ids must not contain null or zero UUIDs")
+		}
+
+		if _, duplicate := seen[id]; duplicate {
+			return huberrors.NewValidationError("ids", "ids must not contain duplicate values")
+		}
+
+		seen[id] = struct{}{}
 	}
 
 	return nil

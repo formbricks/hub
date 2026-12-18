@@ -639,6 +639,7 @@ func newHTTPServer(
 	protected.HandleFunc("GET /v1/feedback-records/{id}", feedback.Get)
 	protected.HandleFunc("PATCH /v1/feedback-records/{id}", feedback.Update)
 	protected.HandleFunc("DELETE /v1/feedback-records/{id}", feedback.Delete)
+	protected.HandleFunc("POST /v1/feedback-records/batch-delete", feedback.DeleteBatch)
 	protected.HandleFunc("DELETE /v1/feedback-records", feedback.DeleteByUser)
 
 	protected.HandleFunc("POST /v1/webhooks", webhooks.Create)
