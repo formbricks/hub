@@ -546,15 +546,24 @@ paths:
                 Permanently deletes up to 100 specific feedback records in one transaction, scoped to the
                 required `tenant_id`. Each ID in `ids` must be unique. Records are only ever matched within
                 `tenant_id`; IDs that do not exist in that tenant, or belong to another tenant, are left
-                untouched and returned in `not_deleted_ids` instead of failing the request. The response is
-                therefore idempotent and safe to retry: a repeated call returns `deleted_count` 0 with every
-                requested ID in `not_deleted_ids`.
+                untouched and returned in `not_deleted_ids` instead of failing the request.
+
+                The deletion is idempotent and safe to retry, but the response describes only the current
+                attempt. A repeated call returns `deleted_count` 0 with every requested ID in
+                `not_deleted_ids`, because those records are already gone. So if an earlier attempt committed
+                and its response was lost, the retry reports the IDs it deleted in `not_deleted_ids`, the same
+                as IDs that never matched `tenant_id`. A caller recovering from a timeout should re-read the
+                records before treating `not_deleted_ids` as failed deletions.
 
                 This is a POST custom method rather than a `DELETE` on the collection: the collection `DELETE`
                 is the GDPR erase-by-`user_id` operation, and a collection-level delete that loses its filters
                 would widen into an entire-dataset erase. Derived embeddings and taxonomy associations are
                 removed by foreign-key cascade. When at least one record is deleted, one
-                `feedback_record.deleted` webhook event is published with the tenant and all deleted IDs.
+                `feedback_record.deleted` webhook event carrying the tenant and all deleted IDs is queued for
+                publication after the deletion commits. Publication is best-effort: the event is dropped if,
+                for example, the event queue is full, the webhook delivery job cannot be enqueued, or the
+                process stops before the event is sent. A retry cannot recover it,
+                because the records are already gone and the retry deletes nothing.
 
                 If a tenant data purge is in progress for `tenant_id`, no records are deleted and the request
                 answers 409 with code `tenant_write_conflict`; retry unchanged after the purge completes.
@@ -577,8 +586,8 @@ paths:
                 "200":
                     description: >-
                         Deletion processed. Only matching records in `tenant_id` were deleted; `deleted_count`
-                        may be lower than `ids.length` when some IDs were missing or belonged to another
-                        tenant, which is not an error.
+                        may be lower than `ids.length` when some IDs were missing, already deleted by an
+                        earlier attempt, or belonged to another tenant, which is not an error.
                     content:
                         application/json:
                             schema:
@@ -4493,7 +4502,7 @@ components:
                           - "018e1234-5678-9abc-def0-123456789abd"
                 not_deleted_ids:
                     type: array
-                    description: Requested IDs that were not deleted because they did not exist in `tenant_id` or belonged to another tenant, in request order.
+                    description: Requested IDs this request did not delete, in request order. An ID is listed when it does not exist in `tenant_id`, belongs to another tenant, or was already deleted by an earlier attempt, so after a retry this list can include records that are gone.
                     maxItems: 100
                     uniqueItems: true
                     items:
