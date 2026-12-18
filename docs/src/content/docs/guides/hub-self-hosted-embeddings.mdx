@@ -90,7 +90,8 @@ embeddings:
 
   image:
     repository: ghcr.io/huggingface/text-embeddings-inference
-    tag: cpu-1.10
+    # Chart default: pinned to the tested digest so every node runs the same build.
+    tag: cpu-1.10@sha256:65757d88b73e0a897d63716e4069116e90789b3dd7524dab420133f175e3718f
 
   # Keeps the default GTE CPU runtime within the default memory budget.
   extraArgs:
