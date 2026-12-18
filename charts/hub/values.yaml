@@ -190,7 +190,8 @@ embeddings:
     repository: "ghcr.io/huggingface/text-embeddings-inference"
     # Pinned to the tested image index digest: the tag is mutable and pullPolicy is
     # IfNotPresent, so a tag alone can leave nodes on different builds. When you
-    # change the tag, update the digest too (or drop it to follow the tag).
+    # change the tag, update the digest too (or drop it to follow the tag). When
+    # you point repository at your own image, set tag as well.
     tag: "cpu-1.10@sha256:65757d88b73e0a897d63716e4069116e90789b3dd7524dab420133f175e3718f"
     pullPolicy: IfNotPresent
 
