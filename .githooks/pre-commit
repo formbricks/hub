@@ -23,8 +23,9 @@ STAGED_FILES=$(git diff --cached --name-only --no-renames --diff-filter=ACMD)
 # The Go toolchain stages below are pointless for a commit that touches no Go
 # code — docs/ is an Astro site and the only non-Go part of the repo. Mirrors the
 # path filters on tests.yml and code-quality.yml so local and CI agree on what a
-# change is worth checking.
-STAGED_GO_RELEVANT=$(echo "$STAGED_FILES" | grep -E '\.go$|^go\.(mod|sum)$|^Makefile$|^\.golangci\.yml$' || true)
+# change is worth checking. openapi.yaml counts because unit and integration tests
+# read it.
+STAGED_GO_RELEVANT=$(echo "$STAGED_FILES" | grep -E '\.go$|^go\.(mod|sum)$|^Makefile$|^\.golangci\.yml$|^openapi\.yaml$' || true)
 
 # Validate migrations if any staged file is in migrations/
 STAGED_MIGRATIONS=$(echo "$STAGED_FILES" | grep '^migrations/' || true)
@@ -50,8 +51,14 @@ if [ -z "$STAGED_GO_RELEVANT" ]; then
     exit 0
 fi
 
-# Check if golangci-lint is installed
-if ! command -v golangci-lint >/dev/null 2>&1; then
+# Check that golangci-lint is installed at the Makefile's pinned version. An installed
+# hook outlives branch switches, so fall back to a presence check on a branch whose
+# Makefile predates the check-golangci-lint target.
+if grep -q '^check-golangci-lint:' Makefile; then
+    if ! make check-golangci-lint; then
+        exit 1
+    fi
+elif ! command -v golangci-lint >/dev/null 2>&1; then
     echo "Error: golangci-lint not found. Install it with: make install-tools"
     exit 1
 fi
