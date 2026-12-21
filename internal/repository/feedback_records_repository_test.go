@@ -87,10 +87,10 @@ func TestBuildUpdateQuery_ClearsStaleEnrichmentOnContentChange(t *testing.T) {
 			allCols,
 		},
 		{"metadata-only change clears nothing", &models.UpdateFeedbackRecordRequest{Metadata: meta}, nil},
-		{"user_id-only change clears nothing", &models.UpdateFeedbackRecordRequest{UserID: &user}, nil},
+		{"user_id-only change clears nothing", &models.UpdateFeedbackRecordRequest{UserID: models.OptionalOf(user)}, nil},
 		{
 			"value_id-only change clears nothing",
-			&models.UpdateFeedbackRecordRequest{ValueID: &valueID},
+			&models.UpdateFeedbackRecordRequest{ValueID: models.OptionalOf(valueID)},
 			nil,
 		},
 	}
@@ -218,29 +218,117 @@ func TestBuildCountQuery(t *testing.T) {
 	})
 }
 
-// TestBuildUpdateQuery_ValueID verifies value_id is a plain assignable column: an
-// update carrying it emits a direct "value_id = $N" SET clause (not an eager-clear CASE),
-// since it is caller-supplied data rather than a derived enrichment.
-func TestBuildUpdateQuery_ValueID(t *testing.T) {
-	valueID := "opt_very_satisfied"
-	req := &models.UpdateFeedbackRecordRequest{ValueID: &valueID}
+// TestBuildUpdateQuery_MergePatchMembers pins the RFC 7396 members of the update (ENG-8151): each is
+// a plain assignable column — a direct "col = $1" SET clause, never an eager-clear CASE, since it is
+// caller-supplied data rather than a derived enrichment — whose bound argument is the value when one
+// is sent and a nil pointer (written as SQL NULL) when the member is an explicit null. An absent
+// member must not appear in the SET list at all.
+func TestBuildUpdateQuery_MergePatchMembers(t *testing.T) {
+	date := time.Date(2026, 5, 4, 3, 2, 1, 0, time.UTC)
+
+	cases := []struct {
+		column  string
+		set     models.UpdateFeedbackRecordRequest
+		null    models.UpdateFeedbackRecordRequest
+		wantSet any
+	}{
+		{
+			"value_id",
+			models.UpdateFeedbackRecordRequest{ValueID: models.OptionalOf("opt_very_satisfied")},
+			models.UpdateFeedbackRecordRequest{ValueID: models.OptionalNull[string]()},
+			"opt_very_satisfied",
+		},
+		{
+			"value_number",
+			models.UpdateFeedbackRecordRequest{ValueNumber: models.OptionalOf(4.5)},
+			models.UpdateFeedbackRecordRequest{ValueNumber: models.OptionalNull[float64]()},
+			4.5,
+		},
+		{
+			"value_boolean",
+			models.UpdateFeedbackRecordRequest{ValueBoolean: models.OptionalOf(false)},
+			models.UpdateFeedbackRecordRequest{ValueBoolean: models.OptionalNull[bool]()},
+			false,
+		},
+		{
+			"value_date",
+			models.UpdateFeedbackRecordRequest{ValueDate: models.OptionalOf(date)},
+			models.UpdateFeedbackRecordRequest{ValueDate: models.OptionalNull[time.Time]()},
+			date,
+		},
+		{
+			"user_id",
+			models.UpdateFeedbackRecordRequest{UserID: models.OptionalOf("user-1")},
+			models.UpdateFeedbackRecordRequest{UserID: models.OptionalNull[string]()},
+			"user-1",
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.column+" set binds the value", func(t *testing.T) {
+			arg := assertDirectAssignment(t, &testCase.set, testCase.column)
+
+			got := reflect.ValueOf(arg)
+			if got.Kind() != reflect.Pointer || got.IsNil() || !reflect.DeepEqual(got.Elem().Interface(), testCase.wantSet) {
+				t.Fatalf("bound arg = %#v, want a pointer to %#v", arg, testCase.wantSet)
+			}
+		})
+
+		t.Run(testCase.column+" explicit null binds a nil pointer", func(t *testing.T) {
+			arg := assertDirectAssignment(t, &testCase.null, testCase.column)
+
+			got := reflect.ValueOf(arg)
+			if got.Kind() != reflect.Pointer || !got.IsNil() {
+				t.Fatalf("bound arg = %#v, want a typed nil pointer (SQL NULL)", arg)
+			}
+		})
+	}
+
+	t.Run("absent members are not assigned", func(t *testing.T) {
+		text := "only text"
+
+		query, _, hasUpdates := buildUpdateQuery(&models.UpdateFeedbackRecordRequest{ValueText: &text}, uuid.New())
+		if !hasUpdates {
+			t.Fatal("buildUpdateQuery hasUpdates = false, want true")
+		}
+
+		for _, testCase := range cases {
+			if strings.Contains(query, testCase.column+" = $") {
+				t.Fatalf("absent %s must not be assigned\nquery: %s", testCase.column, query)
+			}
+		}
+	})
+
+	t.Run("an all-absent request has no updates", func(t *testing.T) {
+		if _, _, hasUpdates := buildUpdateQuery(&models.UpdateFeedbackRecordRequest{}, uuid.New()); hasUpdates {
+			t.Fatal("buildUpdateQuery hasUpdates = true for an empty request, want false")
+		}
+	})
+}
+
+// assertDirectAssignment checks req's query assigns column directly from $1 (no eager-clear CASE)
+// and returns the argument bound to it.
+func assertDirectAssignment(t *testing.T, req *models.UpdateFeedbackRecordRequest, column string) any {
+	t.Helper()
 
 	query, args, hasUpdates := buildUpdateQuery(req, uuid.New())
 	if !hasUpdates {
 		t.Fatal("buildUpdateQuery hasUpdates = false, want true")
 	}
 
-	if !strings.Contains(query, "value_id = $1") {
-		t.Fatalf("query missing direct value_id assignment\nquery: %s", query)
+	if !strings.Contains(query, column+" = $1") {
+		t.Fatalf("query missing direct %s assignment\nquery: %s", column, query)
 	}
 
-	if clearsColumn(query, "value_id") {
-		t.Fatalf("value_id must not be an eager-clear column\nquery: %s", query)
+	if clearsColumn(query, column) {
+		t.Fatalf("%s must not be an eager-clear column\nquery: %s", column, query)
 	}
 
-	if len(args) == 0 || args[0] != valueID {
-		t.Fatalf("args = %v, want first arg %q", args, valueID)
+	if len(args) == 0 {
+		t.Fatalf("args empty, want the %s value first", column)
 	}
+
+	return args[0]
 }
 
 // TestBuildUpdateQuery_StampsUpdatedAtFromDatabaseClock pins PATCH to the database clock, the one
@@ -251,7 +339,7 @@ func TestBuildUpdateQuery_StampsUpdatedAtFromDatabaseClock(t *testing.T) {
 	userID := "u1"
 	id := uuid.New()
 
-	query, args, hasUpdates := buildUpdateQuery(&models.UpdateFeedbackRecordRequest{UserID: &userID}, id)
+	query, args, hasUpdates := buildUpdateQuery(&models.UpdateFeedbackRecordRequest{UserID: models.OptionalOf(userID)}, id)
 	if !hasUpdates {
 		t.Fatal("buildUpdateQuery hasUpdates = false, want true")
 	}
@@ -266,7 +354,7 @@ func TestBuildUpdateQuery_StampsUpdatedAtFromDatabaseClock(t *testing.T) {
 		}
 	}
 
-	if !reflect.DeepEqual(args, []any{userID, id}) {
+	if !reflect.DeepEqual(args, []any{&userID, id}) {
 		t.Fatalf("args = %v, want [user_id, id]", args)
 	}
 }

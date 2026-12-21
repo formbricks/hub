@@ -311,7 +311,7 @@ func TestFeedbackRecordFilters_UpdatedSinceSelectsCreatedAndChanged(t *testing.T
 	cutoff := env.dbNow(t)
 
 	updated, _, err := env.repo.Update(t.Context(), patched.ID, &models.UpdateFeedbackRecordRequest{
-		UserID: new("user-after-cutoff"),
+		UserID: models.OptionalOf("user-after-cutoff"),
 	}, nil)
 	require.NoError(t, err)
 	require.False(t, updated.UpdatedAt.Before(cutoff), "PATCH must move updated_at past the cutoff")
@@ -389,7 +389,7 @@ func TestFeedbackRecordFilters_UpdatedSincePaginationSurvivesUpdates(t *testing.
 
 			touch := func(id uuid.UUID) {
 				_, _, err := env.repo.Update(t.Context(), id, &models.UpdateFeedbackRecordRequest{
-					UserID: new("touched-" + uuid.NewString()),
+					UserID: models.OptionalOf("touched-" + uuid.NewString()),
 				}, nil)
 				require.NoError(t, err)
 			}
@@ -461,7 +461,7 @@ func TestFeedbackRecordFilters_UpdatedSinceWatermarkFromRunStart(t *testing.T) {
 
 	touch := func(id uuid.UUID) {
 		_, _, err := env.repo.Update(t.Context(), id, &models.UpdateFeedbackRecordRequest{
-			UserID: new("touched-" + uuid.NewString()),
+			UserID: models.OptionalOf("touched-" + uuid.NewString()),
 		}, nil)
 		require.NoError(t, err)
 	}

@@ -895,29 +895,31 @@ func buildUpdateQuery(
 		argCount++
 	}
 
-	// value_id is a plain caller-supplied field (not an enrichment source), so it is set
-	// directly and does not participate in the stale-enrichment clears below.
-	if req.ValueID != nil {
+	// value_id, value_number, value_boolean, value_date and user_id are RFC 7396 members: present
+	// with a value sets the column, present with an explicit null binds a nil pointer, which pgx
+	// writes as SQL NULL (ENG-8151). They are plain caller-supplied fields (not enrichment sources),
+	// so they are set directly and do not participate in the stale-enrichment clears below.
+	if req.ValueID.Present {
 		updates = append(updates, fmt.Sprintf("value_id = $%d", argCount))
-		args = append(args, *req.ValueID)
+		args = append(args, req.ValueID.Value)
 		argCount++
 	}
 
-	if req.ValueNumber != nil {
+	if req.ValueNumber.Present {
 		updates = append(updates, fmt.Sprintf("value_number = $%d", argCount))
-		args = append(args, *req.ValueNumber)
+		args = append(args, req.ValueNumber.Value)
 		argCount++
 	}
 
-	if req.ValueBoolean != nil {
+	if req.ValueBoolean.Present {
 		updates = append(updates, fmt.Sprintf("value_boolean = $%d", argCount))
-		args = append(args, *req.ValueBoolean)
+		args = append(args, req.ValueBoolean.Value)
 		argCount++
 	}
 
-	if req.ValueDate != nil {
+	if req.ValueDate.Present {
 		updates = append(updates, fmt.Sprintf("value_date = $%d", argCount))
-		args = append(args, *req.ValueDate)
+		args = append(args, req.ValueDate.Value)
 		argCount++
 	}
 
@@ -934,9 +936,9 @@ func buildUpdateQuery(
 		argCount++
 	}
 
-	if req.UserID != nil {
+	if req.UserID.Present {
 		updates = append(updates, fmt.Sprintf("user_id = $%d", argCount))
-		args = append(args, *req.UserID)
+		args = append(args, req.UserID.Value)
 		argCount++
 	}
 

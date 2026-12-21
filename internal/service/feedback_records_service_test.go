@@ -1073,6 +1073,49 @@ func TestFeedbackRecordsService_UpdateFeedbackRecord_RealChangePublishesChangedF
 	}
 }
 
+// TestFeedbackRecordsService_UpdateFeedbackRecord_NullClearPublishesOnlyOnRealChange pins the event
+// rule for the RFC 7396 members (ENG-8151): an explicit null over a stored value publishes
+// feedback_record.updated naming that field, and the same null over an already-NULL column — a
+// repeat clear — publishes nothing.
+func TestFeedbackRecordsService_UpdateFeedbackRecord_NullClearPublishesOnlyOnRealChange(t *testing.T) {
+	clearValueID := &models.UpdateFeedbackRecordRequest{ValueID: models.OptionalNull[string]()}
+
+	t.Run("clearing a stored value publishes it", func(t *testing.T) {
+		stored := "opt_a"
+		previous := &models.FeedbackRecord{ID: uuid.Must(uuid.NewV7()), FieldType: models.FieldTypeCategorical, ValueID: &stored}
+		updated := &models.FeedbackRecord{ID: previous.ID, FieldType: models.FieldTypeCategorical}
+		publisher := &capturePublisher{}
+		svc := NewFeedbackRecordsService(
+			&mockFeedbackRecordsRepo{record: updated, previousRecord: previous}, nil, "", publisher, nil, "", 0, "")
+
+		if _, err := svc.UpdateFeedbackRecord(context.Background(), previous.ID, clearValueID); err != nil {
+			t.Fatalf("UpdateFeedbackRecord() error = %v", err)
+		}
+
+		if publisher.callCount != 1 || publisher.eventType != datatypes.FeedbackRecordUpdated {
+			t.Fatalf("published (%d, %s), want one feedback_record.updated", publisher.callCount, publisher.eventType)
+		}
+
+		if len(publisher.changedFields) != 1 || publisher.changedFields[0] != "value_id" {
+			t.Fatalf("changedFields = %v, want [value_id]", publisher.changedFields)
+		}
+	})
+
+	t.Run("clearing an already-NULL value publishes nothing", func(t *testing.T) {
+		current := &models.FeedbackRecord{ID: uuid.Must(uuid.NewV7()), FieldType: models.FieldTypeCategorical}
+		publisher := &capturePublisher{}
+		svc := NewFeedbackRecordsService(&mockFeedbackRecordsRepo{record: current}, nil, "", publisher, nil, "", 0, "")
+
+		if _, err := svc.UpdateFeedbackRecord(context.Background(), current.ID, clearValueID); err != nil {
+			t.Fatalf("UpdateFeedbackRecord() error = %v", err)
+		}
+
+		if publisher.callCount != 0 {
+			t.Fatalf("published %d event(s) for a repeat clear, want 0", publisher.callCount)
+		}
+	})
+}
+
 type mockClearMetrics struct{ cleared []string }
 
 func (m *mockClearMetrics) RecordOutputCleared(_ context.Context, output string) {

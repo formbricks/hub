@@ -492,13 +492,13 @@ type CreateFeedbackRecordRequest struct {
 	FieldGroupID    *string         `json:"field_group_id,omitempty"    validate:"omitempty,no_null_bytes,max=255"`
 	FieldGroupLabel *string         `json:"field_group_label,omitempty" validate:"omitempty,no_null_bytes,max=2048"`
 	ValueText       *string         `json:"value_text,omitempty"        validate:"omitempty,no_null_bytes,max=30000"`
-	ValueID         *string         `json:"value_id,omitempty"          validate:"omitempty,no_null_bytes,max=255"`
+	ValueID         *string         `json:"value_id,omitempty"          validate:"omitnil,no_null_bytes,min=1,max=255"`
 	ValueNumber     *float64        `json:"value_number,omitempty"      validate:"omitempty,gte=-1e15,lte=1e15"`
 	ValueBoolean    *bool           `json:"value_boolean,omitempty"`
 	ValueDate       *time.Time      `json:"value_date,omitempty"`
 	Metadata        json.RawMessage `json:"metadata,omitempty"          validate:"omitempty,storable_json"`
 	Language        *string         `json:"language,omitempty"          validate:"omitempty,no_null_bytes,max=10"`
-	UserID          *string         `json:"user_id,omitempty"           validate:"omitempty,no_null_bytes,max=255"`
+	UserID          *string         `json:"user_id,omitempty"           validate:"omitnil,no_null_bytes,min=1,max=255"`
 	TenantID        string          `json:"tenant_id"                   validate:"required,no_null_bytes,no_replacement_char,max=255"`
 	SubmissionID    string          `json:"submission_id"               validate:"required,no_null_bytes,min=1,max=255"`
 }
@@ -512,15 +512,20 @@ type TranslationBackfillTarget struct {
 
 // UpdateFeedbackRecordRequest represents the request to update a feedback record
 // Only value fields, metadata, language, and user_id can be updated.
+//
+// The Optional members follow RFC 7396 (JSON Merge Patch): an omitted member leaves the column
+// unchanged, an explicit JSON null clears it to SQL NULL, and a value sets it (ENG-8151). value_text
+// and language stay plain pointers for now: clearing them would also have to clear the enrichment
+// outputs derived from them, so null is still read as "omitted" there.
 type UpdateFeedbackRecordRequest struct {
-	ValueText    *string         `json:"value_text,omitempty"    validate:"omitempty,no_null_bytes,max=30000"`
-	ValueID      *string         `json:"value_id,omitempty"      validate:"omitempty,no_null_bytes,max=255"`
-	ValueNumber  *float64        `json:"value_number,omitempty"  validate:"omitempty,gte=-1e15,lte=1e15"`
-	ValueBoolean *bool           `json:"value_boolean,omitempty"`
-	ValueDate    *time.Time      `json:"value_date,omitempty"`
-	Metadata     json.RawMessage `json:"metadata,omitempty"      validate:"omitempty,storable_json"`
-	Language     *string         `json:"language,omitempty"      validate:"omitempty,no_null_bytes,max=10"`
-	UserID       *string         `json:"user_id,omitempty"       validate:"omitempty,no_null_bytes,max=255"`
+	ValueText    *string             `json:"value_text,omitempty" validate:"omitempty,no_null_bytes,max=30000"`
+	ValueID      Optional[string]    `json:"value_id"             validate:"omitnil,no_null_bytes,min=1,max=255"`
+	ValueNumber  Optional[float64]   `json:"value_number"         validate:"omitnil,gte=-1e15,lte=1e15"`
+	ValueBoolean Optional[bool]      `json:"value_boolean"`
+	ValueDate    Optional[time.Time] `json:"value_date"`
+	Metadata     json.RawMessage     `json:"metadata,omitempty"   validate:"omitempty,storable_json"`
+	Language     *string             `json:"language,omitempty"   validate:"omitempty,no_null_bytes,max=10"`
+	UserID       Optional[string]    `json:"user_id"              validate:"omitnil,no_null_bytes,min=1,max=255"`
 }
 
 // FieldsChangedFrom returns the names of fields that are set in the update request AND differ
@@ -535,19 +540,19 @@ func (r *UpdateFeedbackRecordRequest) FieldsChangedFrom(old *FeedbackRecord) []s
 		fields = append(fields, "value_text")
 	}
 
-	if r.ValueID != nil && !stringPtrEqual(old.ValueID, r.ValueID) {
+	if r.ValueID.changedFrom(old.ValueID, equalComparable) {
 		fields = append(fields, "value_id")
 	}
 
-	if r.ValueNumber != nil && (old.ValueNumber == nil || *old.ValueNumber != *r.ValueNumber) {
+	if r.ValueNumber.changedFrom(old.ValueNumber, equalComparable) {
 		fields = append(fields, "value_number")
 	}
 
-	if r.ValueBoolean != nil && (old.ValueBoolean == nil || *old.ValueBoolean != *r.ValueBoolean) {
+	if r.ValueBoolean.changedFrom(old.ValueBoolean, equalComparable) {
 		fields = append(fields, "value_boolean")
 	}
 
-	if r.ValueDate != nil && (old.ValueDate == nil || !old.ValueDate.Equal(*r.ValueDate)) {
+	if r.ValueDate.changedFrom(old.ValueDate, time.Time.Equal) {
 		fields = append(fields, "value_date")
 	}
 
@@ -561,11 +566,16 @@ func (r *UpdateFeedbackRecordRequest) FieldsChangedFrom(old *FeedbackRecord) []s
 		fields = append(fields, "language")
 	}
 
-	if r.UserID != nil && !stringPtrEqual(old.UserID, r.UserID) {
+	if r.UserID.changedFrom(old.UserID, equalComparable) {
 		fields = append(fields, "user_id")
 	}
 
 	return fields
+}
+
+// equalComparable is the equality used by Optional.changedFrom for comparable member types.
+func equalComparable[T comparable](a, b T) bool {
+	return a == b
 }
 
 // stringPtrEqual reports whether two optional strings hold the same value (nil equals only nil).
@@ -577,26 +587,27 @@ func stringPtrEqual(a, b *string) bool {
 	return *a == *b
 }
 
-// ChangedFields returns the names of fields that are set (non-nil) in the update request.
+// ChangedFields returns the names of fields that are set in the update request: non-nil pointers,
+// and Optional members that are present (an explicit null clears the column, so it counts).
 func (r *UpdateFeedbackRecordRequest) ChangedFields() []string {
 	var fields []string
 	if r.ValueText != nil {
 		fields = append(fields, "value_text")
 	}
 
-	if r.ValueID != nil {
+	if r.ValueID.Present {
 		fields = append(fields, "value_id")
 	}
 
-	if r.ValueNumber != nil {
+	if r.ValueNumber.Present {
 		fields = append(fields, "value_number")
 	}
 
-	if r.ValueBoolean != nil {
+	if r.ValueBoolean.Present {
 		fields = append(fields, "value_boolean")
 	}
 
-	if r.ValueDate != nil {
+	if r.ValueDate.Present {
 		fields = append(fields, "value_date")
 	}
 
@@ -608,7 +619,7 @@ func (r *UpdateFeedbackRecordRequest) ChangedFields() []string {
 		fields = append(fields, "language")
 	}
 
-	if r.UserID != nil {
+	if r.UserID.Present {
 		fields = append(fields, "user_id")
 	}
 
