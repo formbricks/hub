@@ -43,7 +43,7 @@ var optionalTypes = []any{
 }
 
 // emptyStringReason is the reason for "" on a string that must be non-empty when present.
-const emptyStringReason = "must not be empty; omit it, or send null to clear it"
+const emptyStringReason = "must not be empty; omit it or send null"
 
 // ErrValidationFailed is returned when struct validation fails (err113).
 var ErrValidationFailed = errors.New("validation failed")

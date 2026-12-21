@@ -158,6 +158,18 @@ This enables:
   an opaque string (never validated against any registry) and it is null for
   free-text/"other" answers, non-choice fields, and sources without option ids
   (CSV imports, some integrations), where `value_text` remains the identity.
+  An empty string is rejected: omit `value_id` or send `null` instead.
+</Aside>
+
+<Aside type="note">
+  **Clearing a field on update.** `PATCH /v1/feedback-records/{id}` follows
+  [JSON Merge Patch (RFC 7396)](https://www.rfc-editor.org/rfc/rfc7396) for
+  `value_id`, `value_number`, `value_boolean`, `value_date` and `user_id`: a
+  value sets the field, `null` clears it, and an omitted field is left
+  unchanged. So when a re-imported answer no longer maps to a choice, send
+  `"value_id": null` to drop the old option id. A client that serializes absent
+  fields as `null` clears them, so omit any field you want to keep. For
+  `value_text` and `language`, `null` is still treated as omitted.
 </Aside>
 
 #### Context & Metadata

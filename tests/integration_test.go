@@ -882,6 +882,45 @@ func TestUpdateFeedbackRecord(t *testing.T) {
 		assert.NotNil(t, result.ValueText)
 		assert.Equal(t, "Updated comment", *result.ValueText)
 	})
+
+	// RFC 7396 through the full HTTP stack and Postgres (ENG-8151): an omitted user_id is kept, an
+	// explicit null clears it, and "" is refused rather than stored.
+	patch := func(t *testing.T, rawBody string) (int, models.FeedbackRecord) {
+		t.Helper()
+
+		patchURL := fmt.Sprintf("%s/v1/feedback-records/%s", server.URL, created.ID)
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodPatch, patchURL, bytes.NewBufferString(rawBody))
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer "+testAPIKey)
+		req.Header.Set("Content-Type", "application/json")
+
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+
+		var result models.FeedbackRecord
+		if resp.StatusCode == http.StatusOK {
+			require.NoError(t, decodeData(resp, &result))
+		}
+
+		require.NoError(t, resp.Body.Close())
+
+		return resp.StatusCode, result
+	}
+
+	t.Run("Omitted user_id is kept, null clears it, empty is refused", func(t *testing.T) {
+		status, kept := patch(t, `{"value_text":"Kept user"}`)
+		require.Equal(t, http.StatusOK, status)
+		require.NotNil(t, kept.UserID, "an omitted user_id must be left unchanged")
+
+		status, _ = patch(t, `{"user_id":""}`)
+		assert.Equal(t, http.StatusBadRequest, status)
+
+		status, cleared := patch(t, `{"user_id":null}`)
+		require.Equal(t, http.StatusOK, status)
+		assert.Nil(t, cleared.UserID, "an explicit null must clear user_id")
+		require.NotNil(t, cleared.ValueText)
+		assert.Equal(t, "Kept user", *cleared.ValueText)
+	})
 }
 
 func TestDeleteFeedbackRecord(t *testing.T) {
