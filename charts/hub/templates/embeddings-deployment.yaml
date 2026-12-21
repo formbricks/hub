@@ -58,7 +58,7 @@ spec:
       {{- end }}
       containers:
         - name: hub-embeddings
-          image: "{{ .Values.embeddings.image.repository }}:{{ .Values.embeddings.image.tag }}"
+          image: {{ include "hub.embeddingsImage" . | quote }}
           imagePullPolicy: {{ .Values.embeddings.image.pullPolicy }}
           {{- with .Values.embeddings.command }}
           command:
