@@ -266,6 +266,15 @@ func TestBatchingEmbeddingClientSplitsAtBatchSize(t *testing.T) {
 				errs := make([]error, tt.inputs)
 
 				var waitGroup sync.WaitGroup
+
+				// A failed check exits early: flush what is pending so no caller is left blocked, or the
+				// bubble panics and the rest of the package's tests do not run.
+				t.Cleanup(func() {
+					_ = batcher.Shutdown(context.Background())
+
+					waitGroup.Wait()
+				})
+
 				for i := range tt.inputs {
 					waitGroup.Go(func() {
 						_, errs[i] = batcher.CreateEmbedding(context.Background(), fmt.Sprintf("input-%d", i))
