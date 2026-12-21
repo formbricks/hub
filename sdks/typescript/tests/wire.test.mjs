@@ -5,18 +5,25 @@ import { after, before, describe, it } from "node:test";
 // Deliberately imports the BUILT package by its own name, not src/ or a dist
 // path: the import resolves through package.json `exports`, as a consumer's
 // would, so this exercises what actually ships.
-const { createHubClient, listFeedbackRecords, getTaxonomyRunTree } =
-  await import("@formbricks/hub");
+const {
+  createHubClient,
+  listFeedbackRecords,
+  getTaxonomyRunTree,
+  updateFeedbackRecord,
+} = await import("@formbricks/hub");
 
-/** Echoes the request line back so a test can assert the exact wire format. */
+/** Echoes the request line and body back so a test can assert the exact wire format. */
 function startEchoServer() {
   return new Promise((resolve) => {
-    const server = http.createServer((req, res) => {
+    const server = http.createServer(async (req, res) => {
+      let body = "";
+      for await (const chunk of req) body += chunk;
       res.setHeader("content-type", "application/json");
       res.end(
         JSON.stringify({
           url: req.url,
           authorization: req.headers.authorization ?? null,
+          body,
         }),
       );
     });
@@ -68,6 +75,24 @@ describe("@formbricks/hub wire format", () => {
       !data.url.includes("%2C"),
       `found a comma-joined array in ${data.url}`,
     );
+  });
+
+  // The update body is an RFC 7396 merge patch for value_id, value_number,
+  // value_boolean, value_date and user_id: null clears, an omitted member is
+  // left unchanged (ENG-8151). Both states must survive serialization — a
+  // serializer that dropped null could never clear, and one that turned
+  // undefined into null would clear what the caller meant to keep.
+  it("sends null to clear an update member and omits undefined ones", async () => {
+    const { data } = await updateFeedbackRecord({
+      client,
+      path: { id: "0190d6b0-0000-7000-8000-000000000000" },
+      body: { value_text: "Neutral", value_id: null, user_id: undefined },
+    });
+
+    assert.deepEqual(JSON.parse(data.body), {
+      value_text: "Neutral",
+      value_id: null,
+    });
   });
 
   it("authenticates with a bearer token", async () => {
