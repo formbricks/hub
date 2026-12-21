@@ -225,7 +225,8 @@ To run more than one replica you need to choose one of:
    storage for slower rollouts and more egress.
 3. **Pre-bake the model into a custom image.** Build a TEI image with the
    model files baked in, set `embeddings.image.repository` and
-   `embeddings.image.tag` to your image, and keep persistence disabled.
+   `embeddings.image.tag` to your image (quote the tag if it looks like a
+   number), and keep persistence disabled.
    Optionally set `embeddings.image.digest` to pin it. The chart's tested
    digest applies only to its default image, so a custom repository never
    inherits it. Best for air-gapped or rollout-sensitive environments.

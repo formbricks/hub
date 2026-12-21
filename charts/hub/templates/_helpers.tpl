@@ -297,15 +297,27 @@ which is what OCI registries issue in practice.
 */}}
 {{- define "hub.embeddingsImage" -}}
 {{- $image := .Values.embeddings.image -}}
-{{- $ref := printf "%s:%s" (required "embeddings.image.repository is required" $image.repository) (required "embeddings.image.tag is required" $image.tag) -}}
-{{- $tested := dict "ghcr.io/huggingface/text-embeddings-inference:cpu-1.10" "sha256:65757d88b73e0a897d63716e4069116e90789b3dd7524dab420133f175e3718f" -}}
-{{- if and $image.digest (not (regexMatch "^sha256:[a-f0-9]{64}$" (toString $image.digest))) -}}
+{{- $repository := required "embeddings.image.repository is required" $image.repository | toString -}}
+{{- if kindIs "float64" $image.tag -}}
+{{- fail "quote embeddings.image.tag: it was parsed as a number, which loses its formatting" -}}
+{{- end -}}
+{{- $tag := required "embeddings.image.tag is required" $image.tag | toString -}}
+{{- $ref := printf "%s:%s" $repository $tag -}}
+{{- $digest := "" -}}
+{{- if not (kindIs "invalid" $image.digest) -}}
+{{- $digest = toString $image.digest -}}
+{{- end -}}
+{{- if $digest -}}
+{{- if not (regexMatch "^sha256:[a-f0-9]{64}$" $digest) -}}
 {{- fail "embeddings.image.digest must look like sha256:<64 lowercase hex characters>" -}}
 {{- end -}}
-{{- if and $image.digest (contains "@" (toString $image.tag)) -}}
+{{- if contains "@" $tag -}}
 {{- fail "set the digest in embeddings.image.digest or embeddings.image.tag, not both" -}}
 {{- end -}}
-{{- $digest := $image.digest | default (get $tested $ref) -}}
+{{- else -}}
+{{- $tested := dict "ghcr.io/huggingface/text-embeddings-inference:cpu-1.10" "sha256:65757d88b73e0a897d63716e4069116e90789b3dd7524dab420133f175e3718f" -}}
+{{- $digest = get $tested $ref -}}
+{{- end -}}
 {{- if $digest -}}
 {{- printf "%s@%s" $ref $digest -}}
 {{- else -}}

@@ -46,7 +46,7 @@ expect_image 'registry.example/tei:baked' \
   --set-string embeddings.image.tag=baked
 expect_image "ghcr.io/huggingface/text-embeddings-inference:cpu-1.10@$custom_digest" \
   --set-string embeddings.image.digest="$custom_digest"
-for bad in latest 123; do
+for bad in latest 123 0 false; do
   if embeddings_image --set embeddings.image.digest="$bad" >/dev/null 2>"$render_dir/digest.err"; then
     echo "embeddings image: digest $bad should fail the render" >&2
     exit 1
@@ -61,6 +61,13 @@ if embeddings_image --set-string embeddings.image.tag="cpu-1.10@$custom_digest" 
   --set-string embeddings.image.digest="$custom_digest" >/dev/null 2>"$render_dir/digest.err" \
   || ! grep -q 'not both' "$render_dir/digest.err"; then
   echo 'embeddings image: a digest in both tag and digest should fail the render' >&2
+  exit 1
+fi
+expect_image 'ghcr.io/huggingface/text-embeddings-inference:20251201' --set embeddings.image.tag=20251201
+printf 'embeddings:\n  image:\n    tag: 20251201\n' >"$render_dir/float-tag.yaml"
+if embeddings_image -f "$render_dir/float-tag.yaml" >/dev/null 2>"$render_dir/tag.err" \
+  || ! grep -q 'quote embeddings.image.tag' "$render_dir/tag.err"; then
+  echo 'embeddings image: an unquoted numeric tag in a values file should fail the render' >&2
   exit 1
 fi
 echo 'Embeddings image pinning passes'
