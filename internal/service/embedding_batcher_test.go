@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/formbricks/hub/internal/huberrors"
@@ -220,9 +221,111 @@ func TestBatchingEmbeddingClientInputSpecificErrorRetriesRequestsIndividually(t 
 	provider.mu.Lock()
 	defer provider.mu.Unlock()
 
+	if len(provider.batches) != 1 {
+		t.Fatalf("batch calls = %d, want 1 before the individual retries", len(provider.batches))
+	}
+
 	if provider.singleCalls != len(inputs) {
 		t.Fatalf("single calls = %d, want %d", provider.singleCalls, len(inputs))
 	}
+}
+
+// TestBatchingEmbeddingClientSplitsAtBatchSize pins how many provider calls N documents cost: one per
+// full batch as soon as it fills, plus one for the remainder when the wait timer fires (ENG-3802).
+// synctest's fake clock makes the timer deterministic, so the remainder is asserted absent before
+// MaxWait and present after it.
+func TestBatchingEmbeddingClientSplitsAtBatchSize(t *testing.T) {
+	const (
+		batchSize = 4
+		maxWait   = 50 * time.Millisecond
+	)
+
+	tests := []struct {
+		name   string
+		inputs int
+		want   []int
+	}{
+		{name: "one full batch", inputs: batchSize, want: []int{batchSize}},
+		{name: "one over a batch", inputs: batchSize + 1, want: []int{batchSize, 1}},
+		{name: "two full batches", inputs: 2 * batchSize, want: []int{batchSize, batchSize}},
+		{name: "two full batches and a timed remainder", inputs: 2*batchSize + 1, want: []int{batchSize, batchSize, 1}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				provider := &batcherTestClient{}
+
+				batcher, ok := NewBatchingEmbeddingClient(provider, EmbeddingBatchConfig{
+					BatchSize: batchSize, MaxWait: maxWait, MaxInFlight: 1,
+				}, nil)
+				if !ok {
+					t.Fatal("batch client was not enabled")
+				}
+
+				errs := make([]error, tt.inputs)
+
+				var waitGroup sync.WaitGroup
+				for i := range tt.inputs {
+					waitGroup.Go(func() {
+						_, errs[i] = batcher.CreateEmbedding(context.Background(), fmt.Sprintf("input-%d", i))
+					})
+				}
+
+				// Every caller is queued and every full batch has been sent; no fake time has passed.
+				synctest.Wait()
+
+				full := tt.inputs / batchSize
+				if got := batchSizes(provider); !reflect.DeepEqual(got, tt.want[:full]) {
+					t.Fatalf("before MaxWait: batch sizes = %v, want %v", got, tt.want[:full])
+				}
+
+				time.Sleep(maxWait)
+				waitGroup.Wait()
+
+				if got := batchSizes(provider); !reflect.DeepEqual(got, tt.want) {
+					t.Fatalf("after MaxWait: batch sizes = %v, want %v", got, tt.want)
+				}
+
+				for i, err := range errs {
+					if err != nil {
+						t.Fatalf("input %d error = %v", i, err)
+					}
+				}
+
+				seen := map[string]int{}
+
+				for _, batch := range provider.batches {
+					for _, input := range batch {
+						seen[input]++
+					}
+				}
+
+				if len(seen) != tt.inputs {
+					t.Fatalf("provider saw %d distinct inputs, want %d", len(seen), tt.inputs)
+				}
+
+				for input, calls := range seen {
+					if calls != 1 {
+						t.Fatalf("input %q sent %d times, want once", input, calls)
+					}
+				}
+			})
+		})
+	}
+}
+
+// batchSizes returns the size of each provider batch call, in call order.
+func batchSizes(provider *batcherTestClient) []int {
+	provider.mu.Lock()
+	defer provider.mu.Unlock()
+
+	sizes := make([]int, len(provider.batches))
+	for i, batch := range provider.batches {
+		sizes[i] = len(batch)
+	}
+
+	return sizes
 }
 
 // TestBatchingEmbeddingClientDoesNotFanOutSharedFailures prevents extra provider calls on
