@@ -87,6 +87,7 @@ func TestEveryRequestOptionalIsRegistered(t *testing.T) {
 		registered[reflect.TypeOf(optional)] = true
 	}
 
+	// Every JSON request struct decoded by a handler belongs here: add a new one when it is created.
 	requests := []reflect.Type{
 		reflect.TypeFor[models.CreateFeedbackRecordRequest](),
 		reflect.TypeFor[models.UpdateFeedbackRecordRequest](),

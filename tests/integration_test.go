@@ -911,6 +911,7 @@ func TestUpdateFeedbackRecord(t *testing.T) {
 		status, kept := patch(t, `{"value_text":"Kept user"}`)
 		require.Equal(t, http.StatusOK, status)
 		require.NotNil(t, kept.UserID, "an omitted user_id must be left unchanged")
+		assert.Equal(t, "updated-user", *kept.UserID, "an omitted user_id must keep its stored value")
 
 		status, _ = patch(t, `{"user_id":""}`)
 		assert.Equal(t, http.StatusBadRequest, status)
