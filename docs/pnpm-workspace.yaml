@@ -15,10 +15,11 @@ overrides:
   # GHSA-4x64-245j-54h4). It reaches us twice, both through svgo 4.1.0 (via
   # Astro, latest):
   #   - svgo's own dependency (css-what ^7): needs svgo>css-what.
-  #   - css-select's dependency: svgo declares css-select ^6 (css-what ^7), so
-  #     move it to css-select 7, the same API built on css-what 8. css-select 7
-  #     declares css-what ^8.0.0, which still admits the vulnerable 8.0.0, so
-  #     floor that edge at 8.1.0 too.
+  #   - css-select's dependency: svgo declares css-select ^6, and css-select 6
+  #     depends on css-what ^7. Move svgo to css-select 7, which keeps the
+  #     API svgo uses (is, selectAll, selectOne) and is built on css-what 8.
+  #     css-select 7 declares css-what ^8.0.0, which still admits the
+  #     vulnerable 8.0.0, so floor that edge at 8.1.0 too.
   # Drop svgo>css-select once svgo declares css-select >=7, svgo>css-what once
   # svgo declares css-what >=8.1, and css-select@7>css-what once css-select 7
   # declares css-what >=8.1. Before dropping any of them, check that every
