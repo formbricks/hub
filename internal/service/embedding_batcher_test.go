@@ -280,12 +280,23 @@ func TestBatchingEmbeddingClientSplitsAtBatchSize(t *testing.T) {
 					t.Fatalf("before MaxWait: batch sizes = %v, want %v", got, tt.want[:full])
 				}
 
-				time.Sleep(maxWait)
-				waitGroup.Wait()
+				// Just before MaxWait the remainder must still be waiting: a timer that fires early fails here.
+				time.Sleep(maxWait - time.Nanosecond)
+				synctest.Wait()
+
+				if got := batchSizes(provider); !reflect.DeepEqual(got, tt.want[:full]) {
+					t.Fatalf("just before MaxWait: batch sizes = %v, want %v", got, tt.want[:full])
+				}
+
+				// At MaxWait exactly, with no further fake time: a timer that fires late fails here.
+				time.Sleep(time.Nanosecond)
+				synctest.Wait()
 
 				if got := batchSizes(provider); !reflect.DeepEqual(got, tt.want) {
-					t.Fatalf("after MaxWait: batch sizes = %v, want %v", got, tt.want)
+					t.Fatalf("at MaxWait: batch sizes = %v, want %v", got, tt.want)
 				}
+
+				waitGroup.Wait()
 
 				if provider.queryCalls != 0 || provider.singleCalls != 0 {
 					t.Fatalf("query calls = %d, single calls = %d, want 0/0", provider.queryCalls, provider.singleCalls)
