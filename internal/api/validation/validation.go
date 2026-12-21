@@ -32,6 +32,9 @@ var (
 	decoder  *form.Decoder
 )
 
+// emptyStringReason is the reason for "" on a string that must be non-empty when present.
+const emptyStringReason = "must not be empty; omit it, or send null to clear it"
+
 // ErrValidationFailed is returned when struct validation fails (err113).
 var ErrValidationFailed = errors.New("validation failed")
 
@@ -674,6 +677,12 @@ func FormatFieldError(fieldErr validator.FieldError) string {
 	case "required":
 		return "is required"
 	case "min":
+		// An empty string under min=1 is a caller sending "" for "no value"; say what to send
+		// instead (ENG-8151: null is the one way to clear an optional id).
+		if fieldErr.Kind() == reflect.String && fieldErr.Param() == "1" {
+			return emptyStringReason
+		}
+
 		return "must be at least " + fieldErr.Param()
 	case "max":
 		return "must be at most " + fieldErr.Param()

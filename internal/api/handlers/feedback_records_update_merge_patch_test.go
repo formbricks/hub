@@ -166,6 +166,7 @@ func TestCreateFeedbackRecord_RejectsEmptyIDs(t *testing.T) {
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &problem))
 			require.Len(t, problem.InvalidParams, 1, rec.Body.String())
 			assert.Equal(t, member, problem.InvalidParams[0].Name)
+			assert.Contains(t, problem.InvalidParams[0].Reason, "must not be empty")
 		})
 	}
 }
