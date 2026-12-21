@@ -32,6 +32,16 @@ var (
 	decoder  *form.Decoder
 )
 
+// optionalTypes are the models.Optional instantiations validated by their value (see init). An
+// instantiation missing here is validated as a plain struct, which panics on value rules such as
+// min; TestEveryRequestOptionalIsRegistered fails when a request struct uses one that is missing.
+var optionalTypes = []any{
+	models.Optional[string]{},
+	models.Optional[float64]{},
+	models.Optional[bool]{},
+	models.Optional[time.Time]{},
+}
+
 // emptyStringReason is the reason for "" on a string that must be non-empty when present.
 const emptyStringReason = "must not be empty; omit it, or send null to clear it"
 
@@ -132,13 +142,8 @@ func init() {
 	// Validate an RFC 7396 Optional member by its value, not as a struct: absent and explicit null
 	// yield a typed nil pointer (skipped by `omitnil`), a value yields a pointer to it, so the
 	// field's tags (min, max, no_null_bytes, …) apply to the value exactly as they would to a *T.
-	// Each instantiation used on a request struct must be listed here.
-	validate.RegisterCustomTypeFunc(optionalValidationValue,
-		models.Optional[string]{},
-		models.Optional[float64]{},
-		models.Optional[bool]{},
-		models.Optional[time.Time]{},
-	)
+	// Each instantiation used on a request struct must be in optionalTypes.
+	validate.RegisterCustomTypeFunc(optionalValidationValue, optionalTypes...)
 
 	// Register custom type converters for form decoding
 	// Handle *time.Time (pointer type used in our models)

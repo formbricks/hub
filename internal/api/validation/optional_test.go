@@ -1,6 +1,7 @@
 package validation
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -72,5 +73,33 @@ func TestValidateStructUnwrapsOptional(t *testing.T) {
 				assert.Equal(t, testCase.reason, FormatFieldError(validationErrors[0]))
 			}
 		})
+	}
+}
+
+// TestEveryRequestOptionalIsRegistered fails when a JSON request struct uses a models.Optional
+// instantiation that optionalTypes does not register: the validator would then treat it as a plain
+// struct and panic on a value rule such as min instead of validating the value.
+func TestEveryRequestOptionalIsRegistered(t *testing.T) {
+	t.Parallel()
+
+	registered := make(map[reflect.Type]bool, len(optionalTypes))
+	for _, optional := range optionalTypes {
+		registered[reflect.TypeOf(optional)] = true
+	}
+
+	requests := []reflect.Type{
+		reflect.TypeFor[models.CreateFeedbackRecordRequest](),
+		reflect.TypeFor[models.UpdateFeedbackRecordRequest](),
+		reflect.TypeFor[models.UpdateTenantSettingsRequest](),
+		reflect.TypeFor[models.PatchTenantSettingsRequest](),
+	}
+
+	for _, request := range requests {
+		for field := range request.Fields() {
+			if field.Type.PkgPath() == reflect.TypeFor[models.Optional[bool]]().PkgPath() &&
+				strings.HasPrefix(field.Type.Name(), "Optional[") && !registered[field.Type] {
+				t.Errorf("%s.%s is %s, which optionalTypes does not register", request.Name(), field.Name, field.Type)
+			}
+		}
 	}
 }
