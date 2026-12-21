@@ -51,3 +51,34 @@ func (o *Optional[T]) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 
 	return nil
 }
+
+// OptionalOf returns an Optional in the "set" state holding v.
+func OptionalOf[T any](v T) Optional[T] {
+	return Optional[T]{Present: true, Value: &v}
+}
+
+// OptionalNull returns an Optional in the "explicit null" state: present, with no value.
+func OptionalNull[T any]() Optional[T] {
+	return Optional[T]{Present: true}
+}
+
+// ValidationValue exposes the member's value to struct-tag validation (registered as a custom type
+// in internal/api/validation): a typed nil pointer when absent or null, so `omitnil` skips it, and
+// a pointer to the value otherwise, so the remaining rules (min, max, no_null_bytes, …) apply to it.
+func (o Optional[T]) ValidationValue() any {
+	return o.Value
+}
+
+// changedFrom reports whether applying o to old would change it: absent never changes anything,
+// null changes a non-nil old, and a value changes a nil or unequal old.
+func (o Optional[T]) changedFrom(old *T, equal func(a, b T) bool) bool {
+	if !o.Present {
+		return false
+	}
+
+	if o.Value == nil || old == nil {
+		return (o.Value == nil) != (old == nil)
+	}
+
+	return !equal(*old, *o.Value)
+}

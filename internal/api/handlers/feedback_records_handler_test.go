@@ -26,6 +26,7 @@ type mockFeedbackRecordsService struct {
 	deleteByIDsFunc  func(ctx context.Context, tenantID string, ids []uuid.UUID) ([]uuid.UUID, error)
 	deleteByUserFunc func(ctx context.Context, filters *models.DeleteFeedbackRecordsByUserFilters) (int, error)
 	getFunc          func(ctx context.Context, id uuid.UUID) (*models.FeedbackRecord, error)
+	updateFunc       func(ctx context.Context, id uuid.UUID, req *models.UpdateFeedbackRecordRequest) (*models.FeedbackRecord, error)
 }
 
 func (m *mockFeedbackRecordsService) CreateFeedbackRecord(
@@ -63,8 +64,12 @@ func (m *mockFeedbackRecordsService) ListFeedbackRecords(
 }
 
 func (m *mockFeedbackRecordsService) UpdateFeedbackRecord(
-	context.Context, uuid.UUID, *models.UpdateFeedbackRecordRequest,
+	ctx context.Context, id uuid.UUID, req *models.UpdateFeedbackRecordRequest,
 ) (*models.FeedbackRecord, error) {
+	if m.updateFunc != nil {
+		return m.updateFunc(ctx, id, req)
+	}
+
 	return nil, nil
 }
 

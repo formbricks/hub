@@ -126,6 +126,17 @@ func init() {
 		slog.Error("Failed to register emotion validator", "error", err)
 	}
 
+	// Validate an RFC 7396 Optional member by its value, not as a struct: absent and explicit null
+	// yield a typed nil pointer (skipped by `omitnil`), a value yields a pointer to it, so the
+	// field's tags (min, max, no_null_bytes, …) apply to the value exactly as they would to a *T.
+	// Each instantiation used on a request struct must be listed here.
+	validate.RegisterCustomTypeFunc(optionalValidationValue,
+		models.Optional[string]{},
+		models.Optional[float64]{},
+		models.Optional[bool]{},
+		models.Optional[time.Time]{},
+	)
+
 	// Register custom type converters for form decoding
 	// Handle *time.Time (pointer type used in our models)
 	decoder.RegisterCustomTypeFunc(func(vals []string) (any, error) {
@@ -801,4 +812,13 @@ func tagName(field reflect.StructField, key string) string {
 	}
 
 	return name
+}
+
+// optionalValidationValue unwraps a models.Optional for struct-tag validation (see init).
+func optionalValidationValue(field reflect.Value) any {
+	if o, ok := reflect.TypeAssert[interface{ ValidationValue() any }](field); ok {
+		return o.ValidationValue()
+	}
+
+	return nil
 }

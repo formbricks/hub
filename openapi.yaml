@@ -4932,9 +4932,10 @@ components:
                     pattern: '^[^\x00\uFFFD]*$'
                 user_id:
                     type: string
-                    description: User ID (e.g., anonymous ID or email hash)
+                    description: User ID (e.g., anonymous ID or email hash). An empty string is rejected; omit the member instead.
                     examples:
                         - user-abc-123
+                    minLength: 1
                     maxLength: 255
                     pattern: '^[^\x00]*$'
                 value_boolean:
@@ -4963,10 +4964,11 @@ components:
                     maxLength: 30000
                 value_id:
                     type: [string, "null"]
-                    description: Stable id of the selected option in the source system (e.g. a survey choice id or matrix column id), stored alongside value_text so selected-choice answers keep a durable identity across label edits and languages. Opaque to Hub (not validated). Null for free-text/"other" answers, non-choice fields, and sources without option ids. NULL bytes not allowed when present.
+                    description: Stable id of the selected option in the source system (e.g. a survey choice id or matrix column id), stored alongside value_text so selected-choice answers keep a durable identity across label edits and languages. Opaque to Hub (not validated). Null for free-text/"other" answers, non-choice fields, and sources without option ids. An empty string is rejected; omit the member or send null instead. NULL bytes not allowed when present.
                     examples:
                         - opt_very_satisfied
                     pattern: '^[^\x00]*$'
+                    minLength: 1
                     maxLength: 255
             required:
                 - source_type
@@ -5491,6 +5493,11 @@ components:
         UpdateFeedbackRecordInputBody:
             type: object
             additionalProperties: false
+            description: |
+                Partial update. value_id, value_number, value_boolean, value_date and user_id follow RFC 7396
+                (JSON Merge Patch): a value sets the field, JSON null clears it, and an omitted member leaves it
+                unchanged. Clients that serialize absent fields as null therefore clear those fields; omit a
+                member to keep its stored value. For value_text and language, null is still treated as omitted.
             properties:
                 language:
                     type: string
@@ -5507,20 +5514,21 @@ components:
                         numbers).
                     additionalProperties: {}
                 user_id:
-                    type: string
-                    description: User ID (e.g., anonymous ID or email hash)
+                    type: [string, "null"]
+                    description: User ID (e.g., anonymous ID or email hash). Send null to clear it; omit to leave it unchanged. An empty string is rejected.
+                    minLength: 1
                     maxLength: 255
                     pattern: '^[^\x00]*$'
                 value_boolean:
-                    type: boolean
-                    description: Update boolean response
+                    type: [boolean, "null"]
+                    description: Update boolean response. Send null to clear it; omit to leave it unchanged.
                 value_date:
-                    type: string
-                    description: Update date response. Must be between 1970-01-01 and 2080-12-31.
+                    type: [string, "null"]
+                    description: Update date response. Must be between 1970-01-01 and 2080-12-31. Send null to clear it; omit to leave it unchanged.
                     format: date-time
                 value_number:
-                    type: number
-                    description: Update numeric response. Must be between -1e15 and +1e15.
+                    type: [number, "null"]
+                    description: Update numeric response. Must be between -1e15 and +1e15. Send null to clear it; omit to leave it unchanged.
                     format: double
                     minimum: -1000000000000000
                     maximum: 1000000000000000
@@ -5530,9 +5538,10 @@ components:
                     pattern: '^[^\x00]*$'
                     maxLength: 30000
                 value_id:
-                    type: string
-                    description: Update the stable id of the selected option in the source system (e.g. a survey choice id), stored alongside value_text for durable option identity. Opaque to Hub. NULL bytes not allowed.
+                    type: [string, "null"]
+                    description: Update the stable id of the selected option in the source system (e.g. a survey choice id), stored alongside value_text for durable option identity. Opaque to Hub. Send null to clear it (e.g. when an answer no longer maps to a choice); omit to leave it unchanged. An empty string is rejected. NULL bytes not allowed.
                     pattern: '^[^\x00]*$'
+                    minLength: 1
                     maxLength: 255
         FieldType:
             type: string
