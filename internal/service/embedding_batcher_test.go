@@ -287,6 +287,10 @@ func TestBatchingEmbeddingClientSplitsAtBatchSize(t *testing.T) {
 					t.Fatalf("after MaxWait: batch sizes = %v, want %v", got, tt.want)
 				}
 
+				if provider.queryCalls != 0 || provider.singleCalls != 0 {
+					t.Fatalf("query calls = %d, single calls = %d, want 0/0", provider.queryCalls, provider.singleCalls)
+				}
+
 				for i, err := range errs {
 					if err != nil {
 						t.Fatalf("input %d error = %v", i, err)
