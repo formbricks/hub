@@ -88,12 +88,13 @@ embeddings:
   # Optional: pin a model revision for reproducible builds.
   # revision: "<commit-sha-from-Hugging-Face>"
 
-  # Optional: omit `image` to keep the chart's default, which is pinned to a
-  # tested digest so every node runs the same build and chart upgrades move it.
-  # A copied pin stays on that build until you change it.
+  # Optional: omit `image` to keep the chart's default. The chart pins it to
+  # the image digest it was tested with, so every node runs the same build and
+  # chart upgrades move it forward.
   # image:
   #   repository: ghcr.io/huggingface/text-embeddings-inference
-  #   tag: cpu-1.10@sha256:65757d88b73e0a897d63716e4069116e90789b3dd7524dab420133f175e3718f
+  #   tag: cpu-1.10
+  #   digest: "" # set sha256:... to pin your own image
 
   # Keeps the default GTE CPU runtime within the default memory budget.
   extraArgs:
@@ -223,11 +224,11 @@ To run more than one replica you need to choose one of:
    replica downloads the model into an `emptyDir` on startup, which trades
    storage for slower rollouts and more egress.
 3. **Pre-bake the model into a custom image.** Build a TEI image with the
-   model files baked in, set `embeddings.image.repository` to your image and
-   `embeddings.image.tag` to its tag (or `tag@sha256:…` digest), and keep
-   persistence disabled. Set both: the default tag carries the upstream
-   digest, which does not exist in your registry. Best for air-gapped or rollout-sensitive
-   environments.
+   model files baked in, set `embeddings.image.repository` and
+   `embeddings.image.tag` to your image, and keep persistence disabled.
+   Optionally set `embeddings.image.digest` to pin it. The chart's tested
+   digest applies only to its default image, so a custom repository never
+   inherits it. Best for air-gapped or rollout-sensitive environments.
 
 Then enable autoscaling:
 
