@@ -230,6 +230,17 @@ To run more than one replica you need to choose one of:
    digest applies only to its default image, so a custom repository never
    inherits it. Best for air-gapped or rollout-sensitive environments.
 
+:::caution[Upgrading from `cpu-1.9`]
+Earlier chart versions defaulted to `cpu-1.9`, whose CA store still trusts the
+compromised eMudhra intermediates. Check your values before upgrading:
+
+- If you set only `embeddings.image.repository`, the tag now resolves to
+  `cpu-1.10`. Push that tag to your registry, or set `embeddings.image.tag` to
+  the tag you already have.
+- If you set `embeddings.image.tag: cpu-1.9`, you stay on that image until you
+  change it. Move to `cpu-1.10`, or rebuild your custom image on it.
+:::
+
 Then enable autoscaling:
 
 ```yaml

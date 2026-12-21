@@ -41,8 +41,26 @@ expect_image "registry.example/tei:baked@$custom_digest" \
   --set-string embeddings.image.repository=registry.example/tei \
   --set-string embeddings.image.tag=baked \
   --set-string embeddings.image.digest="$custom_digest"
-if embeddings_image --set-string embeddings.image.digest=latest >/dev/null 2>&1; then
-  echo 'embeddings image: a malformed digest should fail the render' >&2
+expect_image 'registry.example/tei:baked' \
+  --set-string embeddings.image.repository=registry.example/tei \
+  --set-string embeddings.image.tag=baked
+expect_image "ghcr.io/huggingface/text-embeddings-inference:cpu-1.10@$custom_digest" \
+  --set-string embeddings.image.digest="$custom_digest"
+for bad in latest 123; do
+  if embeddings_image --set embeddings.image.digest="$bad" >/dev/null 2>"$render_dir/digest.err"; then
+    echo "embeddings image: digest $bad should fail the render" >&2
+    exit 1
+  fi
+  grep -q 'embeddings.image.digest must look like' "$render_dir/digest.err" || {
+    echo "embeddings image: digest $bad failed for the wrong reason:" >&2
+    cat "$render_dir/digest.err" >&2
+    exit 1
+  }
+done
+if embeddings_image --set-string embeddings.image.tag="cpu-1.10@$custom_digest" \
+  --set-string embeddings.image.digest="$custom_digest" >/dev/null 2>"$render_dir/digest.err" \
+  || ! grep -q 'not both' "$render_dir/digest.err"; then
+  echo 'embeddings image: a digest in both tag and digest should fail the render' >&2
   exit 1
 fi
 echo 'Embeddings image pinning passes'

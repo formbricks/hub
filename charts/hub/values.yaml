@@ -188,6 +188,8 @@ embeddings:
 
   image:
     repository: "ghcr.io/huggingface/text-embeddings-inference"
+    # Bumping this tag? Update the tested digest in "hub.embeddingsImage"
+    # (templates/_helpers.tpl) and tests/render.sh too.
     tag: "cpu-1.10"
     # Optional image digest (sha256:...); renders repository:tag@digest.
     # When empty, the chart pins the default repository and tag to the digest it

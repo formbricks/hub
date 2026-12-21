@@ -291,14 +291,19 @@ Otherwise the chart's default TEI image gets the digest it was tested with:
 upstream tags are rebuilt in place, and with IfNotPresent a bare tag can leave
 nodes on different builds. A custom repository or tag is never given this
 digest, because it would not exist for that image. When bumping the default
-tag in values.yaml, replace this entry with the new tag's image index digest.
+tag in values.yaml, replace this entry with the new tag's image index digest
+and update tested_digest in tests/render.sh. Only sha256 digests are accepted,
+which is what OCI registries issue in practice.
 */}}
 {{- define "hub.embeddingsImage" -}}
 {{- $image := .Values.embeddings.image -}}
-{{- $ref := printf "%s:%s" $image.repository $image.tag -}}
+{{- $ref := printf "%s:%s" (required "embeddings.image.repository is required" $image.repository) (required "embeddings.image.tag is required" $image.tag) -}}
 {{- $tested := dict "ghcr.io/huggingface/text-embeddings-inference:cpu-1.10" "sha256:65757d88b73e0a897d63716e4069116e90789b3dd7524dab420133f175e3718f" -}}
-{{- if and $image.digest (not (regexMatch "^sha256:[a-f0-9]{64}$" $image.digest)) -}}
+{{- if and $image.digest (not (regexMatch "^sha256:[a-f0-9]{64}$" (toString $image.digest))) -}}
 {{- fail "embeddings.image.digest must look like sha256:<64 lowercase hex characters>" -}}
+{{- end -}}
+{{- if and $image.digest (contains "@" (toString $image.tag)) -}}
+{{- fail "set the digest in embeddings.image.digest or embeddings.image.tag, not both" -}}
 {{- end -}}
 {{- $digest := $image.digest | default (get $tested $ref) -}}
 {{- if $digest -}}
