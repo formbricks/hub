@@ -49,9 +49,9 @@ func newStaleRepairFixtures(t *testing.T) *staleRepairFixtures {
 	return fixtures
 }
 
-// seed inserts a record directly, as a write whose event (or job) was lost would leave it. An epoch
-// collected_at sorts it ahead of anything else in the shared database, so the deployment-wide,
-// oldest-first sweep reaches it within its bound.
+// seed inserts a record directly, as a write whose event (or job) was lost would leave it. The
+// sweep is deployment-wide, so tests size it with repairSweepDepthFor to reach these fixtures in a
+// reused database.
 func (f *staleRepairFixtures) seed(
 	ctx context.Context, t *testing.T, fieldType models.FieldType, valueText, valueTextTranslated *string,
 ) *models.FeedbackRecord {
@@ -247,8 +247,7 @@ func testListPendingEmbeddingIDsFindsStaleAndOrphanedVectors(
 	assert.ElementsMatch(t, want, ids)
 
 	// The deployment-wide sweep agrees with the tenant-scoped operator path on this tenant.
-	allTargets, err := embeddingsRepo.ListPendingEmbeddingTargets(ctx, model, kind, time.Now().Add(-15*time.Minute), 10_000)
-	require.NoError(t, err)
+	allTargets := listAllPendingEmbeddingTargets(ctx, t, embeddingsRepo, model, kind, time.Now().Add(-15*time.Minute))
 
 	all := embeddingTargetIDs(allTargets)
 	assert.Subset(t, all, want)
@@ -304,7 +303,10 @@ func TestEmbeddingRepairHealsStaleAndOrphanedVectors(t *testing.T) {
 		edited.ID)
 	fixtures.exec(ctx, t, `UPDATE feedback_records SET value_text = NULL, updated_at = NOW() WHERE id = $1`, emptied.ID)
 
-	reconciler := service.NewEmbeddingReconcileService(embeddingsRepo, targets, 10_000, 5, 15*time.Minute)
+	const retryAfter = 15 * time.Minute
+
+	depth := repairSweepDepthFor(ctx, t, embeddingsRepo, time.Now().Add(-retryAfter), targets...)
+	reconciler := service.NewEmbeddingReconcileService(embeddingsRepo, targets, depth, 5, retryAfter)
 	reconciler.SetInserter(riverClient)
 
 	_, err = reconciler.Sweep(ctx)

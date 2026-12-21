@@ -769,12 +769,16 @@ func (s *FeedbackRecordsService) CountEmbeddingBackfill(ctx context.Context, par
 }
 
 // BackfillEmbeddings queues an embedding job for every record owed one under params, on the live
-// embeddings queue so incident recovery runs at full worker concurrency. It selects what the repair
-// sweep would (repository.PendingEmbeddingsFilter): missing, stale and orphaned vectors, skipping
-// records with a job already in flight on any queue and terminal failures, but not waiting out the
-// transient-failure cooldown (see filter). Its jobs share the sweep's unique key, so the two never
-// queue the same repair twice. One pass in id-ordered keyset pages, so the full set is never
-// materialized and records whose job finishes mid-run are not visited twice.
+// embeddings queue so incident recovery runs at full worker concurrency, at River's lowest priority
+// so a live job takes the next free worker slot ahead of it (see embeddingRepairPriority). Without
+// a tenant it pages in record-id order across the deployment, so one tenant's large backlog is
+// queued ahead of other tenants' repairs. Its jobs drain in queue order, so separate per-tenant
+// runs only pick which tenant goes first; the repair sweep is the tenant-fair path. It selects what
+// the repair sweep would (repository.PendingEmbeddingsFilter): missing, stale and orphaned vectors,
+// skipping records with a job already in flight on any queue and terminal failures, but not waiting
+// out the transient-failure cooldown (see filter). Its jobs share the sweep's unique key, so the
+// two never queue the same repair twice. One pass in id-ordered keyset pages, so the full set is
+// never materialized and records whose job finishes mid-run are not visited twice.
 func (s *FeedbackRecordsService) BackfillEmbeddings(
 	ctx context.Context, params EmbeddingBackfillParams,
 ) (EmbeddingBackfillResult, error) {
@@ -813,7 +817,7 @@ func (s *FeedbackRecordsService) BackfillEmbeddings(
 
 		jobs := make([]river.InsertManyParams, 0, len(page))
 		for _, id := range page {
-			jobs = append(jobs, repairEmbeddingJob(id, target, s.embeddingQueueName, 0, s.embeddingMaxAttempts))
+			jobs = append(jobs, repairEmbeddingJob(id, target, s.embeddingQueueName, s.embeddingMaxAttempts))
 		}
 
 		inserted, err := s.embeddingInserter.InsertMany(ctx, jobs)

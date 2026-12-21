@@ -341,7 +341,8 @@ type PendingEmbeddingsFilter struct {
 }
 
 // pendingEmbeddingsQuery builds the pending-set query for filter, restricted to tenantID when it is
-// non-nil, with columns as its select list and orderBy/limit appended (orderBy "" counts instead).
+// non-nil, with columns as its select list and orderBy/limit appended. With orderBy "" it appends
+// no ORDER BY or LIMIT, for a count or for a caller that bounds the result itself.
 // It selects records whose vector for the model is:
 //
 //   - missing: eligible for the input kind (embeddingEligibleTextSQL) and no vector;
@@ -426,25 +427,80 @@ func pendingEmbeddingsQuery(
 		  )` + tail, args
 }
 
-// ListPendingEmbeddingTargets returns up to limit records owed repair for model, deployment-wide and
-// oldest first (see pendingEmbeddingsQuery), for the repair sweep. Oldest first lets successive
-// sweeps advance through a backlog rather than reselecting whichever tenant is ingesting.
+// ListPendingEmbeddingTargets returns up to limit records owed repair for model, deployment-wide,
+// for the repair sweep. Tenants take turns (see tenantFairPendingEmbeddingsQuery): every tenant with
+// work owed gets its oldest record before any tenant gets its second, so one tenant's backlog, or a
+// set of its records that keep failing transiently and return after every cooldown, takes only its
+// share of each sweep rather than all of it.
 //
 // The ordered eligibility scan is deliberately deployment-wide rather than tenant-scoped: the
-// repair lane must make progress without requiring tenant discovery or allowing a busy tenant to
-// monopolize it. Its operational impact is bounded by the five-minute sweep cadence and two-minute
-// worker deadline, while the LIMIT bounds returned rows and queued work (not scan cost). Hashing
-// every embedded record's content is part of that scan. Measured at 200k records with vectors for
-// both models: ~500 ms per model when nothing is owed (the full scan; the missing-only query it
-// replaced took ~185 ms), ~8 ms with a 1% backlog. A cheaper prefilter on updated_at is not safe:
-// an edit whose transaction started before a vector's write but committed after it carries the
-// older timestamp. Changing the access path requires production-scale query-plan evidence.
+// repair lane must make progress without requiring tenant discovery. Its operational impact is
+// bounded by the five-minute sweep cadence and two-minute worker deadline, while the LIMIT bounds
+// returned rows and queued work (not scan cost). Hashing every embedded record's content is part
+// of that scan (see tenantFairPendingEmbeddingsQuery for its measured cost). A cheaper prefilter
+// on updated_at is not safe: an edit whose transaction started before a vector's write but
+// committed after it carries the older timestamp. Changing the access path requires
+// production-scale query-plan evidence.
 func (r *EmbeddingsRepository) ListPendingEmbeddingTargets(
 	ctx context.Context, model string, inputKind models.EmbeddingInputKind, retryBefore time.Time, limit int,
 ) ([]models.EmbeddingTarget, error) {
-	return r.listPendingEmbeddingTargets(ctx, PendingEmbeddingsFilter{
+	if limit <= 0 {
+		return []models.EmbeddingTarget{}, nil
+	}
+
+	query, args := tenantFairPendingEmbeddingsQuery(PendingEmbeddingsFilter{
 		Model: model, InputKind: inputKind, RetryBefore: retryBefore,
-	}, nil, "fr.collected_at, fr.id", limit)
+	}, limit)
+
+	rows, err := r.db.Query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list pending embedding targets: %w", err)
+	}
+
+	targets, err := pgx.CollectRows(rows, pgx.RowToStructByPos[models.EmbeddingTarget])
+	if err != nil {
+		return nil, fmt.Errorf("scan pending embedding targets: %w", err)
+	}
+
+	return targets, nil
+}
+
+// tenantFairPendingEmbeddingsQuery selects up to limit records of the deployment-wide pending set
+// round-robin across tenants: rank each tenant's records by id, then take rank 1 of every tenant,
+// then rank 2, and so on. Ids are server-assigned UUIDv7s, so within a tenant, and between tenants
+// in one round, older writes come first (to the millisecond before PostgreSQL 18, whose bootstrap
+// uuidv7() fills the rest at random). collected_at is not used: it is client-supplied and
+// unbounded, so a tenant importing old history would otherwise sort ahead of everyone.
+//
+// The ranking sorts the whole pending set, so unlike a plain ORDER BY ... LIMIT it cannot stop at
+// the first rows of an index while a backlog is owed. The scan reads every candidate when nothing is
+// owed anyway (see ListPendingEmbeddingTargets), so this costs the backlog case what the steady
+// state already costs. Measured on PostgreSQL 18, 200k records over 100 tenants, raw model, limit
+// 100, against the collected_at ordering it replaced: nothing owed ~120 ms (was ~450 ms), 1% owed
+// ~105 ms (was ~20 ms), everything owed ~215 ms (was under 1 ms). At 1M records over 500 tenants
+// with everything owed (a new model's rollout) it takes ~1.4 s, sorting on disk under the default
+// 4 MB work_mem: within the worker deadline and below the nothing-owed cost of the old query at
+// that size. tenant_rank <= limit lets Postgres skip numbering the rest of a tenant's records (the
+// sort still covers the whole set).
+//
+// Rounds are ordered by each tenant's oldest pending id and nothing rotates between sweeps, so when
+// more tenants owe work than the sweep has room for, each sweep serves the tenants with the oldest
+// work. Every tenant still gets at most one slot per round, so none can crowd out the rest.
+func tenantFairPendingEmbeddingsQuery(filter PendingEmbeddingsFilter, limit int) (string, []any) {
+	filter.AfterID = uuid.Nil
+	inner, args := pendingEmbeddingsQuery(filter, nil,
+		"fr.id, fr.tenant_id, row_number() OVER (PARTITION BY fr.tenant_id ORDER BY fr.id) AS tenant_rank",
+		"", 0)
+	args = append(args, limit)
+	limitParam := len(args)
+
+	return fmt.Sprintf(`
+		SELECT pending.id, pending.tenant_id
+		FROM (%s
+		) pending
+		WHERE pending.tenant_rank <= $%d
+		ORDER BY pending.tenant_rank, pending.id
+		LIMIT $%d`, inner, limitParam, limitParam), args
 }
 
 // ListPendingEmbeddings returns up to limit records owed repair under filter across the
