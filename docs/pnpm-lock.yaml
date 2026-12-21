@@ -166,7 +166,7 @@ overrides:
   form-data: ^4.0.6
   svgo>css-select: ^7.0.0
   svgo>css-what: ^8.1.0
-  css-select>css-what: ^8.1.0
+  css-select@7>css-what: ^8.1.0
   semver@7: ^7.8.6
 
 importers:
