@@ -9,6 +9,7 @@ on:
       - 'go.mod'
       - 'go.sum'
       - 'Makefile'
+      - 'openapi.yaml'
       - 'migrations/**'
       - 'tests/**'
       - '.githooks/**'

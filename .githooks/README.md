@@ -29,10 +29,12 @@ The pre-commit hook automatically:
 5. Runs the fast unit tests (`make test-unit`; no database)
 
 Steps 2–5 are skipped when the commit stages no Go-relevant files (`*.go`,
-`go.mod`, `go.sum`, `Makefile`, `.golangci.yml`) — a docs-only change does not
-need the Go toolchain, matching the path filters on `tests.yml` and
-`code-quality.yml`. `golangci-lint` is likewise only required when those steps
-actually run. Docs changes are validated by `pnpm check` / `pnpm build` from
+`go.mod`, `go.sum`, `Makefile`, `.golangci.yml`, and `openapi.yaml`, which unit
+and integration tests read) — a docs-only change does not need the Go toolchain,
+matching the path filters on `tests.yml` and `code-quality.yml`. `golangci-lint`
+is likewise only required when those steps actually run, and then at the
+Makefile's pinned `GOLANGCI_LINT_VERSION` (`make check-golangci-lint`; fix a
+mismatch with `make install-tools`). Docs changes are validated by `pnpm check` / `pnpm build` from
 `docs/`, enforced in CI by `docs-build.yml`.
 
 If any step fails, the commit is blocked.

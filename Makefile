@@ -1,4 +1,4 @@
-.PHONY: all test help tests tests-coverage check-coverage build build-api build-worker build-taxonomy-preflight build-backfill-embeddings build-backfill-translations build-backfill-classify run run-api run-worker run-backfill-embeddings run-backfill-translations run-backfill-classify init-db clean docker-up docker-down docker-clean deps install-tools fmt lint lint-new lint-openapi dev-setup test-all test-unit schemathesis install-hooks migrate-status migrate-validate river-migrate
+.PHONY: all test help tests tests-coverage check-coverage build build-api build-worker build-taxonomy-preflight build-backfill-embeddings build-backfill-translations build-backfill-classify run run-api run-worker run-backfill-embeddings run-backfill-translations run-backfill-classify init-db clean docker-up docker-down docker-clean deps install-tools check-golangci-lint fmt lint lint-new lint-openapi dev-setup test-all test-unit schemathesis install-hooks migrate-status migrate-validate river-migrate
 .PHONY: test-embedding-harness
 
 # Aliases for checkmake/lint expectations
@@ -312,8 +312,10 @@ GOLANGCI_LINT_VERSION := v2.15.0
 GOVULNCHECK_VERSION := v1.9.0
 GOOSE_VERSION := v3.30.0
 RIVER_VERSION := v0.51.2
-# Use pinned path so lint uses the version from make install-tools, not PATH
-GOLANGCI_LINT ?= $(HOME)/go/bin/golangci-lint
+# Use the path `go install` (make install-tools) writes to, not PATH: GOBIN, else the
+# first GOPATH entry's bin. Resolved in the shell so a directory with spaces survives;
+# recipes quote it. Recursive (?=), so `go env` runs only when a target uses it.
+GOLANGCI_LINT ?= $(shell d="$$(go env GOBIN)"; [ -n "$$d" ] || d="$$(go env GOPATH | cut -d: -f1)/bin"; printf '%s/golangci-lint' "$$d")
 
 install-tools:
 	@echo "Installing development tools..."
@@ -323,29 +325,37 @@ install-tools:
 	go install github.com/riverqueue/river/cmd/river@$(RIVER_VERSION)
 	@echo "Tools installed (golangci-lint $(GOLANGCI_LINT_VERSION), govulncheck $(GOVULNCHECK_VERSION), goose $(GOOSE_VERSION), river $(RIVER_VERSION))"
 
+# Keep local fmt/lint on the same golangci-lint version as CI; a stale binary can pass
+# locally and fail code-quality.yml.
+check-golangci-lint:
+	@test -x "$(GOLANGCI_LINT)" || { echo "Error: golangci-lint not found at $(GOLANGCI_LINT). Install it with: make install-tools (needs go on PATH)"; exit 1; }
+	@installed=$$("$(GOLANGCI_LINT)" version 2>/dev/null | awk '{print $$4}'); \
+	pinned="$(GOLANGCI_LINT_VERSION)"; \
+	if [ "$${installed#v}" != "$${pinned#v}" ]; then \
+		echo "Error: golangci-lint $${installed:-unknown} does not match pinned $${pinned}. Install it with: make install-tools"; \
+		exit 1; \
+	fi
+
 # Format code (golangci-lint applies gofumpt + gci from .golangci.yml formatters).
-fmt:
+fmt: check-golangci-lint
 	@echo "Formatting code..."
-	@test -x $(GOLANGCI_LINT) || { echo "Error: golangci-lint not found. Install with: make install-tools"; exit 1; }
-	$(GOLANGCI_LINT) fmt ./...
+	"$(GOLANGCI_LINT)" fmt ./...
 	@echo "Code formatted"
 
 # Lint code
-lint:
+lint: check-golangci-lint
 	@echo "Linting code..."
-	@test -x $(GOLANGCI_LINT) || { echo "Error: golangci-lint not found. Install with: make install-tools"; exit 1; }
-	$(GOLANGCI_LINT) run ./...
+	"$(GOLANGCI_LINT)" run ./...
 
 # Lint only new code since base branch (for CI: fail on new issues, not existing ones).
 # Default: origin/main so results don't depend on stale local main. When LINT_BASE_REV
 # is origin/main we fetch first so the baseline is up to date; in CI set LINT_BASE_REV
 # to the PR base commit SHA (e.g. GITHUB_BASE_SHA) for determinism.
 LINT_BASE_REV ?= origin/main
-lint-new:
+lint-new: check-golangci-lint
 	@echo "Linting new code since $(LINT_BASE_REV)..."
-	@test -x $(GOLANGCI_LINT) || { echo "Error: golangci-lint not found. Install with: make install-tools"; exit 1; }
 	@if [ "$(LINT_BASE_REV)" = "origin/main" ]; then git fetch origin main; fi
-	$(GOLANGCI_LINT) run --new-from-rev=$(LINT_BASE_REV) ./...
+	"$(GOLANGCI_LINT)" run --new-from-rev=$(LINT_BASE_REV) ./...
 
 # Install git hooks from .githooks directory
 install-hooks:
