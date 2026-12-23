@@ -373,4 +373,4 @@ event; a settings write evicts the tenant's entry so a change is visible immedia
 | `OTEL_METRICS_EXPORTER` | -       | OpenTelemetry metrics exporter. The only supported value is `otlp`.   |
 | `OTEL_TRACES_EXPORTER`  | -       | OpenTelemetry traces exporter.                                        |
 
-With `OTEL_METRICS_EXPORTER=otlp`, Hub exports the metrics listed in the [Metrics](/reference/metrics) reference. Any other value exports no metrics, and Hub does not warn about it.
+With `OTEL_METRICS_EXPORTER=otlp`, Hub exports the metrics listed in the [Metrics](/reference/metrics) reference. Any other value exports no metrics. The API logs a startup warning only when the variable is empty or unset, not when the value is unsupported.
