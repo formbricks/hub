@@ -55,7 +55,7 @@ All `/v1/*` endpoints require authentication, including:
 - `POST /v1/feedback-records/batch-delete` - Delete up to 100 feedback records by ID in one tenant
 - `DELETE /v1/feedback-records?user_id=<id>` - Bulk delete feedback records by user
 - `POST /v1/feedback-records/search/semantic` - Search feedback records semantically
-- `GET /v1/feedback-records/{id}/similar?tenant_id=<id>` - Find similar feedback records
+- `GET /v1/feedback-records/{id}/similar` - Find similar feedback records
 - `GET /v1/webhooks` - List webhooks
 - `POST /v1/webhooks` - Create webhook
 - `GET /v1/webhooks/{id}` - Get webhook
@@ -140,6 +140,12 @@ For public APIs or multi-tenant systems, consider deploying behind an API gatewa
 `API_KEY` is one key for the whole deployment and carries no tenant identity. A `tenant_id` in a request selects which tenant's data to use; Hub does not check that the caller may use that tenant. Any caller with the key can reach every tenant's data.
 
 If you serve more than one tenant, enforce tenant authorization at your gateway or in your application before calling Hub, and never give the key to tenants or end users.
+
+Checking `tenant_id` alone is not enough, because not every request names a tenant:
+
+- **Routes addressed by ID** - `GET`, `PATCH` and `DELETE` on `/v1/feedback-records/{id}` and `/v1/webhooks/{id}`, and `GET /v1/feedback-records/{id}/similar`, take no tenant to select the resource. Check that it belongs to the caller's tenant before forwarding the request.
+- **Routes where `tenant_id` is optional** - `GET /v1/webhooks` and `DELETE /v1/feedback-records?user_id=<id>` span all tenants unless `tenant_id` is set, so require it.
+- **Moving a webhook** - `PATCH /v1/webhooks/{id}` accepts a new `tenant_id` in the body. Check that the caller may use that tenant too.
 
 ### Docker Deployment with Auth
 
