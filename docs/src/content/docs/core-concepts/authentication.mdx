@@ -135,6 +135,12 @@ Hub's built-in Bearer token authentication is ideal for:
 
 For public APIs or multi-tenant systems, consider deploying behind an API gateway (AWS API Gateway, Kong, Traefik) for advanced features like OAuth, JWT, or per-user access control.
 
+### Tenant Authorization
+
+`API_KEY` is one key for the whole deployment and carries no tenant identity. A `tenant_id` in a request selects which tenant's data to use; Hub does not check that the caller may use that tenant. Any caller with the key can reach every tenant's data.
+
+If you serve more than one tenant, enforce tenant authorization at your gateway or in your application before calling Hub, and never give the key to tenants or end users.
+
 ### Docker Deployment with Auth
 
 ```bash

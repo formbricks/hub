@@ -368,9 +368,9 @@ event; a settings write evicts the tenant's entry so a change is visible immedia
 
 ## Observability
 
-| Variable                | Default | Description                     |
-| ----------------------- | ------- | ------------------------------- |
-| `OTEL_METRICS_EXPORTER` | -       | OpenTelemetry metrics exporter. |
-| `OTEL_TRACES_EXPORTER`  | -       | OpenTelemetry traces exporter.  |
+| Variable                | Default | Description                                                           |
+| ----------------------- | ------- | --------------------------------------------------------------------- |
+| `OTEL_METRICS_EXPORTER` | -       | OpenTelemetry metrics exporter. The only supported value is `otlp`.   |
+| `OTEL_TRACES_EXPORTER`  | -       | OpenTelemetry traces exporter.                                        |
 
-With `OTEL_METRICS_EXPORTER` set, Hub emits the metrics listed in the [Metrics](/reference/metrics) reference.
+With `OTEL_METRICS_EXPORTER=otlp`, Hub exports the metrics listed in the [Metrics](/reference/metrics) reference. Any other value exports no metrics, and Hub does not warn about it.

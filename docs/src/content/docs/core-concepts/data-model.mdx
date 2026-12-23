@@ -65,7 +65,7 @@ The `FeedbackRecord` entity stores individual feedback data points.
 
 | Field           | Type   | Required | Description                                                                                                  |
 | --------------- | ------ | -------- | ------------------------------------------------------------------------------------------------------------ |
-| **`tenant_id`** | String | Yes      | Tenant/organization identifier required for tenant isolation. Maximum 255 chars; NULL bytes and U+FFFD are not allowed. |
+| **`tenant_id`** | String | Yes      | Tenant/organization the record belongs to. Set by the caller; Hub does not check that the caller [may use that tenant](/core-concepts/authentication#tenant-authorization). Maximum 255 chars; NULL bytes and U+FFFD are not allowed. |
 
 #### Source Tracking
 
@@ -178,7 +178,7 @@ This enables:
 | ---------- | ------ | -------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `metadata` | JSONB  | Optional | Flexible context (device, location, campaign, custom fields)                                                           |
 | `language` | String | Optional | Source language of the response — an ISO language code, optionally region-qualified (for example, "en", "de", "en-US") |
-| `user_id`  | String | Optional | Anonymous user ID for tracking (hashed, never PII)                                                                     |
+| `user_id`  | String | Optional | Caller-provided user identifier, stored as sent. You must hash or anonymize it [before sending](#6-anonymous-user-ids) |
 
 #### Enrichment
 
@@ -718,7 +718,7 @@ For questions where users can select multiple options, create one row per select
 
 ### 6. Anonymous User IDs
 
-For privacy, use anonymous hashed IDs instead of PII:
+Hub stores `user_id` as you send it and does not hash it. You must hash or anonymize the identifier before sending it, and never send PII such as an email address:
 
 Good:
 
