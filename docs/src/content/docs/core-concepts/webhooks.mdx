@@ -102,6 +102,7 @@ Use the same signing key from the webhook record:
 package main
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -109,9 +110,20 @@ import (
 	standardwebhooks "github.com/standard-webhooks/standard-webhooks/libraries/go"
 )
 
+// Leaves room for large bulk-delete events, which list every deleted ID.
+const maxWebhookBodyBytes = 4 << 20 // 4 MiB
+
 func handleHubWebhook(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxWebhookBodyBytes)
+
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			http.Error(w, "body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+
 		http.Error(w, "invalid body", http.StatusBadRequest)
 		return
 	}
@@ -136,6 +148,8 @@ func handleHubWebhook(w http.ResponseWriter, r *http.Request) {
   <strong>Warning:</strong> Verify against the exact raw request body bytes.
   Re-encoding JSON before verification will break signatures.
 </Aside>
+
+A `413` counts as a failed delivery, so Hub retries it and [disables the webhook](#retry-and-disable-rules) if the last attempt fails. Raise the limit if you delete very large numbers of records at once.
 
 ### 5. Process Idempotently
 
@@ -176,8 +190,10 @@ Hub sends JSON payloads in this shape:
 
 ```json
 {
+  "id": "019c6b1f-5a68-7c3e-9d41-2f8a6b0c7e15",
   "type": "feedback_record.updated",
   "timestamp": "2026-02-17T10:12:33Z",
+  "tenant_id": "org-123",
   "data": {
     "...": "event-specific payload"
   },
@@ -185,6 +201,8 @@ Hub sends JSON payloads in this shape:
 }
 ```
 
+- `id` is the event ID, the same value as the `webhook-id` header.
+- `tenant_id` is the tenant the event belongs to. It is absent for global events (events with no tenant), but Hub does not currently deliver those to webhooks.
 - `changed_fields` appears only for update events.
 - For delete events (`feedback_record.deleted`, `webhook.deleted`), `data` is an array of deleted UUIDs.
 

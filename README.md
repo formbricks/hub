@@ -144,8 +144,12 @@ and its setup instructions instead.
 
 Feedback records are tenant-scoped. API operations that read or write feedback
 records require `tenant_id` where shown in the API reference so records remain
-isolated by tenant/organization. Do not omit `tenant_id` from list/search calls
+separated by tenant/organization. Do not omit `tenant_id` from list/search calls
 unless an endpoint explicitly documents an admin or global-list mode.
+
+Hub does not check which tenant a caller belongs to. The API authenticates one
+deployment-wide key, and any caller with it can use any `tenant_id`. Enforce
+tenant authorization at your gateway or in your application.
 
 ## Who Hub Is For
 

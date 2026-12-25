@@ -13,7 +13,7 @@ Hub stores all data in a single PostgreSQL database. **Airbyte** is an open-sour
 | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 1    | Run Hub, worker, and Postgres ([Quick Start](/quickstart))                                                                                                   |
 | 2    | Install Airbyte OSS with [`abctl`](https://docs.airbyte.com/platform/deploying-airbyte/abctl) and open the UI on http://localhost:8000                       |
-| 3    | Add a **Postgres source** pointing at Hub's database; replicate `public.feedback_records` with **Standard** incremental sync using `updated_at` as cursor    |
+| 3    | Add a **Postgres source** pointing at Hub's database; replicate `public.feedback_records` (or your tenant-scoped view) with **Standard** incremental sync using `updated_at` as cursor    |
 | 4    | Add a **destination** (Snowflake, Databricks, BigQuery, Redshift, etc.) with its account/warehouse/credentials                                               |
 | 5    | Create a connection from source -> destination, pick **Incremental \| Append + Deduped**, choose a schedule (cron or hourly+), and trigger the first sync   |
 
@@ -160,7 +160,7 @@ CREATE VIEW public.feedback_records_acme AS
 GRANT SELECT ON public.feedback_records_acme TO airbyte_acme;
 ```
 
-Then in Step 3, set **Schemas** to `public`, and in Step 5 enable only the `feedback_records_acme` stream. Use Standard cursor-based replication exactly as before - Postgres views work transparently with Airbyte's Postgres source.
+Then set up the source in Step 3 with **Username** `airbyte_acme`, its password, and **Schemas** `public`. In [Step 5](#step-5-create-the-connection), follow the **Tenant-scoped replication** path. Use Standard cursor-based replication exactly as before - Postgres views work transparently with Airbyte's Postgres source.
 
 ## Step 4: Configure a destination
 
@@ -206,16 +206,19 @@ Other supported destinations include **Postgres**, **ClickHouse**, **S3** (raw f
 
 1. Go to **Connections -> + New connection**.
 2. Select the Hub Postgres source and your destination.
-3. In the **Streams** list, enable only `public.feedback_records` (leave any internal tables disabled). For that stream:
+3. In the **Streams** list, enable one stream, depending on the user you set up in Step 3:
+   - **All-tenant replication** - Enable only `public.feedback_records` and leave any internal tables disabled.
+   - **Tenant-scoped replication** - Enable only the view, `public.feedback_records_acme`. The `airbyte_acme` user cannot read `public.feedback_records`.
+4. Configure the stream. The settings are the same on both paths:
    - **Sync mode** - **Incremental \| Append + Deduped**
    - **Cursor field** - `updated_at`
-   - **Primary key** - `id`
-4. Configure the destination namespace and stream name to taste (for example, schema `hub_raw`, stream `feedback_records`).
-5. Pick a **schedule**:
+   - **Primary key** - `id`. A Postgres view has no primary key of its own, so on the tenant-scoped path select `id` yourself.
+5. Configure the destination namespace and stream name to taste (for example, schema `hub_raw`, stream `feedback_records`).
+6. Pick a **schedule**:
    - **Manual** - Trigger from the UI or an orchestrator (Airflow, Dagster, Kestra).
    - **Scheduled** - Every 1, 2, 3, 6, 8, 12, or 24 hours (hourly is the maximum frequency).
    - **Cron** - Quartz cron expression with timezone, for fine-grained scheduling.
-6. Click **Set up connection**. Airbyte will run an initial full snapshot, then only pick up rows where `updated_at` has advanced.
+7. Click **Set up connection**. Airbyte will run an initial full snapshot, then only pick up rows where `updated_at` has advanced.
 
 <Aside type="note">
   **Incremental \| Append + Deduped** uses Hub's `id` (UUIDv7) primary key plus

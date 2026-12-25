@@ -1,6 +1,6 @@
 ---
 title: Tenant Settings
-description: Per-tenant configuration for Hub. Settings are scoped to a single tenant and never shared across tenants — a target language for translation and per-directory switches for sentiment and emotion enrichment.
+description: Per-tenant configuration for Hub. Each tenant has one settings object — a target language for translation and per-directory switches for sentiment and emotion enrichment.
 ---
 
 import { Aside } from "@astrojs/starlight/components";
@@ -8,8 +8,16 @@ import { Aside } from "@astrojs/starlight/components";
 Tenant settings store per-tenant configuration for Hub. Each tenant has a single settings object, addressed by its `tenant_id`. The object is open-ended — new settings are added over time — and today holds a target language for [translation](/core-concepts/translated-feedback) (`target_language`) and per-directory switches that turn sentiment and emotion enrichment on or off (`sentiment_enabled`, `emotions_enabled`).
 
 <Aside type="note">
-  Settings are tenant-scoped: a tenant can only ever read or write its own
-  settings, and they are removed when the tenant's data is purged.
+  Each tenant has one settings object. It is removed when all of the tenant's
+  data is deleted (`DELETE /v1/tenants/{tenant_id}/data`).
+</Aside>
+
+<Aside type="caution">
+  **Hub does not check which tenant a caller belongs to.** The API authenticates
+  one deployment-wide key, and the tenant comes from the request path. Any
+  caller with the key can read or write any tenant's settings, so enforce tenant
+  authorization at your gateway or in your application. See
+  [Authentication](/core-concepts/authentication#tenant-authorization).
 </Aside>
 
 ## The settings resource
