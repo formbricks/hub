@@ -2439,7 +2439,9 @@ paths:
             description: |
                 Accepts durable work against the current live tree and last complete applied business context.
                 The job freezes a finite history cutoff, preserves published assignments while computing,
-                and publishes supported additions atomically. Repeated in-progress requests coalesce.
+                and publishes supported additions atomically. Curated edits made while it runs are rebased onto,
+                not treated as stale; the curator's tree wins over its own proposals. A repeated in-progress
+                request coalesces, unless the tree was curated since the open job was admitted: it then replaces it.
                 Refresh does not require the initial-generation minimum answer count.
             operationId: refresh-taxonomy
             requestBody:
@@ -2450,7 +2452,7 @@ paths:
                             $ref: '#/components/schemas/CreateTaxonomyRefreshInputBody'
             responses:
                 "202":
-                    description: The durable classification job. Repeated Refresh requests coalesce without extending its cutoff.
+                    description: The durable classification job. A coalesced Refresh request never extends its cutoff.
                     content:
                         application/json:
                             schema:
@@ -2504,7 +2506,8 @@ paths:
             description: |
                 Grants one new deployment-bounded processing window to processing_budget incomplete work,
                 or unfinished failed/unsupported/incomplete Refresh, incoming or weekly work with attempts remaining.
-                Rechecks its complete frozen tree, source and applied context; it retains the same cutoff,
+                Rechecks its frozen sources and applied context, and rebases onto curated edits (the job's
+                tree_revision advances; an unbumped vocabulary change is stale). It retains the same cutoff,
                 completed inputs. All Resume windows retain input attempt counts; exhausted originals are not retried.
                 A job with no retryable inputs returns 409. An actor-bound mutation retry never grants another window.
                 The calling application must enforce workspace management; private drafts remain app-only.
@@ -2583,7 +2586,7 @@ paths:
                   schema: {type: string, format: uuid}
             responses:
                 "200":
-                    description: The durable classification job. Repeated Refresh requests coalesce without extending its cutoff.
+                    description: The durable classification job. A coalesced Refresh request never extends its cutoff.
                     content:
                         application/json:
                             schema:
