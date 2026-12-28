@@ -7,7 +7,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/formbricks/hub/internal/huberrors"
 	"github.com/formbricks/hub/internal/models"
 )
 
@@ -48,13 +47,13 @@ func publishDiscoveryCandidates(ctx context.Context, transaction tenantWriteTx,
 
 	// Proposals that a curation edit made unplaceable are dropped with their children: the
 	// curator's tree wins. Records matched only to them stay pending for the next classification.
-	additions, live, staged, err := readDiscoveredTopicPublication(ctx, transaction, job, run)
+	additions, placement, err := readDiscoveredTopicPublication(ctx, transaction, job, run)
 	if err != nil {
 		return false, err
 	}
 
 	// Private trees are never curated mid-run, so a proposal they cannot place is a changed source.
-	if !isLiveTreeTaxonomyJob(job.Kind) && len(additions) != staged {
+	if !isLiveTreeTaxonomyJob(job.Kind) && len(additions) != placement.staged {
 		return false, setClassificationJobTerminal(ctx, transaction, job, "stale", "discovery_source_changed")
 	}
 
@@ -66,7 +65,7 @@ func publishDiscoveryCandidates(ctx context.Context, transaction tenantWriteTx,
 	// must stay processable by every later job. On the live tree the curator's tree wins: the
 	// proposals are dropped and their records stay pending, while every other result still
 	// publishes. A private tree is never curated, so there the job cannot complete.
-	within, err := discoveredTopicsFitCapacity(ctx, transaction, run, live, publicationTopics(job, additions))
+	within, err := curatedVocabularyFits(placement.live, placement.exclusions, publicationTopics(job, additions))
 	if err != nil {
 		return false, err
 	}
@@ -131,17 +130,27 @@ func publishDiscoveryCandidates(ctx context.Context, transaction tenantWriteTx,
 	return true, nil
 }
 
+// discoveryPlacement is what publication placed the proposals against.
+type discoveryPlacement struct {
+	live       []models.TaxonomyClassifyTopic
+	exclusions []string
+	staged     int
+}
+
 func readDiscoveredTopicPublication(ctx context.Context, transaction tenantWriteTx,
 	job *models.TaxonomyJob, run *models.TaxonomyRun,
-) (additions []discoveredTopicPublication, live, staged int, err error) {
+) ([]discoveredTopicPublication, discoveryPlacement, error) {
 	vocabulary := &models.TaxonomyClassifyRequest{}
 	if err := readClassificationTopics(ctx, transaction, run.ID, job.TreeID, vocabulary); err != nil {
-		return nil, 0, 0, err
+		return nil, discoveryPlacement{}, err
 	}
 
-	placed, staged, err := readPlaceableDiscoveryCandidates(ctx, transaction, job, run, vocabulary.Topics)
+	placeable, err := readPlaceableDiscoveryCandidates(ctx, transaction, job, run, vocabulary.Topics)
+	placement := discoveryPlacement{live: vocabulary.Topics, exclusions: placeable.exclusions, staged: placeable.staged}
+
+	placed := placeable.placed
 	if err != nil || len(placed) == 0 {
-		return nil, len(vocabulary.Topics), staged, err
+		return nil, placement, err
 	}
 
 	tokens := make([]uuid.UUID, 0, len(placed))
@@ -151,7 +160,7 @@ func readDiscoveredTopicPublication(ctx context.Context, transaction tenantWrite
 
 	provenance, err := readDiscoveryBatchProvenance(ctx, transaction, job, tokens)
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, placement, err
 	}
 
 	result := make([]discoveredTopicPublication, 0, len(placed))
@@ -159,7 +168,7 @@ func readDiscoveredTopicPublication(ctx context.Context, transaction tenantWrite
 	for _, candidate := range placed {
 		batch, ok := provenance[candidate.batchToken]
 		if !ok {
-			return nil, 0, 0, fmt.Errorf("%w: batch %s", errDiscoveryProvenanceMissing, candidate.batchToken)
+			return nil, placement, fmt.Errorf("%w: batch %s", errDiscoveryProvenanceMissing, candidate.batchToken)
 		}
 
 		parentID := job.TreeID
@@ -173,7 +182,7 @@ func readDiscoveredTopicPublication(ctx context.Context, transaction tenantWrite
 		})
 	}
 
-	return result, len(vocabulary.Topics), staged, nil
+	return result, placement, nil
 }
 
 func publicationTopics(job *models.TaxonomyJob, additions []discoveredTopicPublication) []models.TaxonomyClassifyTopic {
@@ -188,24 +197,6 @@ func publicationTopics(job *models.TaxonomyJob, additions []discoveredTopicPubli
 	}
 
 	return topics
-}
-
-// discoveredTopicsFitCapacity applies the curated tree's topic count and encoded vocabulary limits
-// to the live tree's live topics plus the additions, as an edit adding them would be checked.
-func discoveredTopicsFitCapacity(ctx context.Context, transaction tenantWriteTx, run *models.TaxonomyRun,
-	live int, additions []models.TaxonomyClassifyTopic,
-) (bool, error) {
-	if live+len(additions) > models.MaxCuratedTaxonomyTopics {
-		return false, nil
-	}
-
-	err := requireCuratedVocabularyCapacity(ctx, transaction, run, additions...)
-
-	if _, ok := errors.AsType[*huberrors.ValidationError](err); ok {
-		return false, nil
-	}
-
-	return err == nil, err
 }
 
 // errDiscoveryProvenanceMissing means a staged proposal names a batch with no recorded compute

@@ -19,7 +19,9 @@ func isLiveTreeTaxonomyJob(kind string) bool {
 // rebaseLiveTaxonomyJob moves a live-tree job onto the curated revision it has just been checked
 // compatible with. Every batch reads the vocabulary afresh, so rebasing only re-arms the fence: an
 // unbumped vocabulary write after this point still ends the job stale. The first rebase records the
-// revision the job was admitted on. The caller holds the dataset scope lock and the job row lock.
+// revision the job was admitted on. The caller holds the dataset scope lock and the job row lock,
+// and run is the row it locked: every curation bump in this transaction updates
+// run.CurationRevision, so an unmoved revision skips the write.
 func rebaseLiveTaxonomyJob(ctx context.Context, transaction tenantWriteTx, job *models.TaxonomyJob,
 	run *models.TaxonomyRun,
 ) error {

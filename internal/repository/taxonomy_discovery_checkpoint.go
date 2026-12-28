@@ -92,7 +92,18 @@ func (r *TaxonomyJobsRepository) CheckpointDiscoveryBatch(ctx context.Context,
 				return err
 			}
 
-			if len(batch.Request.Topics)+len(response.Candidates) > models.MaxCuratedTaxonomyTopics {
+			over, err := discoveryProposalsOverTopicLimit(ctx, transaction, job, run, len(batch.Request.Topics),
+				len(response.Candidates))
+			if err != nil {
+				return err
+			}
+
+			switch {
+			case over && isLiveTreeTaxonomyJob(job.Kind):
+				// A curated add filled the tree during discovery. The curator's tree wins: this
+				// batch stages no proposals, and its records are still classified against it.
+				response.Candidates = nil
+			case over:
 				finished = true
 
 				return setClassificationJobTerminal(ctx, transaction, job, "unsupported", "processing_limit")
@@ -223,4 +234,27 @@ func stageDiscoveryCandidates(ctx context.Context, transaction tenantWriteTx, jo
 	}
 
 	return true, nil
+}
+
+// discoveryProposalsOverTopicLimit reports whether staging count more proposals would pass the topic
+// limit. A private tree counts the vocabulary it offered. A live tree counts its live topics and
+// every proposal the job already staged, because a batch claimed while the tree was full offers
+// none of them: staged proposals stay bounded by the room the curated tree leaves.
+func discoveryProposalsOverTopicLimit(ctx context.Context, transaction tenantWriteTx, job *models.TaxonomyJob,
+	run *models.TaxonomyRun, offered, count int,
+) (bool, error) {
+	if !isLiveTreeTaxonomyJob(job.Kind) {
+		return offered+count > models.MaxCuratedTaxonomyTopics, nil
+	}
+
+	var total int
+	if err := transaction.QueryRow(ctx, `SELECT
+ (SELECT count(*) FROM taxonomy_nodes WHERE run_id=$3 AND node_type<>'root' AND removed_at IS NULL)+
+ (SELECT count(*) FROM taxonomy_discovery_candidates candidate WHERE candidate.job_id=$1 AND candidate.tenant_id=$2
+ AND NOT candidate.discarded AND NOT EXISTS(SELECT 1 FROM taxonomy_nodes node WHERE node.run_id=$3 AND node.id=candidate.id))`,
+		job.ID, job.TenantID, run.ID).Scan(&total); err != nil {
+		return false, fmt.Errorf("count live topics and staged proposals: %w", err)
+	}
+
+	return total+count > models.MaxCuratedTaxonomyTopics, nil
 }

@@ -178,24 +178,34 @@ func readStagedDiscoveryCandidates(ctx context.Context, transaction tenantWriteT
 // Removal enforces the limit on write, so this is an invariant violation, as in discovery requests.
 var errTaxonomyExclusionsOverLimit = errors.New("excluded topic meanings exceed the discovery exclusion limit")
 
+// placeableDiscovery is the result of placing a job's staged proposals on the curated tree.
+type placeableDiscovery struct {
+	placed     []placedDiscoveryCandidate
+	staged     int
+	exclusions []string // Read only when proposals are staged.
+}
+
 // readPlaceableDiscoveryCandidates returns the job's proposals that can still join the curated tree,
-// and how many were staged. live must already hold the curated vocabulary read in this transaction.
+// how many were staged, and the exclusions it placed them against. live must already hold the
+// curated vocabulary read in this transaction.
 func readPlaceableDiscoveryCandidates(ctx context.Context, transaction tenantWriteTx, job *models.TaxonomyJob,
 	run *models.TaxonomyRun, live []models.TaxonomyClassifyTopic,
-) ([]placedDiscoveryCandidate, int, error) {
+) (placeableDiscovery, error) {
 	staged, err := readStagedDiscoveryCandidates(ctx, transaction, job, run)
 	if err != nil || len(staged) == 0 {
-		return nil, 0, err
+		return placeableDiscovery{}, err
 	}
 
 	exclusions, err := readDiscoveryExclusions(ctx, transaction, job, run)
 	if err != nil {
-		return nil, 0, err
+		return placeableDiscovery{}, err
 	}
 
 	if len(exclusions) > models.TaxonomyDiscoveryExclusionLimit {
-		return nil, 0, errTaxonomyExclusionsOverLimit
+		return placeableDiscovery{}, errTaxonomyExclusionsOverLimit
 	}
 
-	return placeDiscoveryCandidates(live, exclusions, staged), len(staged), nil
+	return placeableDiscovery{
+		placed: placeDiscoveryCandidates(live, exclusions, staged), staged: len(staged), exclusions: exclusions,
+	}, nil
 }

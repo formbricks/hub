@@ -63,32 +63,32 @@ func readTaxonomyJobVocabulary(ctx context.Context, transaction tenantWriteTx, j
 
 	// Proposals staged before a curation edit are offered only while they can still join the
 	// curated tree; publication applies the same rule, so compute never sees an orphaned parent.
-	placed, _, err := readPlaceableDiscoveryCandidates(ctx, transaction, job, run, request.Topics)
+	placeable, err := readPlaceableDiscoveryCandidates(ctx, transaction, job, run, request.Topics)
 	if err != nil {
 		return nil, "", err
 	}
 
-	additions := make([]models.TaxonomyClassifyTopic, 0, len(placed))
-	for _, candidate := range placed {
+	additions := make([]models.TaxonomyClassifyTopic, 0, len(placeable.placed))
+	for _, candidate := range placeable.placed {
 		additions = append(additions, models.TaxonomyClassifyTopic{
 			ID: candidate.id, ParentID: candidate.parentID, Label: candidate.label, Aliases: []string{},
 		})
 	}
 
-	if isLiveTreeTaxonomyJob(job.Kind) {
+	within, err := curatedVocabularyFits(request.Topics, placeable.exclusions, additions)
+	if err != nil {
+		return nil, "", err
+	}
+
+	if !within {
+		if !isLiveTreeTaxonomyJob(job.Kind) {
+			return nil, "", setClassificationJobTerminal(ctx, transaction, job, "unsupported", "processing_limit")
+		}
+
 		// A curated add may have filled the tree since the proposals were staged. The curator's
 		// tree wins: this batch is offered only the live vocabulary, and publication drops the
 		// proposals unless the tree has room for them again by then.
-		within, err := discoveredTopicsFitCapacity(ctx, transaction, run, len(request.Topics), additions)
-		if err != nil {
-			return nil, "", err
-		}
-
-		if !within {
-			additions = nil
-		}
-	} else if len(request.Topics)+len(additions) > models.MaxCuratedTaxonomyTopics {
-		return nil, "", setClassificationJobTerminal(ctx, transaction, job, "unsupported", "processing_limit")
+		additions = nil
 	}
 
 	if len(additions) > 0 {

@@ -626,12 +626,7 @@ func TestAutomaticJobsSurviveCuratedEdits(t *testing.T) {
 }
 
 func TestRefreshDropsProposalsThatNoLongerFitTheTree(t *testing.T) {
-	topicLimit := `WITH bump AS (UPDATE taxonomy_runs
- SET curation_revision=curation_revision+1 WHERE id=$1 RETURNING id)
- INSERT INTO taxonomy_nodes (id,run_id,parent_id,node_type,label,original_label,level,sort_order)
- SELECT gen_random_uuid(),bump.id,$2,'leaf','Bulk '||n,'Bulk '||n,1,100+n
- FROM bump CROSS JOIN generate_series(1,$3::int-(SELECT count(*) FROM taxonomy_nodes
- WHERE run_id=$1 AND node_type<>'root' AND removed_at IS NULL)::int) n`
+	topicLimit := curatedTopicLimitGrowth
 	cases := map[string]struct {
 		grow    string
 		records int
@@ -652,6 +647,8 @@ func TestRefreshDropsProposalsThatNoLongerFitTheTree(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fixture := newCurationRefreshFixtureWithRecords(t, "refresh-capacity", testCase.records)
 			proposed := uuid.New()
+			// records[0] is in the first classification batch: record IDs are time-ordered UUIDv7s
+			// and batches follow record ID order.
 			compute := liveCurationCompute{
 				// Only the first discovery batch proposes; a later one would restage the same identity.
 				proposalsFor: func(call int) []models.TaxonomyDiscoveryCandidate {
@@ -726,6 +723,55 @@ func TestRefreshRenameOntoAProposalMidDiscoveryDropsIt(t *testing.T) {
 	require.Equal(t, "delivery delays", topics[fixture.tree.topicID], "the curator's topic wins")
 	require.NotContains(t, topics, proposed)
 	require.NotContains(t, topics, child)
+
+	for _, record := range fixture.records {
+		require.Equal(t, []uuid.UUID{fixture.tree.topicID}, fixture.assignedTopics(t, record))
+	}
+}
+
+// curatedTopicLimitGrowth grows the curated tree to the topic limit as one bumped curated edit.
+// $1 run, $2 root, $3 the limit.
+const curatedTopicLimitGrowth = `WITH bump AS (UPDATE taxonomy_runs
+ SET curation_revision=curation_revision+1 WHERE id=$1 RETURNING id)
+ INSERT INTO taxonomy_nodes (id,run_id,parent_id,node_type,label,original_label,level,sort_order)
+ SELECT gen_random_uuid(),bump.id,$2,'leaf','Bulk '||n,'Bulk '||n,1,100+n
+ FROM bump CROSS JOIN generate_series(1,$3::int-(SELECT count(*) FROM taxonomy_nodes
+ WHERE run_id=$1 AND node_type<>'root' AND removed_at IS NULL)::int) n`
+
+func TestRefreshStagesNoProposalsWhileACuratedAddFillsTheTree(t *testing.T) {
+	fixture := newCurationRefreshFixtureWithRecords(t, "refresh-capacity-discovery", 40)
+	first, second, third := uuid.New(), uuid.New(), uuid.New()
+
+	// The first discovery batch stages two proposals. During the second, a curated add leaves the
+	// tree room for one topic, and that batch proposes a third: the two already staged count.
+	compute := liveCurationCompute{assign: func(uuid.UUID) []uuid.UUID { return []uuid.UUID{fixture.tree.topicID} }}
+	compute.proposalsFor = func(call int) []models.TaxonomyDiscoveryCandidate {
+		switch call {
+		case 1:
+			return []models.TaxonomyDiscoveryCandidate{{ID: first, Label: "First theme"}, {ID: second, Label: "Second theme"}}
+		case 2:
+			return []models.TaxonomyDiscoveryCandidate{{ID: third, Label: "No room for this"}}
+		default:
+			return nil
+		}
+	}
+	compute.onDiscovery = func(ctx context.Context, call int) {
+		if call == 2 {
+			_, err := fixture.harness.db.Exec(ctx, curatedTopicLimitGrowth,
+				fixture.tree.runID, fixture.tree.rootID, models.MaxCuratedTaxonomyTopics-1)
+			assert.NoError(t, err) // The hook runs on the provider's goroutine: no FailNow.
+		}
+	}
+	client, _ := compute.client(t, fixture.tenant)
+
+	job := fixture.runToCompletion(t, client)
+	require.Equal(t, "completed", job.State, reasonOf(job))
+	require.EqualValues(t, 2, job.DiscoveryCandidateCount, "nothing is staged past the room the curated tree leaves")
+
+	topics := fixture.liveTopics(t)
+	for _, proposal := range []uuid.UUID{first, second, third} {
+		require.NotContains(t, topics, proposal, "the proposals do not fit the curated tree")
+	}
 
 	for _, record := range fixture.records {
 		require.Equal(t, []uuid.UUID{fixture.tree.topicID}, fixture.assignedTopics(t, record))
