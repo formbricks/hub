@@ -130,6 +130,10 @@ func liveTopicLevels(parents map[uuid.UUID]*uuid.UUID) map[uuid.UUID]int {
 			current = *parent
 		}
 
+		if len(path) > len(parents) {
+			path = nil // A cycle, which move rejects: no node on it has a level.
+		}
+
 		for _, node := range slices.Backward(path) {
 			level++
 			levels[node] = level

@@ -90,6 +90,23 @@ func TestLiveTopicLevelsIgnoresUnreachableTopics(t *testing.T) {
 	}
 }
 
+func TestLiveTopicLevelsGivesACycleNoLevels(t *testing.T) {
+	t.Parallel()
+
+	top, first, second := uuid.New(), uuid.New(), uuid.New()
+	levels := liveTopicLevels(map[uuid.UUID]*uuid.UUID{top: nil, first: &second, second: &first})
+
+	if levels[top] != 1 {
+		t.Fatalf("levels = %v, want top 1", levels)
+	}
+
+	for _, node := range []uuid.UUID{first, second} {
+		if _, ok := levels[node]; ok {
+			t.Fatalf("levels = %v: a topic on a cycle must not get a level", levels)
+		}
+	}
+}
+
 func TestPlaceDiscoveryCandidatesPublishesOneProposalPerMeaning(t *testing.T) {
 	t.Parallel()
 
