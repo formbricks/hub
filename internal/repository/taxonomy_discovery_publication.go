@@ -63,11 +63,20 @@ func publishDiscoveryCandidates(ctx context.Context, transaction tenantWriteTx,
 	}
 
 	// A curator may have grown the tree after the last batch checked capacity; the published tree
-	// must stay processable by every later job. The curator's tree wins: the proposals are dropped
-	// and their records stay pending, while every other result still publishes.
-	within, err := discoveredTopicsFitCapacity(ctx, transaction, job, run, live, additions)
-	if err != nil || !within {
-		return err == nil, err
+	// must stay processable by every later job. On the live tree the curator's tree wins: the
+	// proposals are dropped and their records stay pending, while every other result still
+	// publishes. A private tree is never curated, so there the job cannot complete.
+	within, err := discoveredTopicsFitCapacity(ctx, transaction, run, live, publicationTopics(job, additions))
+	if err != nil {
+		return false, err
+	}
+
+	if !within {
+		if !isLiveTreeTaxonomyJob(job.Kind) {
+			return false, setClassificationJobTerminal(ctx, transaction, job, "unsupported", "processing_limit")
+		}
+
+		return true, nil
 	}
 
 	for _, addition := range additions {
@@ -162,15 +171,7 @@ func readDiscoveredTopicPublication(ctx context.Context, transaction tenantWrite
 	return result, len(vocabulary.Topics), staged, nil
 }
 
-// discoveredTopicsFitCapacity applies the curated tree's topic count and encoded vocabulary limits
-// to the live tree plus the additions, as an edit adding them would be checked.
-func discoveredTopicsFitCapacity(ctx context.Context, transaction tenantWriteTx, job *models.TaxonomyJob,
-	run *models.TaxonomyRun, live int, additions []discoveredTopicPublication,
-) (bool, error) {
-	if live+len(additions) > models.MaxCuratedTaxonomyTopics {
-		return false, nil
-	}
-
+func publicationTopics(job *models.TaxonomyJob, additions []discoveredTopicPublication) []models.TaxonomyClassifyTopic {
 	topics := make([]models.TaxonomyClassifyTopic, 0, len(additions))
 	for _, addition := range additions {
 		topic := models.TaxonomyClassifyTopic{ID: addition.id, Label: addition.label, Aliases: []string{}}
@@ -181,7 +182,19 @@ func discoveredTopicsFitCapacity(ctx context.Context, transaction tenantWriteTx,
 		topics = append(topics, topic)
 	}
 
-	err := requireCuratedVocabularyCapacity(ctx, transaction, run, topics...)
+	return topics
+}
+
+// discoveredTopicsFitCapacity applies the curated tree's topic count and encoded vocabulary limits
+// to the live tree's live topics plus the additions, as an edit adding them would be checked.
+func discoveredTopicsFitCapacity(ctx context.Context, transaction tenantWriteTx, run *models.TaxonomyRun,
+	live int, additions []models.TaxonomyClassifyTopic,
+) (bool, error) {
+	if live+len(additions) > models.MaxCuratedTaxonomyTopics {
+		return false, nil
+	}
+
+	err := requireCuratedVocabularyCapacity(ctx, transaction, run, additions...)
 
 	if _, ok := errors.AsType[*huberrors.ValidationError](err); ok {
 		return false, nil

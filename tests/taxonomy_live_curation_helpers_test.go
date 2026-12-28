@@ -28,3 +28,11 @@ func topicLabels(topics []models.TaxonomyClassifyTopic) []string {
 
 	return labels
 }
+
+func reasonOf(job *models.TaxonomyJob) string {
+	if job.Reason == nil {
+		return ""
+	}
+
+	return *job.Reason
+}

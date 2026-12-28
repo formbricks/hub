@@ -75,7 +75,19 @@ func readTaxonomyJobVocabulary(ctx context.Context, transaction tenantWriteTx, j
 		})
 	}
 
-	if len(request.Topics)+len(additions) > models.MaxCuratedTaxonomyTopics {
+	if isLiveTreeTaxonomyJob(job.Kind) {
+		// A curated add may have filled the tree since the proposals were staged. The curator's
+		// tree wins: this batch is offered only the live vocabulary, and publication drops the
+		// proposals unless the tree has room for them again by then.
+		within, err := discoveredTopicsFitCapacity(ctx, transaction, run, len(request.Topics), additions)
+		if err != nil {
+			return nil, "", err
+		}
+
+		if !within {
+			additions = nil
+		}
+	} else if len(request.Topics)+len(additions) > models.MaxCuratedTaxonomyTopics {
 		return nil, "", setClassificationJobTerminal(ctx, transaction, job, "unsupported", "processing_limit")
 	}
 

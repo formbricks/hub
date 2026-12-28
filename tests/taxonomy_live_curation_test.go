@@ -29,11 +29,19 @@ type curationRefreshFixture struct {
 func newCurationRefreshFixture(t *testing.T, name string) curationRefreshFixture {
 	t.Helper()
 
+	return newCurationRefreshFixtureWithRecords(t, name, models.TaxonomyDiscoveryMinimumSupport)
+}
+
+// newCurationRefreshFixtureWithRecords admits a Refresh over count originals; more than 32 makes
+// discovery and classification run in several batches.
+func newCurationRefreshFixtureWithRecords(t *testing.T, name string, count int) curationRefreshFixture {
+	t.Helper()
+
 	ctx := t.Context()
 	fixture := newLiveClassificationFixture(t, name)
 	second := addTopicBranch(ctx, t, fixture.harness.db, fixture.tree.runID, fixture.tree.rootID, "Billing", "Invoices")
 
-	for range models.TaxonomyDiscoveryMinimumSupport {
+	for range count {
 		fixture.records = append(fixture.records, insertScopeFeedbackRecord(ctx, t, fixture.harness.db, models.TaxonomyScope{
 			TenantID: fixture.tenant, SourceType: "api", SourceID: "import", FieldID: "feedback",
 		}))
@@ -58,13 +66,18 @@ type liveCurationCompute struct {
 	assign               func(record uuid.UUID) []uuid.UUID
 	evidence             map[uuid.UUID][]models.TaxonomyAssignmentEvidence // By topic; default {0,5}.
 	duringDiscovery      func(ctx context.Context)
+	proposalsFor         func(call int) []models.TaxonomyDiscoveryCandidate // Overrides proposals.
+	onDiscovery          func(ctx context.Context, call int)                // Runs on every discovery call.
 	duringClassification func(ctx context.Context)
 }
 
 func (compute liveCurationCompute) client(t *testing.T, tenant string) (*service.TaxonomyClient, <-chan models.TaxonomyClassifyRequest) {
 	t.Helper()
 
-	var discovered, classified atomic.Bool
+	var (
+		discovered, classified atomic.Bool
+		discoveryCalls         atomic.Int64
+	)
 
 	requests := make(chan models.TaxonomyClassifyRequest, 8)
 	client := classificationHTTPClient(t, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -80,6 +93,16 @@ func (compute liveCurationCompute) client(t *testing.T, tenant string) (*service
 				}
 			}
 
+			call := int(discoveryCalls.Add(1))
+			if compute.onDiscovery != nil {
+				compute.onDiscovery(request.Context(), call)
+			}
+
+			staged := compute.proposals
+			if compute.proposalsFor != nil {
+				staged = compute.proposalsFor(call)
+			}
+
 			support := make([]models.TaxonomyDiscoverySupport, 0, len(input.Records))
 			for _, record := range input.Records {
 				support = append(support, models.TaxonomyDiscoverySupport{
@@ -88,8 +111,8 @@ func (compute liveCurationCompute) client(t *testing.T, tenant string) (*service
 				})
 			}
 
-			proposals := make([]models.TaxonomyDiscoveryCandidate, 0, len(compute.proposals))
-			for _, proposal := range compute.proposals {
+			proposals := make([]models.TaxonomyDiscoveryCandidate, 0, len(staged))
+			for _, proposal := range staged {
 				proposal.Support = support
 				proposals = append(proposals, proposal)
 			}
@@ -603,28 +626,41 @@ func TestAutomaticJobsSurviveCuratedEdits(t *testing.T) {
 }
 
 func TestRefreshDropsProposalsThatNoLongerFitTheTree(t *testing.T) {
-	cases := map[string]string{
-		// The curated tree grows to the topic limit.
-		"topic limit": `WITH bump AS (UPDATE taxonomy_runs
+	topicLimit := `WITH bump AS (UPDATE taxonomy_runs
  SET curation_revision=curation_revision+1 WHERE id=$1 RETURNING id)
  INSERT INTO taxonomy_nodes (id,run_id,parent_id,node_type,label,original_label,level,sort_order)
  SELECT gen_random_uuid(),bump.id,$2,'leaf','Bulk '||n,'Bulk '||n,1,100+n
  FROM bump CROSS JOIN generate_series(1,$3::int-(SELECT count(*) FROM taxonomy_nodes
- WHERE run_id=$1 AND node_type<>'root' AND removed_at IS NULL)::int) n`,
+ WHERE run_id=$1 AND node_type<>'root' AND removed_at IS NULL)::int) n`
+	cases := map[string]struct {
+		grow    string
+		records int
+	}{
+		// The curated tree grows to the topic limit after the last batch was claimed.
+		"topic limit": {topicLimit, models.TaxonomyDiscoveryMinimumSupport},
+		// It grows before a later batch is claimed: that batch is offered only the live tree.
+		"topic limit before a later batch": {topicLimit, 40},
 		// The curated vocabulary grows to the encoded byte limit through matching names.
-		"vocabulary bytes": `WITH bump AS (UPDATE taxonomy_runs
+		"vocabulary bytes": {`WITH bump AS (UPDATE taxonomy_runs
  SET curation_revision=curation_revision+1 WHERE id=$1 RETURNING id)
  UPDATE taxonomy_nodes node SET matching_synonyms=ARRAY(SELECT repeat('x',2000)||n
  FROM generate_series(1,$3::int) n) FROM bump WHERE node.run_id=bump.id AND node.parent_id=$2
- AND node.label='Billing'`,
+ AND node.label='Billing'`, models.TaxonomyDiscoveryMinimumSupport},
 	}
 
-	for name, grow := range cases {
+	for name, testCase := range cases {
 		t.Run(name, func(t *testing.T) {
-			fixture := newCurationRefreshFixture(t, "refresh-capacity")
+			fixture := newCurationRefreshFixtureWithRecords(t, "refresh-capacity", testCase.records)
 			proposed := uuid.New()
 			compute := liveCurationCompute{
-				proposals: []models.TaxonomyDiscoveryCandidate{{ID: proposed, Label: "One topic too many"}},
+				// Only the first discovery batch proposes; a later one would restage the same identity.
+				proposalsFor: func(call int) []models.TaxonomyDiscoveryCandidate {
+					if call != 1 {
+						return nil
+					}
+
+					return []models.TaxonomyDiscoveryCandidate{{ID: proposed, Label: "One topic too many"}}
+				},
 				assign: func(record uuid.UUID) []uuid.UUID {
 					if record == fixture.records[0] {
 						return []uuid.UUID{proposed}
@@ -632,9 +668,9 @@ func TestRefreshDropsProposalsThatNoLongerFitTheTree(t *testing.T) {
 
 					return []uuid.UUID{fixture.tree.topicID}
 				},
-				// After the last batch checked capacity, the curated tree grows to its limit.
+				// During the first classification batch, the curated tree grows to its limit.
 				duringClassification: func(ctx context.Context) {
-					_, err := fixture.harness.db.Exec(ctx, grow,
+					_, err := fixture.harness.db.Exec(ctx, testCase.grow,
 						fixture.tree.runID, fixture.tree.rootID, models.MaxCuratedTaxonomyTopics)
 					assert.NoError(t, err) // The hook runs on the provider's goroutine: no FailNow.
 				},
@@ -642,7 +678,7 @@ func TestRefreshDropsProposalsThatNoLongerFitTheTree(t *testing.T) {
 			client, _ := compute.client(t, fixture.tenant)
 
 			job := fixture.runToCompletion(t, client)
-			require.Equal(t, "completed", job.State, "results that fit still publish")
+			require.Equal(t, "completed", job.State, "results that fit still publish: %s", reasonOf(job))
 			require.NotContains(t, fixture.liveTopics(t), proposed, "the live tree stays processable")
 			require.Empty(t, fixture.assignedTopics(t, fixture.records[0]))
 			require.Equal(t, "pending", fixture.processingState(t, fixture.records[0]))
@@ -652,5 +688,46 @@ func TestRefreshDropsProposalsThatNoLongerFitTheTree(t *testing.T) {
 				require.Equal(t, "completed", fixture.processingState(t, record))
 			}
 		})
+	}
+}
+
+func TestRefreshRenameOntoAProposalMidDiscoveryDropsIt(t *testing.T) {
+	fixture := newCurationRefreshFixtureWithRecords(t, "refresh-rename-mid-discovery", 40)
+	proposed, child := uuid.New(), uuid.New()
+
+	var discoveries atomic.Int64
+
+	// The first discovery batch stages the proposals; the rename lands during the second.
+	compute := liveCurationCompute{assign: func(uuid.UUID) []uuid.UUID { return []uuid.UUID{fixture.tree.topicID} }}
+	compute.proposalsFor = func(call int) []models.TaxonomyDiscoveryCandidate {
+		if call != 1 {
+			return nil
+		}
+
+		return []models.TaxonomyDiscoveryCandidate{
+			{ID: proposed, Label: "Delivery delays"},
+			{ID: child, ParentID: &proposed, Label: "Courier no-shows"},
+		}
+	}
+	compute.onDiscovery = func(ctx context.Context, call int) {
+		discoveries.Add(1)
+
+		if call == 2 {
+			fixture.rename(ctx, t, fixture.tree.topicID, "delivery delays")
+		}
+	}
+	client, _ := compute.client(t, fixture.tenant)
+
+	job := fixture.runToCompletion(t, client)
+	require.Equal(t, "completed", job.State)
+	require.GreaterOrEqual(t, discoveries.Load(), int64(2), "discovery ran in more than one batch")
+
+	topics := fixture.liveTopics(t)
+	require.Equal(t, "delivery delays", topics[fixture.tree.topicID], "the curator's topic wins")
+	require.NotContains(t, topics, proposed)
+	require.NotContains(t, topics, child)
+
+	for _, record := range fixture.records {
+		require.Equal(t, []uuid.UUID{fixture.tree.topicID}, fixture.assignedTopics(t, record))
 	}
 }
