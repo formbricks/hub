@@ -101,7 +101,8 @@ func (r *TaxonomyJobsRepository) CheckpointDiscoveryBatch(ctx context.Context,
 			switch {
 			case over && isLiveTreeTaxonomyJob(job.Kind):
 				// A curated add filled the tree during discovery. The curator's tree wins: this
-				// batch stages no proposals, and its records are still classified against it.
+				// batch stages none of its proposals, even those that would fit, and its records
+				// are still classified against the curated tree.
 				response.Candidates = nil
 			case over:
 				finished = true
@@ -239,10 +240,15 @@ func stageDiscoveryCandidates(ctx context.Context, transaction tenantWriteTx, jo
 // discoveryProposalsOverTopicLimit reports whether staging count more proposals would pass the topic
 // limit. A private tree counts the vocabulary it offered. A live tree counts its live topics and
 // every proposal the job already staged, because a batch claimed while the tree was full offers
-// none of them: staged proposals stay bounded by the room the curated tree leaves.
+// none of them: staged proposals stay bounded by the room the curated tree leaves. Staged proposals
+// that can no longer be placed still count, which keeps the bound conservative.
 func discoveryProposalsOverTopicLimit(ctx context.Context, transaction tenantWriteTx, job *models.TaxonomyJob,
 	run *models.TaxonomyRun, offered, count int,
 ) (bool, error) {
+	if count == 0 {
+		return false, nil
+	}
+
 	if !isLiveTreeTaxonomyJob(job.Kind) {
 		return offered+count > models.MaxCuratedTaxonomyTopics, nil
 	}
