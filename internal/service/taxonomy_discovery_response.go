@@ -7,8 +7,6 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"golang.org/x/text/cases"
-	"golang.org/x/text/unicode/norm"
 
 	"github.com/formbricks/hub/internal/models"
 )
@@ -95,10 +93,6 @@ func readDiscoveryResponse(ctx context.Context, raw []byte,
 	}, nil
 }
 
-func discoveryMeaningKey(label string) string {
-	return strings.Join(strings.Fields(cases.Fold().String(norm.NFKC.String(label))), " ")
-}
-
 func readDiscoveryCandidates(ctx context.Context, wire []discoveryWireCandidate,
 	input models.TaxonomyDiscoverRequest, validator *taxonomyEvidenceValidator,
 ) ([]models.TaxonomyDiscoveryCandidate, error) {
@@ -109,14 +103,14 @@ func readDiscoveryCandidates(ctx context.Context, wire []discoveryWireCandidate,
 	for _, topic := range input.Topics {
 		identities[topic.ID] = struct{}{}
 
-		blocked[discoveryMeaningKey(topic.Label)] = struct{}{}
+		blocked[models.TaxonomyMeaningKey(topic.Label)] = struct{}{}
 		for _, alias := range topic.Aliases {
-			blocked[discoveryMeaningKey(alias)] = struct{}{}
+			blocked[models.TaxonomyMeaningKey(alias)] = struct{}{}
 		}
 	}
 
 	for _, meaning := range input.ExcludedConcepts {
-		blocked[discoveryMeaningKey(meaning)] = struct{}{}
+		blocked[models.TaxonomyMeaningKey(meaning)] = struct{}{}
 	}
 
 	records := make(map[uuid.UUID]models.TaxonomyClassifyRecord, len(input.Records))
@@ -145,7 +139,7 @@ func readDiscoveryCandidates(ctx context.Context, wire []discoveryWireCandidate,
 			return nil, ErrTaxonomyComputeInvalidResponse
 		}
 
-		key := discoveryMeaningKey(label)
+		key := models.TaxonomyMeaningKey(label)
 		if _, exists := blocked[key]; exists {
 			return nil, ErrTaxonomyComputeInvalidResponse
 		}
