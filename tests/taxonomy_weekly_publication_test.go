@@ -110,12 +110,7 @@ func TestTaxonomyWeeklyStaleSnapshotDoesNotConsumeDueWeek(t *testing.T) {
 	job, err := fixture.jobs.PrepareWeeklyJob(t.Context(), fixture.tenant)
 	require.NoError(t, err)
 	require.NotNil(t, job)
-	requestTaxonomyJSON(t.Context(), t, http.MethodPatch,
-		fixture.harness.server.URL+"/v1/taxonomy/topics/"+fixture.tree.topicID.String(), fixture.harness.apiKey,
-		models.RenameTaxonomyTopicRequest{
-			TenantID: fixture.tenant, ActorID: "manager",
-			ExpectedRevision: 1, MutationID: uuid.New(), Label: "Customer experience",
-		}, http.StatusOK, nil)
+	applyNewTaxonomyConfiguration(t, fixture, 1)
 
 	var calls atomic.Int64
 
@@ -145,5 +140,5 @@ func TestTaxonomyWeeklyStaleSnapshotDoesNotConsumeDueWeek(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, resumed)
 	require.NotEqual(t, job.ID, resumed.ID)
-	require.EqualValues(t, 2, resumed.TreeRevision, "retry freezes the current curated tree")
+	require.EqualValues(t, 1, resumed.Context.ConfigurationRevision, "retry freezes the current configuration")
 }

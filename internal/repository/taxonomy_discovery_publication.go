@@ -2,10 +2,12 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
 
+	"github.com/formbricks/hub/internal/huberrors"
 	"github.com/formbricks/hub/internal/models"
 )
 
@@ -44,17 +46,28 @@ func publishDiscoveryCandidates(ctx context.Context, transaction tenantWriteTx,
 		return false, setClassificationJobTerminal(ctx, transaction, job, "stale", "discovery_source_changed")
 	}
 
-	additions, count, err := readDiscoveredTopicPublication(ctx, transaction, job, run)
+	// Proposals that a curation edit made unplaceable are dropped with their children: the
+	// curator's tree wins. Records matched only to them stay pending for the next classification.
+	additions, live, staged, err := readDiscoveredTopicPublication(ctx, transaction, job, run)
 	if err != nil {
 		return false, err
 	}
 
-	if len(additions) != count {
+	// Private trees are never curated mid-run, so a proposal they cannot place is a changed source.
+	if !isLiveTreeTaxonomyJob(job.Kind) && len(additions) != staged {
 		return false, setClassificationJobTerminal(ctx, transaction, job, "stale", "discovery_source_changed")
 	}
 
 	if len(additions) == 0 {
 		return true, nil
+	}
+
+	// A curator may have grown the tree after the last batch checked capacity; the published tree
+	// must stay processable by every later job. The curator's tree wins: the proposals are dropped
+	// and their records stay pending, while every other result still publishes.
+	within, err := discoveredTopicsFitCapacity(ctx, transaction, job, run, live, additions)
+	if err != nil || !within {
+		return err == nil, err
 	}
 
 	for _, addition := range additions {
@@ -111,50 +124,108 @@ func publishDiscoveryCandidates(ctx context.Context, transaction tenantWriteTx,
 
 func readDiscoveredTopicPublication(ctx context.Context, transaction tenantWriteTx,
 	job *models.TaxonomyJob, run *models.TaxonomyRun,
-) ([]discoveredTopicPublication, int, error) {
-	var count int
-	if err := transaction.QueryRow(ctx, `SELECT count(*) FROM taxonomy_discovery_candidates candidate
- WHERE job_id=$1 AND tenant_id=$2
- AND NOT EXISTS(SELECT 1 FROM taxonomy_nodes node WHERE node.run_id=$3 AND node.id=candidate.id)`,
-		job.ID, job.TenantID, run.ID).Scan(&count); err != nil {
-		return nil, 0, fmt.Errorf("count proposed topic additions: %w", err)
+) (additions []discoveredTopicPublication, live, staged int, err error) {
+	vocabulary := &models.TaxonomyClassifyRequest{}
+	if err := readClassificationTopics(ctx, transaction, run.ID, job.TreeID, vocabulary); err != nil {
+		return nil, 0, 0, err
 	}
 
-	rows, err := transaction.Query(ctx, `WITH RECURSIVE additions AS (
- SELECT candidate.id,COALESCE(candidate.parent_id,$3) AS parent_id,candidate.label,parent.level+1 AS level,candidate.batch_token
- FROM taxonomy_discovery_candidates candidate JOIN taxonomy_nodes parent
- ON parent.id=COALESCE(candidate.parent_id,$3) AND parent.run_id=$4 AND parent.removed_at IS NULL
- WHERE candidate.job_id=$1 AND candidate.tenant_id=$2 AND NOT candidate.discarded
- AND NOT EXISTS(SELECT 1 FROM taxonomy_nodes node WHERE node.run_id=$4 AND node.id=candidate.id)
- UNION ALL
- SELECT child.id,child.parent_id,child.label,parent.level+1,child.batch_token
- FROM taxonomy_discovery_candidates child JOIN additions parent ON child.parent_id=parent.id
- WHERE child.job_id=$1 AND child.tenant_id=$2 AND NOT child.discarded AND parent.level<$5
- AND NOT EXISTS(SELECT 1 FROM taxonomy_nodes node WHERE node.run_id=$4 AND node.id=child.id)
- ) SELECT additions.id,additions.parent_id,additions.label,additions.level,batch.provider,batch.model
- FROM additions JOIN taxonomy_discovery_batches batch ON batch.job_id=$1 AND batch.tenant_id=$2
- AND batch.token=additions.batch_token ORDER BY additions.level,additions.id LIMIT $6`,
-		job.ID, job.TenantID, job.TreeID, run.ID, models.MaxCuratedTaxonomyLevels, models.MaxCuratedTaxonomyTopics+1)
+	placed, staged, err := readPlaceableDiscoveryCandidates(ctx, transaction, job, run, vocabulary.Topics)
+	if err != nil || len(placed) == 0 {
+		return nil, len(vocabulary.Topics), staged, err
+	}
+
+	provenance, err := readDiscoveryBatchProvenance(ctx, transaction, job)
 	if err != nil {
-		return nil, 0, fmt.Errorf("read proposed topic hierarchy: %w", err)
+		return nil, 0, 0, err
+	}
+
+	result := make([]discoveredTopicPublication, 0, len(placed))
+
+	for _, candidate := range placed {
+		batch, ok := provenance[candidate.batchToken]
+		if !ok {
+			return nil, 0, 0, fmt.Errorf("%w: batch %s", errDiscoveryProvenanceMissing, candidate.batchToken)
+		}
+
+		parentID := job.TreeID
+		if candidate.parentID != nil {
+			parentID = *candidate.parentID
+		}
+
+		result = append(result, discoveredTopicPublication{
+			id: candidate.id, parentID: parentID, label: candidate.label, level: candidate.level,
+			provider: batch.provider, model: batch.model,
+		})
+	}
+
+	return result, len(vocabulary.Topics), staged, nil
+}
+
+// discoveredTopicsFitCapacity applies the curated tree's topic count and encoded vocabulary limits
+// to the live tree plus the additions, as an edit adding them would be checked.
+func discoveredTopicsFitCapacity(ctx context.Context, transaction tenantWriteTx, job *models.TaxonomyJob,
+	run *models.TaxonomyRun, live int, additions []discoveredTopicPublication,
+) (bool, error) {
+	if live+len(additions) > models.MaxCuratedTaxonomyTopics {
+		return false, nil
+	}
+
+	topics := make([]models.TaxonomyClassifyTopic, 0, len(additions))
+	for _, addition := range additions {
+		topic := models.TaxonomyClassifyTopic{ID: addition.id, Label: addition.label, Aliases: []string{}}
+		if addition.parentID != job.TreeID {
+			topic.ParentID = &addition.parentID
+		}
+
+		topics = append(topics, topic)
+	}
+
+	err := requireCuratedVocabularyCapacity(ctx, transaction, run, topics...)
+
+	if _, ok := errors.AsType[*huberrors.ValidationError](err); ok {
+		return false, nil
+	}
+
+	return err == nil, err
+}
+
+// errDiscoveryProvenanceMissing means a staged proposal names a batch with no recorded compute
+// provenance. Staging and provenance commit together, so this is an invariant violation.
+var errDiscoveryProvenanceMissing = errors.New("proposed topic has no recorded discovery batch provenance")
+
+type discoveryBatchProvenance struct {
+	provider string
+	model    string
+}
+
+func readDiscoveryBatchProvenance(ctx context.Context, transaction tenantWriteTx,
+	job *models.TaxonomyJob,
+) (map[uuid.UUID]discoveryBatchProvenance, error) {
+	rows, err := transaction.Query(ctx, `SELECT token,provider,model FROM taxonomy_discovery_batches
+ WHERE job_id=$1 AND tenant_id=$2`, job.ID, job.TenantID)
+	if err != nil {
+		return nil, fmt.Errorf("read discovery batch provenance: %w", err)
 	}
 	defer rows.Close()
 
-	result := make([]discoveredTopicPublication, 0, count)
+	result := make(map[uuid.UUID]discoveryBatchProvenance)
 
 	for rows.Next() {
-		var addition discoveredTopicPublication
-		if err := rows.Scan(&addition.id, &addition.parentID, &addition.label, &addition.level,
-			&addition.provider, &addition.model); err != nil {
-			return nil, 0, fmt.Errorf("scan proposed topic publication: %w", err)
+		var (
+			token uuid.UUID
+			batch discoveryBatchProvenance
+		)
+		if err := rows.Scan(&token, &batch.provider, &batch.model); err != nil {
+			return nil, fmt.Errorf("scan discovery batch provenance: %w", err)
 		}
 
-		result = append(result, addition)
+		result[token] = batch
 	}
 
 	if err := rows.Err(); err != nil {
-		return nil, 0, fmt.Errorf("iterate proposed topic publication: %w", err)
+		return nil, fmt.Errorf("iterate discovery batch provenance: %w", err)
 	}
 
-	return result, count, nil
+	return result, nil
 }

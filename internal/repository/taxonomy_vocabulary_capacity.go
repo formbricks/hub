@@ -16,7 +16,9 @@ const taxonomyVocabularyByteLimit = models.TaxonomyClassifyBodyBytes -
 	6*(models.TaxonomyClassifyContextBytes+2*models.TaxonomyClassifyTextBytes+models.TaxonomyClassifyQuestionChars+
 		2*models.TaxonomyClassifyIdentityChars) - 4096
 
-func requireCuratedVocabularyCapacity(ctx context.Context, transaction tenantWriteTx, run *models.TaxonomyRun) error {
+func requireCuratedVocabularyCapacity(ctx context.Context, transaction tenantWriteTx, run *models.TaxonomyRun,
+	additions ...models.TaxonomyClassifyTopic,
+) error {
 	if run.ScopeType != models.TaxonomyScopeTypeDirectory {
 		return nil
 	}
@@ -35,6 +37,12 @@ func requireCuratedVocabularyCapacity(ctx context.Context, transaction tenantWri
 		}
 
 		return nil
+	}
+
+	for _, topic := range additions {
+		if err := consume(topic); err != nil {
+			return err
+		}
 	}
 
 	rows, err := transaction.Query(ctx, `SELECT node.id,CASE WHEN parent.node_type='root' THEN NULL ELSE node.parent_id END,

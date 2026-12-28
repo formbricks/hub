@@ -209,8 +209,13 @@ func classificationSnapshotCurrent(ctx context.Context, transaction tenantWriteT
 
 	var current bool
 
+	snapshot := taxonomyJobMetadataSnapshotUnchanged
+	if isLiveTreeTaxonomyJob(job.Kind) {
+		snapshot = taxonomyLiveJobSnapshotCompatible
+	}
+
 	err := transaction.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM taxonomy_classification_jobs job
- WHERE job.tenant_id=$1 AND job.id=$3 AND job.run_id=$2 AND `+taxonomyJobMetadataSnapshotUnchanged+`)
+ WHERE job.tenant_id=$1 AND job.id=$3 AND job.run_id=$2 AND `+snapshot+`)
  AND ($4::text<>'initial' OR (status='running' AND params->>'generation_mode'='initial'
  AND NOT params ? 'generation_published_at' AND NOT EXISTS(SELECT 1 FROM taxonomy_active_runs active
  WHERE active.tenant_id=$1 AND active.scope_type='directory' AND active.source_type='' AND active.source_id='' AND active.field_id='')))
@@ -228,6 +233,12 @@ func classificationSnapshotCurrent(ctx context.Context, transaction tenantWriteT
 
 	if !current {
 		return false, setClassificationJobTerminal(ctx, transaction, job, "stale", "snapshot_changed")
+	}
+
+	if isLiveTreeTaxonomyJob(job.Kind) {
+		if err := rebaseLiveTaxonomyJob(ctx, transaction, job); err != nil {
+			return false, err
+		}
 	}
 
 	return true, nil

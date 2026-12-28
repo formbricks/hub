@@ -25,7 +25,7 @@ func finishClassificationFailure(ctx context.Context, transaction tenantWriteTx,
 		}
 
 		// Only this job's guarded additions may advance its snapshot. The same vocabulary was
-		// already classified as a proposed tree; later curator edits must still invalidate Resume.
+		// already classified as a proposed tree; later curator edits rebase the job like any other.
 		if _, err := transaction.Exec(ctx, `UPDATE taxonomy_classification_jobs
  SET tree_revision=$3,tree_hash=taxonomy_classification_tree_hash(run_id),updated_at=clock_timestamp()
  WHERE tenant_id=$1 AND id=$2`, job.TenantID, job.ID, run.CurationRevision); err != nil {

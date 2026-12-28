@@ -9,13 +9,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/formbricks/hub/internal/huberrors"
 	"github.com/formbricks/hub/internal/models"
 )
 
-func TestPartialDiscoveryPublicationResumesItsOwnVocabularyButRejectsLaterCuration(t *testing.T) {
+func TestPartialDiscoveryPublicationResumesItsOwnVocabularyAndLaterCuration(t *testing.T) {
 	for _, edited := range []bool{false, true} {
-		t.Run(map[bool]string{false: "resume own publication", true: "reject later curation"}[edited], func(t *testing.T) {
+		t.Run(map[bool]string{false: "resume own publication", true: "resume after later curation"}[edited], func(t *testing.T) {
 			fixture := newClassificationJobFixtureWithRecords(t, "partial-discovery-resume", 3)
 			added := uuid.New()
 			discovery, _ := discoveryPublicationClient(t, fixture.tenant, added)
@@ -74,12 +73,6 @@ func TestPartialDiscoveryPublicationResumesItsOwnVocabularyButRejectsLaterCurati
 			request.ExpectedRevision = partial.TreeRevision
 
 			resumed, err := fixture.jobs.ResumeJob(t.Context(), fixture.job.ID, request)
-			if edited {
-				require.ErrorIs(t, err, huberrors.ErrConflict)
-
-				return
-			}
-
 			require.NoError(t, err)
 			require.Equal(t, fixture.job.Cutoff, resumed.Cutoff)
 			finished, err = worker.ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
@@ -89,10 +82,21 @@ func TestPartialDiscoveryPublicationResumesItsOwnVocabularyButRejectsLaterCurati
 			second := <-requests
 			require.Len(t, second.Records, 1)
 			require.Equal(t, bad, second.Records[0].ID)
-			require.Equal(t, first.TreeRevision, second.TreeRevision)
-			require.ElementsMatch(t, first.Topics, second.Topics, "published candidates must not be duplicated on Resume")
 			tree, err := fixture.harness.repo.GetTopics(t.Context(), fixture.tenant)
 			require.NoError(t, err)
+
+			if edited {
+				// The resumed window classifies against the curator's edit, not the frozen label.
+				require.EqualValues(t, 3, second.TreeRevision)
+				require.Len(t, second.Topics, len(first.Topics), "published candidates must not be duplicated on Resume")
+				require.Contains(t, topicLabels(second.Topics), "Edited after partial publication")
+				require.EqualValues(t, 3, tree.Revision, "Resume must not publish the same addition twice")
+
+				return
+			}
+
+			require.Equal(t, first.TreeRevision, second.TreeRevision)
+			require.ElementsMatch(t, first.Topics, second.Topics, "published candidates must not be duplicated on Resume")
 			require.EqualValues(t, 2, tree.Revision, "Resume must not publish the same addition twice")
 		})
 	}

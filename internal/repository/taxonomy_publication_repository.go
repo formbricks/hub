@@ -20,14 +20,20 @@ func publishClassificationAssignments(ctx context.Context, transaction tenantWri
 		return fmt.Errorf("retain compatibility topic selections: %w", err)
 	}
 
+	// A match on a topic merged while the job ran publishes on the merge target. When a record
+	// matched both, one row per target keeps the direct match's evidence.
 	if _, err := transaction.Exec(ctx, `INSERT INTO taxonomy_topic_assignments
  (run_id,tenant_id,feedback_record_id,topic_id,provenance,source_hash,evidence,matched_tree_revision,
  graph_id,context_revision,provider,model)
- SELECT $3::uuid,input.tenant_id,input.feedback_record_id,(assignment->>'topic_id')::uuid,'verified',input.source_hash,
+ SELECT DISTINCT ON(input.feedback_record_id,node.id)
+ $3::uuid,input.tenant_id,input.feedback_record_id,node.id,'verified',input.source_hash,
  assignment->'evidence',$4::bigint,$5::varchar(255),$6::bigint,input.result->>'provider',input.result->>'model'
  FROM taxonomy_classification_inputs input CROSS JOIN LATERAL jsonb_array_elements(input.result->'assignments') assignment
- JOIN taxonomy_nodes node ON node.id=(assignment->>'topic_id')::uuid AND node.run_id=$3 AND node.removed_at IS NULL
+ LEFT JOIN taxonomy_topic_redirects redirect ON redirect.run_id=$3 AND redirect.source_topic_id=(assignment->>'topic_id')::uuid
+ JOIN taxonomy_nodes node ON node.id=COALESCE(redirect.target_topic_id,(assignment->>'topic_id')::uuid)
+ AND node.run_id=$3 AND node.removed_at IS NULL
  WHERE input.tenant_id=$1 AND input.job_id=$2 AND input.state='completed'
+ ORDER BY input.feedback_record_id,node.id,redirect.source_topic_id IS NOT NULL
  ON CONFLICT(run_id,feedback_record_id,topic_id) DO UPDATE SET
  provenance=EXCLUDED.provenance,source_hash=EXCLUDED.source_hash,evidence=EXCLUDED.evidence,
  matched_tree_revision=EXCLUDED.matched_tree_revision,graph_id=EXCLUDED.graph_id,
@@ -37,11 +43,20 @@ func publishClassificationAssignments(ctx context.Context, transaction tenantWri
 		return fmt.Errorf("publish verified taxonomy assignments: %w", err)
 	}
 
+	// A match whose topic was removed while the job ran (or a proposal dropped for the curator's
+	// tree) needs another classification; it cannot become a successful result. Merged topics
+	// resolve to their target above, so only matches with no live topic count here.
 	if _, err := transaction.Exec(ctx, `INSERT INTO taxonomy_record_processing
  (run_id,tenant_id,feedback_record_id,source_hash,state,reason)
- SELECT $3::uuid,tenant_id,feedback_record_id,source_hash,'completed',NULL FROM taxonomy_classification_inputs
- WHERE tenant_id=$1 AND job_id=$2 AND state='completed'
- ON CONFLICT(run_id,feedback_record_id) DO UPDATE SET source_hash=EXCLUDED.source_hash,state='completed',reason=NULL,updated_at=NOW()`,
+ SELECT $3::uuid,input.tenant_id,input.feedback_record_id,input.source_hash,
+ CASE WHEN EXISTS(SELECT 1 FROM jsonb_array_elements(input.result->'assignments') assignment
+ LEFT JOIN taxonomy_topic_redirects redirect ON redirect.run_id=$3 AND redirect.source_topic_id=(assignment->>'topic_id')::uuid
+ WHERE NOT EXISTS(SELECT 1 FROM taxonomy_nodes node WHERE node.run_id=$3
+ AND node.id=COALESCE(redirect.target_topic_id,(assignment->>'topic_id')::uuid) AND node.removed_at IS NULL))
+ THEN 'pending' ELSE 'completed' END,NULL
+ FROM taxonomy_classification_inputs input WHERE input.tenant_id=$1 AND input.job_id=$2 AND input.state='completed'
+ ON CONFLICT(run_id,feedback_record_id) DO UPDATE SET source_hash=EXCLUDED.source_hash,state=EXCLUDED.state,
+ reason=NULL,updated_at=NOW()`,
 		job.TenantID, job.ID, run.ID); err != nil {
 		return fmt.Errorf("publish completed classification state: %w", err)
 	}

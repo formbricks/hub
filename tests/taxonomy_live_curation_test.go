@@ -1,0 +1,656 @@
+package tests
+
+import (
+	"context"
+	"encoding/json"
+	"maps"
+	"net/http"
+	"sync/atomic"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/formbricks/hub/internal/models"
+	"github.com/formbricks/hub/internal/service"
+)
+
+// ENG-8221: live-tree work survives curator edits. These tests drive the real worker, repository and
+// curation API against Postgres; only the compute provider is synthetic.
+
+type curationRefreshFixture struct {
+	classificationJobFixture
+
+	second directoryTree // A second top-level branch, "Billing", for merges and clashes.
+}
+
+// newCurationRefreshFixture seeds Product/Access and Billing/Invoices branches and admits a Refresh.
+func newCurationRefreshFixture(t *testing.T, name string) curationRefreshFixture {
+	t.Helper()
+
+	ctx := t.Context()
+	fixture := newLiveClassificationFixture(t, name)
+	second := addTopicBranch(ctx, t, fixture.harness.db, fixture.tree.runID, fixture.tree.rootID, "Billing", "Invoices")
+
+	for range models.TaxonomyDiscoveryMinimumSupport {
+		fixture.records = append(fixture.records, insertScopeFeedbackRecord(ctx, t, fixture.harness.db, models.TaxonomyScope{
+			TenantID: fixture.tenant, SourceType: "api", SourceID: "import", FieldID: "feedback",
+		}))
+	}
+
+	fixture.record = fixture.records[0]
+
+	job, err := fixture.jobs.CreateRefresh(ctx, models.CreateTaxonomyRefreshRequest{
+		TenantID: fixture.tenant, ActorID: "manager", ExpectedRevision: 1, MutationID: uuid.New(), TreeID: fixture.tree.rootID,
+	})
+	require.NoError(t, err)
+
+	fixture.job = job
+
+	return curationRefreshFixture{classificationJobFixture: fixture, second: second}
+}
+
+// liveCurationCompute is a synthetic provider. Each hook runs once, while the matching HTTP call is
+// in flight, so the edit lands between the batch's claim and its checkpoint.
+type liveCurationCompute struct {
+	proposals            []models.TaxonomyDiscoveryCandidate // Support is filled with every record.
+	assign               func(record uuid.UUID) []uuid.UUID
+	evidence             map[uuid.UUID][]models.TaxonomyAssignmentEvidence // By topic; default {0,5}.
+	duringDiscovery      func(ctx context.Context)
+	duringClassification func(ctx context.Context)
+}
+
+func (compute liveCurationCompute) client(t *testing.T, tenant string) (*service.TaxonomyClient, <-chan models.TaxonomyClassifyRequest) {
+	t.Helper()
+
+	var discovered, classified atomic.Bool
+
+	requests := make(chan models.TaxonomyClassifyRequest, 8)
+	client := classificationHTTPClient(t, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/v1/discover" {
+			var input models.TaxonomyDiscoverRequest
+			if !assert.NoError(t, json.NewDecoder(request.Body).Decode(&input)) {
+				return
+			}
+
+			if compute.duringDiscovery != nil {
+				if discovered.CompareAndSwap(false, true) {
+					compute.duringDiscovery(request.Context())
+				}
+			}
+
+			support := make([]models.TaxonomyDiscoverySupport, 0, len(input.Records))
+			for _, record := range input.Records {
+				support = append(support, models.TaxonomyDiscoverySupport{
+					RecordID: record.ID, SourceHash: record.SourceHash,
+					Evidence: []models.TaxonomyAssignmentEvidence{{Start: 0, End: 5}},
+				})
+			}
+
+			proposals := make([]models.TaxonomyDiscoveryCandidate, 0, len(compute.proposals))
+			for _, proposal := range compute.proposals {
+				proposal.Support = support
+				proposals = append(proposals, proposal)
+			}
+
+			assert.NoError(t, json.NewEncoder(writer).Encode(models.TaxonomyDiscoverResponse{
+				TenantID: tenant, JobID: input.JobID, TreeID: input.TreeID, TreeRevision: input.TreeRevision,
+				Context: models.TaxonomyClassifyAppliedContext{GraphID: input.Context.GraphID, Revision: input.Context.Revision},
+				Status:  models.TaxonomyClassifyCompleted, RecordsExamined: len(input.Records), Candidates: proposals,
+				Provider: "synthetic-provider", Model: "synthetic-model", Usage: map[string]int64{},
+			}))
+
+			return
+		}
+
+		var input models.TaxonomyClassifyRequest
+		if !assert.NoError(t, json.NewDecoder(request.Body).Decode(&input)) {
+			return
+		}
+
+		requests <- input
+
+		if compute.duringClassification != nil {
+			if classified.CompareAndSwap(false, true) {
+				compute.duringClassification(request.Context())
+			}
+		}
+
+		output := models.TaxonomyClassifyResponse{
+			TenantID: tenant, JobID: input.JobID, TreeID: input.TreeID, TreeRevision: input.TreeRevision,
+			Context: models.TaxonomyClassifyAppliedContext{GraphID: input.Context.GraphID, Revision: input.Context.Revision},
+			Records: []models.TaxonomyClassifyRecordResult{},
+		}
+
+		offered := make(map[uuid.UUID]bool, len(input.Topics))
+		for _, topic := range input.Topics {
+			offered[topic.ID] = true
+		}
+
+		chunks := 1
+
+		for _, record := range input.Records {
+			assignments := []models.TaxonomyClassifyAssignment{}
+
+			if compute.assign != nil {
+				for _, topic := range compute.assign(record.ID) {
+					if !offered[topic] {
+						continue // A provider can only match the vocabulary it was sent.
+					}
+
+					evidence, ok := compute.evidence[topic]
+					if !ok {
+						evidence = []models.TaxonomyAssignmentEvidence{{Start: 0, End: 5}}
+					}
+
+					assignments = append(assignments, models.TaxonomyClassifyAssignment{TopicID: topic, Evidence: evidence})
+				}
+			}
+
+			output.Records = append(output.Records, models.TaxonomyClassifyRecordResult{
+				ID: record.ID, SourceHash: record.SourceHash, Status: models.TaxonomyClassifyCompleted,
+				Assignments: assignments, Provider: "synthetic-provider", Model: "synthetic-model",
+				Usage: map[string]int64{}, ChunksCompleted: &chunks, ChunksTotal: &chunks,
+			})
+		}
+
+		assert.NoError(t, json.NewEncoder(writer).Encode(output))
+	}))
+
+	return client, requests
+}
+
+// runToCompletion drives the worker until the job leaves queued/running.
+func (fixture curationRefreshFixture) runToCompletion(t *testing.T, client *service.TaxonomyClient) *models.TaxonomyJob {
+	t.Helper()
+
+	worker := newTaxonomyTestJobs(fixture.jobs, client)
+	for range 8 {
+		finished, err := worker.ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
+		require.NoError(t, err)
+
+		if finished {
+			break
+		}
+	}
+
+	job, err := fixture.jobs.GetJob(t.Context(), fixture.tenant, fixture.job.ID)
+	require.NoError(t, err)
+
+	return job
+}
+
+// curate calls the public curation API, as the web app does, with the next expected revision.
+func (fixture curationRefreshFixture) curate(ctx context.Context, t *testing.T, method, path string, revision int64,
+	body map[string]any, status int,
+) {
+	t.Helper()
+
+	payload := map[string]any{
+		"tenant_id": fixture.tenant, "actor_id": "manager", "expected_revision": revision, "mutation_id": uuid.New(),
+	}
+	maps.Copy(payload, body)
+
+	requestTaxonomyJSON(ctx, t, method, fixture.harness.server.URL+path, fixture.harness.apiKey, payload, status, nil)
+}
+
+// rename is the first curated edit of a fixture, at revision 1.
+func (fixture curationRefreshFixture) rename(ctx context.Context, t *testing.T, topic uuid.UUID, label string) {
+	t.Helper()
+	fixture.curate(ctx, t, http.MethodPatch, "/v1/taxonomy/topics/"+topic.String(), 1,
+		map[string]any{"label": label}, http.StatusOK)
+}
+
+func (fixture curationRefreshFixture) liveTopics(t *testing.T) map[uuid.UUID]string {
+	t.Helper()
+
+	tree, err := fixture.harness.repo.GetTopics(t.Context(), fixture.tenant)
+	require.NoError(t, err)
+
+	labels := make(map[uuid.UUID]string)
+
+	var walk func(nodes []models.TaxonomyNode)
+
+	walk = func(nodes []models.TaxonomyNode) {
+		for _, node := range nodes {
+			labels[node.ID] = node.Label
+			walk(node.Children)
+		}
+	}
+	walk(tree.Root.Children)
+
+	return labels
+}
+
+func (fixture curationRefreshFixture) processingState(t *testing.T, record uuid.UUID) string {
+	t.Helper()
+
+	var state string
+	require.NoError(t, fixture.harness.db.QueryRow(t.Context(), `SELECT state FROM taxonomy_record_processing
+ WHERE tenant_id=$1 AND run_id=$2 AND feedback_record_id=$3`, fixture.tenant, fixture.tree.runID, record).Scan(&state))
+
+	return state
+}
+
+func (fixture curationRefreshFixture) assignedTopics(t *testing.T, record uuid.UUID) []uuid.UUID {
+	t.Helper()
+
+	assignments, err := fixture.harness.repo.GetFeedbackRecordTopicAssignments(t.Context(), record, fixture.tenant)
+	require.NoError(t, err)
+
+	topics := make([]uuid.UUID, 0, len(assignments.Assignments))
+	for _, assignment := range assignments.Assignments {
+		topics = append(topics, assignment.TopicID)
+	}
+
+	return topics
+}
+
+func (fixture curationRefreshFixture) assignmentEvidence(t *testing.T, record, topic uuid.UUID,
+) []models.TaxonomyAssignmentEvidence {
+	t.Helper()
+
+	var raw []byte
+	require.NoError(t, fixture.harness.db.QueryRow(t.Context(), `SELECT evidence FROM taxonomy_topic_assignments
+ WHERE tenant_id=$1 AND run_id=$2 AND feedback_record_id=$3 AND topic_id=$4`,
+		fixture.tenant, fixture.tree.runID, record, topic).Scan(&raw))
+
+	var evidence []models.TaxonomyAssignmentEvidence
+	require.NoError(t, json.Unmarshal(raw, &evidence))
+
+	return evidence
+}
+
+func TestRefreshSurvivesRenameDuringDiscovery(t *testing.T) {
+	fixture := newCurationRefreshFixture(t, "refresh-rename-discovery")
+	proposed := uuid.New()
+	compute := liveCurationCompute{
+		proposals: []models.TaxonomyDiscoveryCandidate{{ID: proposed, Label: "Onboarding emails"}},
+		assign:    func(uuid.UUID) []uuid.UUID { return []uuid.UUID{fixture.tree.topicID} },
+		duringDiscovery: func(ctx context.Context) {
+			fixture.rename(ctx, t, fixture.tree.topicID, "Product experience")
+		},
+	}
+	client, requests := compute.client(t, fixture.tenant)
+
+	job := fixture.runToCompletion(t, client)
+	require.Equal(t, "completed", job.State, "a rename is compatible: the Refresh must not go stale")
+	require.Nil(t, job.Reason)
+
+	classification := <-requests
+	require.Contains(t, topicLabels(classification.Topics), "Product experience",
+		"classification after the edit reads the renamed label")
+
+	topics := fixture.liveTopics(t)
+	require.Equal(t, "Product experience", topics[fixture.tree.topicID], "the curator's rename survives publication")
+	require.Equal(t, "Onboarding emails", topics[proposed], "the Refresh still publishes its own discoveries")
+
+	for _, record := range fixture.records {
+		require.Equal(t, []uuid.UUID{fixture.tree.topicID}, fixture.assignedTopics(t, record))
+		require.Equal(t, "completed", fixture.processingState(t, record))
+	}
+}
+
+func TestRefreshRenameOntoProposedNameKeepsTheCuratorsTopic(t *testing.T) {
+	fixture := newCurationRefreshFixture(t, "refresh-rename-onto-proposal")
+	proposed, child := uuid.New(), uuid.New()
+	compute := liveCurationCompute{
+		proposals: []models.TaxonomyDiscoveryCandidate{
+			{ID: proposed, Label: "Delivery delays"},
+			{ID: child, ParentID: &proposed, Label: "Courier no-shows"},
+		},
+		assign: func(record uuid.UUID) []uuid.UUID {
+			if record == fixture.records[0] {
+				return []uuid.UUID{child} // Only matched to the proposal that will be dropped.
+			}
+
+			return []uuid.UUID{proposed, fixture.tree.topicID}
+		},
+		// The classification batch was built with the proposals; the rename lands while it computes.
+		duringClassification: func(ctx context.Context) {
+			fixture.rename(ctx, t, fixture.tree.topicID, "  DELIVERY   delays ")
+		},
+	}
+	client, requests := compute.client(t, fixture.tenant)
+
+	job := fixture.runToCompletion(t, client)
+	require.Equal(t, "completed", job.State)
+
+	classification := <-requests
+	require.Contains(t, topicLabels(classification.Topics), "Delivery delays", "the batch was dispatched before the rename")
+
+	topics := fixture.liveTopics(t)
+	require.Equal(t, "DELIVERY   delays", topics[fixture.tree.topicID], "the curator's topic wins")
+	require.NotContains(t, topics, proposed, "the clashing proposal is dropped")
+	require.NotContains(t, topics, child, "a dropped proposal takes its children with it")
+
+	meanings := 0
+
+	for _, label := range topics {
+		if models.TaxonomyMeaningKey(label) == models.TaxonomyMeaningKey("delivery delays") {
+			meanings++
+		}
+	}
+
+	require.Equal(t, 1, meanings, "no duplicate topic is published")
+
+	require.Empty(t, fixture.assignedTopics(t, fixture.records[0]))
+	require.Equal(t, "pending", fixture.processingState(t, fixture.records[0]),
+		"a match on a dropped proposal needs another classification")
+
+	for _, record := range fixture.records[1:] {
+		require.Equal(t, []uuid.UUID{fixture.tree.topicID}, fixture.assignedTopics(t, record))
+		require.Equal(t, "pending", fixture.processingState(t, record),
+			"a record that lost one of its matches is not a complete result")
+	}
+}
+
+func TestRefreshDropsProposalsMadeUnplaceableByCuration(t *testing.T) {
+	cases := map[string]struct {
+		label    string
+		underTop bool // The proposal sits under Product instead of the root.
+		edit     func(ctx context.Context, t *testing.T, fixture curationRefreshFixture)
+	}{
+		"added topic with the same meaning": {
+			label: "Refund requests",
+			edit: func(ctx context.Context, t *testing.T, fixture curationRefreshFixture) {
+				fixture.curate(ctx, t, http.MethodPost, "/v1/taxonomy/topics", 1,
+					map[string]any{"parent_id": fixture.second.topicID, "label": "refund requests"}, http.StatusCreated)
+			},
+		},
+		"excluded meaning": {
+			label: "Late fees",
+			edit: func(ctx context.Context, t *testing.T, fixture curationRefreshFixture) {
+				// After the removal no live label is "Late fees"; only the exclusion blocks the proposal.
+				fixture.rename(ctx, t, fixture.second.subtopicID, "late fees")
+				fixture.curate(ctx, t, http.MethodDelete, "/v1/taxonomy/topics/"+fixture.second.subtopicID.String(), 2,
+					nil, http.StatusOK)
+			},
+		},
+		"parent removed": {
+			label: "Password resets", underTop: true,
+			edit: func(ctx context.Context, t *testing.T, fixture curationRefreshFixture) {
+				fixture.curate(ctx, t, http.MethodDelete, "/v1/taxonomy/topics/"+fixture.tree.topicID.String(), 1,
+					nil, http.StatusOK)
+			},
+		},
+		"parent merged away": {
+			label: "Password resets", underTop: true,
+			edit: func(ctx context.Context, t *testing.T, fixture curationRefreshFixture) {
+				fixture.curate(ctx, t, http.MethodPost, "/v1/taxonomy/topics/"+fixture.tree.topicID.String()+"/merge", 1,
+					map[string]any{"target_id": fixture.second.topicID}, http.StatusOK)
+			},
+		},
+	}
+
+	for name, test := range cases {
+		t.Run(name, func(t *testing.T) {
+			fixture := newCurationRefreshFixture(t, "refresh-unplaceable")
+			proposed, kept := uuid.New(), uuid.New()
+
+			proposal := models.TaxonomyDiscoveryCandidate{ID: proposed, Label: test.label}
+			if test.underTop {
+				proposal.ParentID = &fixture.tree.topicID
+			}
+
+			compute := liveCurationCompute{
+				proposals: []models.TaxonomyDiscoveryCandidate{proposal, {ID: kept, Label: "Unrelated new theme"}},
+				assign:    func(uuid.UUID) []uuid.UUID { return []uuid.UUID{kept} },
+				duringClassification: func(ctx context.Context) {
+					test.edit(ctx, t, fixture)
+				},
+			}
+			client, _ := compute.client(t, fixture.tenant)
+
+			job := fixture.runToCompletion(t, client)
+			require.Equal(t, "completed", job.State, "an unplaceable proposal is dropped, not a reason to go stale")
+
+			topics := fixture.liveTopics(t)
+			require.NotContains(t, topics, proposed)
+			require.Equal(t, "Unrelated new theme", topics[kept], "placeable proposals still publish")
+
+			for _, record := range fixture.records {
+				require.Equal(t, []uuid.UUID{kept}, fixture.assignedTopics(t, record))
+				require.Equal(t, "completed", fixture.processingState(t, record))
+			}
+		})
+	}
+}
+
+func TestRefreshPublishesMatchesOnAMergeTargetAndKeepsRemovedMatchesPending(t *testing.T) {
+	fixture := newCurationRefreshFixture(t, "refresh-merge-remove")
+	merged := fixture.second.leafID
+	direct := []models.TaxonomyAssignmentEvidence{{Start: 1, End: 4}}
+	compute := liveCurationCompute{
+		evidence: map[uuid.UUID][]models.TaxonomyAssignmentEvidence{fixture.tree.leafID: direct},
+		assign: func(record uuid.UUID) []uuid.UUID {
+			switch record {
+			case fixture.records[0]:
+				return []uuid.UUID{merged}
+			case fixture.records[1]:
+				return []uuid.UUID{merged, fixture.tree.leafID} // Both resolve to the merge target.
+			default:
+				return []uuid.UUID{fixture.tree.topicID, fixture.second.topicID}
+			}
+		},
+		duringClassification: func(ctx context.Context) {
+			fixture.curate(ctx, t, http.MethodPost, "/v1/taxonomy/topics/"+merged.String()+"/merge", 1,
+				map[string]any{"target_id": fixture.tree.leafID}, http.StatusOK)
+			fixture.curate(ctx, t, http.MethodDelete, "/v1/taxonomy/topics/"+fixture.second.topicID.String(), 2,
+				nil, http.StatusOK)
+		},
+	}
+	client, _ := compute.client(t, fixture.tenant)
+
+	job := fixture.runToCompletion(t, client)
+	require.Equal(t, "completed", job.State)
+
+	require.Equal(t, []uuid.UUID{fixture.tree.leafID}, fixture.assignedTopics(t, fixture.records[0]),
+		"a match on a merged topic publishes on its target")
+	require.Equal(t, "completed", fixture.processingState(t, fixture.records[0]))
+	require.Equal(t, []uuid.UUID{fixture.tree.leafID}, fixture.assignedTopics(t, fixture.records[1]),
+		"two matches resolving to one target publish once")
+	require.Equal(t, direct, fixture.assignmentEvidence(t, fixture.records[1], fixture.tree.leafID),
+		"the direct match keeps its own evidence over the redirected one")
+	require.Equal(t, "completed", fixture.processingState(t, fixture.records[1]))
+	require.Equal(t, []uuid.UUID{fixture.tree.topicID}, fixture.assignedTopics(t, fixture.records[2]))
+	require.Equal(t, "pending", fixture.processingState(t, fixture.records[2]),
+		"a removed match needs another classification; it cannot become a successful result")
+}
+
+func TestRefreshRequestAfterACuratedEditReplacesTheRebasedRefresh(t *testing.T) {
+	fixture := newCurationRefreshFixture(t, "refresh-replace-after-edit")
+	compute := liveCurationCompute{
+		duringDiscovery: func(ctx context.Context) {
+			fixture.rename(ctx, t, fixture.tree.topicID, "Product experience")
+		},
+	}
+	client, _ := compute.client(t, fixture.tenant)
+
+	finished, err := newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
+	require.NoError(t, err)
+	require.False(t, finished)
+
+	rebased, err := fixture.jobs.GetJob(t.Context(), fixture.tenant, fixture.job.ID)
+	require.NoError(t, err)
+	require.Equal(t, "running", rebased.State)
+	require.EqualValues(t, 2, rebased.TreeRevision, "the checkpoint rebased the job onto the rename")
+
+	replacement, err := fixture.jobs.CreateRefresh(t.Context(), models.CreateTaxonomyRefreshRequest{
+		TenantID: fixture.tenant, ActorID: "manager", ExpectedRevision: 2, MutationID: uuid.New(), TreeID: fixture.tree.rootID,
+	})
+	require.NoError(t, err)
+	require.NotEqual(t, fixture.job.ID, replacement.ID,
+		"records classified before the edit never saw it, so a new request starts over")
+
+	old, err := fixture.jobs.GetJob(t.Context(), fixture.tenant, fixture.job.ID)
+	require.NoError(t, err)
+	require.Equal(t, "stale", old.State)
+
+	same, err := fixture.jobs.CreateRefresh(t.Context(), models.CreateTaxonomyRefreshRequest{
+		TenantID: fixture.tenant, ActorID: "manager", ExpectedRevision: 2, MutationID: uuid.New(), TreeID: fixture.tree.rootID,
+	})
+	require.NoError(t, err)
+	require.Equal(t, replacement.ID, same.ID, "without an edit since admission, a new request joins the running Refresh")
+}
+
+func TestRefreshRebaseKeepsTheOldReplicaFence(t *testing.T) {
+	fixture := newCurationRefreshFixture(t, "refresh-rebase-fence")
+	compute := liveCurationCompute{
+		duringDiscovery: func(ctx context.Context) {
+			fixture.rename(ctx, t, fixture.tree.topicID, "Product experience")
+		},
+		duringClassification: func(ctx context.Context) {
+			// An older replica writes the vocabulary without advancing curation_revision.
+			_, err := fixture.harness.db.Exec(ctx, `UPDATE taxonomy_nodes SET label='Old replica rename'
+ WHERE run_id=$1 AND id=$2`, fixture.tree.runID, fixture.tree.leafID)
+			assert.NoError(t, err)
+		},
+	}
+	client, _ := compute.client(t, fixture.tenant)
+
+	job := fixture.runToCompletion(t, client)
+	require.Equal(t, "stale", job.State, "an unbumped vocabulary write after a rebase still invalidates the job")
+	require.Equal(t, "snapshot_changed", *job.Reason)
+}
+
+func TestRefreshDropsAProposalAMovePushesPastTheLevelLimit(t *testing.T) {
+	fixture := newCurationRefreshFixture(t, "refresh-move-past-limit")
+	ctx := t.Context()
+
+	// A leaf topic at level 1 that the curator later moves to level 4, under Access detail.
+	var added models.TaxonomyTopicMutationResponse
+	requestTaxonomyJSON(ctx, t, http.MethodPost, fixture.harness.server.URL+"/v1/taxonomy/topics", fixture.harness.apiKey,
+		map[string]any{
+			"tenant_id": fixture.tenant, "actor_id": "manager", "expected_revision": 1, "mutation_id": uuid.New(),
+			"parent_id": fixture.tree.rootID, "label": "Shallow",
+		}, http.StatusCreated, &added)
+
+	shallow := added.Node.ID
+	proposed, kept := uuid.New(), uuid.New()
+	compute := liveCurationCompute{
+		proposals: []models.TaxonomyDiscoveryCandidate{
+			{ID: proposed, ParentID: &shallow, Label: "Deep proposal"},
+			{ID: kept, Label: "Unrelated new theme"},
+		},
+		assign: func(uuid.UUID) []uuid.UUID { return []uuid.UUID{kept} },
+		duringClassification: func(ctx context.Context) {
+			fixture.curate(ctx, t, http.MethodPost, "/v1/taxonomy/topics/"+shallow.String()+"/move", 2,
+				map[string]any{"parent_id": fixture.tree.detailID}, http.StatusOK)
+		},
+	}
+	client, _ := compute.client(t, fixture.tenant)
+
+	job := fixture.runToCompletion(t, client)
+	require.Equal(t, "completed", job.State)
+
+	topics := fixture.liveTopics(t)
+	require.Equal(t, "Shallow", topics[shallow], "the curator's move stands")
+	require.NotContains(t, topics, proposed, "a proposal beyond four levels is dropped")
+	require.Equal(t, "Unrelated new theme", topics[kept])
+}
+
+func TestAutomaticJobsSurviveCuratedEdits(t *testing.T) {
+	prepare := map[string]func(t *testing.T, fixture classificationJobFixture) (*models.TaxonomyJob, error){
+		"weekly": func(t *testing.T, fixture classificationJobFixture) (*models.TaxonomyJob, error) {
+			t.Helper()
+
+			_, err := fixture.harness.db.Exec(t.Context(), `UPDATE taxonomy_active_runs
+ SET activated_at=clock_timestamp()-interval '8 days' WHERE tenant_id=$1`, fixture.tenant)
+			require.NoError(t, err)
+
+			return fixture.jobs.PrepareWeeklyJob(t.Context(), fixture.tenant)
+		},
+		"incoming": func(t *testing.T, fixture classificationJobFixture) (*models.TaxonomyJob, error) {
+			t.Helper()
+
+			return fixture.jobs.PrepareIncomingJob(t.Context(), fixture.tenant)
+		},
+	}
+
+	for kind, admit := range prepare {
+		t.Run(kind, func(t *testing.T) {
+			live := newLiveClassificationFixture(t, "automatic-curation-"+kind)
+			setTaxonomyAutomation(t, live, true)
+			record := insertIncomingRecord(t, live)
+
+			job, err := admit(t, live)
+			require.NoError(t, err)
+			require.NotNil(t, job)
+			require.Equal(t, kind, job.Kind)
+
+			live.job = job
+			fixture := curationRefreshFixture{classificationJobFixture: live}
+			compute := liveCurationCompute{
+				assign: func(uuid.UUID) []uuid.UUID { return []uuid.UUID{fixture.tree.leafID} },
+				duringClassification: func(ctx context.Context) {
+					fixture.rename(ctx, t, fixture.tree.topicID, "Product experience")
+					fixture.curate(ctx, t, http.MethodDelete, "/v1/taxonomy/topics/"+fixture.tree.leafID.String(), 2,
+						nil, http.StatusOK)
+				},
+			}
+			client, _ := compute.client(t, fixture.tenant)
+
+			finished := fixture.runToCompletion(t, client)
+			require.Equal(t, "completed", finished.State, "%s work survives a rename and a removal", kind)
+			require.Equal(t, "Product experience", fixture.liveTopics(t)[fixture.tree.topicID])
+			require.Empty(t, fixture.assignedTopics(t, record))
+			require.Equal(t, "pending", fixture.processingState(t, record),
+				"a match on a topic removed mid-run needs another classification")
+		})
+	}
+}
+
+func TestRefreshDropsProposalsThatNoLongerFitTheTree(t *testing.T) {
+	cases := map[string]string{
+		// The curated tree grows to the topic limit.
+		"topic limit": `WITH bump AS (UPDATE taxonomy_runs
+ SET curation_revision=curation_revision+1 WHERE id=$1 RETURNING id)
+ INSERT INTO taxonomy_nodes (id,run_id,parent_id,node_type,label,original_label,level,sort_order)
+ SELECT gen_random_uuid(),bump.id,$2,'leaf','Bulk '||n,'Bulk '||n,1,100+n
+ FROM bump CROSS JOIN generate_series(1,$3::int-(SELECT count(*) FROM taxonomy_nodes
+ WHERE run_id=$1 AND node_type<>'root' AND removed_at IS NULL)::int) n`,
+		// The curated vocabulary grows to the encoded byte limit through matching names.
+		"vocabulary bytes": `WITH bump AS (UPDATE taxonomy_runs
+ SET curation_revision=curation_revision+1 WHERE id=$1 RETURNING id)
+ UPDATE taxonomy_nodes node SET matching_synonyms=ARRAY(SELECT repeat('x',2000)||n
+ FROM generate_series(1,$3::int) n) FROM bump WHERE node.run_id=bump.id AND node.parent_id=$2
+ AND node.label='Billing'`,
+	}
+
+	for name, grow := range cases {
+		t.Run(name, func(t *testing.T) {
+			fixture := newCurationRefreshFixture(t, "refresh-capacity")
+			proposed := uuid.New()
+			compute := liveCurationCompute{
+				proposals: []models.TaxonomyDiscoveryCandidate{{ID: proposed, Label: "One topic too many"}},
+				assign: func(record uuid.UUID) []uuid.UUID {
+					if record == fixture.records[0] {
+						return []uuid.UUID{proposed}
+					}
+
+					return []uuid.UUID{fixture.tree.topicID}
+				},
+				// After the last batch checked capacity, the curated tree grows to its limit.
+				duringClassification: func(ctx context.Context) {
+					_, err := fixture.harness.db.Exec(ctx, grow,
+						fixture.tree.runID, fixture.tree.rootID, models.MaxCuratedTaxonomyTopics)
+					assert.NoError(t, err) // The hook runs on the provider's goroutine: no FailNow.
+				},
+			}
+			client, _ := compute.client(t, fixture.tenant)
+
+			job := fixture.runToCompletion(t, client)
+			require.Equal(t, "completed", job.State, "results that fit still publish")
+			require.NotContains(t, fixture.liveTopics(t), proposed, "the live tree stays processable")
+			require.Empty(t, fixture.assignedTopics(t, fixture.records[0]))
+			require.Equal(t, "pending", fixture.processingState(t, fixture.records[0]))
+
+			for _, record := range fixture.records[1:] {
+				require.Equal(t, []uuid.UUID{fixture.tree.topicID}, fixture.assignedTopics(t, record))
+				require.Equal(t, "completed", fixture.processingState(t, record))
+			}
+		})
+	}
+}
