@@ -3,6 +3,7 @@ package tests
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"sync/atomic"
@@ -665,11 +666,10 @@ func TestRefreshDropsProposalsThatNoLongerFitTheTree(t *testing.T) {
 
 					return []uuid.UUID{fixture.tree.topicID}
 				},
-				// During the first classification batch, the curated tree grows to its limit.
+				// During the first classification batch, the curated tree grows to its limit. The hook
+				// runs on the provider's goroutine: no FailNow.
 				duringClassification: func(ctx context.Context) {
-					_, err := fixture.harness.db.Exec(ctx, testCase.grow,
-						fixture.tree.runID, fixture.tree.rootID, models.MaxCuratedTaxonomyTopics)
-					assert.NoError(t, err) // The hook runs on the provider's goroutine: no FailNow.
+					assert.NoError(t, growCuratedTree(ctx, fixture, testCase.grow, models.MaxCuratedTaxonomyTopics))
 				},
 			}
 			client, _ := compute.client(t, fixture.tenant)
@@ -729,6 +729,21 @@ func TestRefreshRenameOntoAProposalMidDiscoveryDropsIt(t *testing.T) {
 	}
 }
 
+// growCuratedTree runs a growth statement, then refreshes the planner statistics a live tree would
+// have: thousands of nodes added in one statement leave them stale, and publication's view joins
+// then nested-loop over the whole tree for minutes.
+func growCuratedTree(ctx context.Context, fixture curationRefreshFixture, grow string, limit int) error {
+	if _, err := fixture.harness.db.Exec(ctx, grow, fixture.tree.runID, fixture.tree.rootID, limit); err != nil {
+		return fmt.Errorf("grow curated tree: %w", err)
+	}
+
+	if _, err := fixture.harness.db.Exec(ctx, `ANALYZE taxonomy_nodes`); err != nil {
+		return fmt.Errorf("analyze grown tree: %w", err)
+	}
+
+	return nil
+}
+
 // curatedTopicLimitGrowth grows the curated tree to the topic limit as one bumped curated edit.
 // $1 run, $2 root, $3 the limit.
 const curatedTopicLimitGrowth = `WITH bump AS (UPDATE taxonomy_runs
@@ -757,9 +772,8 @@ func TestRefreshStagesNoProposalsWhileACuratedAddFillsTheTree(t *testing.T) {
 	}
 	compute.onDiscovery = func(ctx context.Context, call int) {
 		if call == 2 {
-			_, err := fixture.harness.db.Exec(ctx, curatedTopicLimitGrowth,
-				fixture.tree.runID, fixture.tree.rootID, models.MaxCuratedTaxonomyTopics-1)
-			assert.NoError(t, err) // The hook runs on the provider's goroutine: no FailNow.
+			// The hook runs on the provider's goroutine: no FailNow.
+			assert.NoError(t, growCuratedTree(ctx, fixture, curatedTopicLimitGrowth, models.MaxCuratedTaxonomyTopics-1))
 		}
 	}
 	client, _ := compute.client(t, fixture.tenant)
