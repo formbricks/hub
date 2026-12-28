@@ -236,7 +236,7 @@ func classificationSnapshotCurrent(ctx context.Context, transaction tenantWriteT
 	}
 
 	if isLiveTreeTaxonomyJob(job.Kind) {
-		if err := rebaseLiveTaxonomyJob(ctx, transaction, job); err != nil {
+		if err := rebaseLiveTaxonomyJob(ctx, transaction, job, run); err != nil {
 			return false, err
 		}
 	}

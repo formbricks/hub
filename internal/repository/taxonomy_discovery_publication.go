@@ -144,7 +144,12 @@ func readDiscoveredTopicPublication(ctx context.Context, transaction tenantWrite
 		return nil, len(vocabulary.Topics), staged, err
 	}
 
-	provenance, err := readDiscoveryBatchProvenance(ctx, transaction, job)
+	tokens := make([]uuid.UUID, 0, len(placed))
+	for _, candidate := range placed {
+		tokens = append(tokens, candidate.batchToken)
+	}
+
+	provenance, err := readDiscoveryBatchProvenance(ctx, transaction, job, tokens)
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -212,11 +217,13 @@ type discoveryBatchProvenance struct {
 	model    string
 }
 
+// readDiscoveryBatchProvenance reads the compute provenance of the batches that staged the given
+// proposals; batches that staged nothing are not read.
 func readDiscoveryBatchProvenance(ctx context.Context, transaction tenantWriteTx,
-	job *models.TaxonomyJob,
+	job *models.TaxonomyJob, tokens []uuid.UUID,
 ) (map[uuid.UUID]discoveryBatchProvenance, error) {
 	rows, err := transaction.Query(ctx, `SELECT token,provider,model FROM taxonomy_discovery_batches
- WHERE job_id=$1 AND tenant_id=$2`, job.ID, job.TenantID)
+ WHERE job_id=$1 AND tenant_id=$2 AND token=ANY($3::uuid[])`, job.ID, job.TenantID, tokens)
 	if err != nil {
 		return nil, fmt.Errorf("read discovery batch provenance: %w", err)
 	}

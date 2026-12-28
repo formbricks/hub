@@ -20,7 +20,13 @@ func isLiveTreeTaxonomyJob(kind string) bool {
 // compatible with. Every batch reads the vocabulary afresh, so rebasing only re-arms the fence: an
 // unbumped vocabulary write after this point still ends the job stale. The first rebase records the
 // revision the job was admitted on. The caller holds the dataset scope lock and the job row lock.
-func rebaseLiveTaxonomyJob(ctx context.Context, transaction tenantWriteTx, job *models.TaxonomyJob) error {
+func rebaseLiveTaxonomyJob(ctx context.Context, transaction tenantWriteTx, job *models.TaxonomyJob,
+	run *models.TaxonomyRun,
+) error {
+	if job.TreeRevision >= run.CurationRevision {
+		return nil // The locked run has not moved since the job's last rebase.
+	}
+
 	var revision int64
 
 	err := transaction.QueryRow(ctx, `UPDATE taxonomy_classification_jobs job
