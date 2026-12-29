@@ -622,6 +622,17 @@ func TestAutomaticJobsSurviveCuratedEdits(t *testing.T) {
 			require.Empty(t, fixture.assignedTopics(t, record))
 			require.Equal(t, "pending", fixture.processingState(t, record),
 				"a match on a topic removed mid-run needs another classification")
+
+			var claimed *uuid.UUID
+			require.NoError(t, fixture.harness.db.QueryRow(t.Context(), `SELECT claimed_job_id
+ FROM taxonomy_classification_changes WHERE tenant_id=$1 AND feedback_record_id=$2`, fixture.tenant, record).Scan(&claimed),
+				"the pending record keeps its source receipt")
+			require.Nil(t, claimed, "the kept receipt is handed back to incoming automation")
+
+			retry, err := fixture.jobs.PrepareIncomingJob(t.Context(), fixture.tenant)
+			require.NoError(t, err)
+			require.NotNil(t, retry, "incoming automation retries the record against the curated tree")
+			require.Equal(t, int64(1), retry.RecordCount)
 		})
 	}
 }

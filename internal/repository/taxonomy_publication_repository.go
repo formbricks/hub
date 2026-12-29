@@ -27,7 +27,8 @@ func publishClassificationAssignments(ctx context.Context, transaction tenantWri
  graph_id,context_revision,provider,model)
  SELECT DISTINCT ON(input.feedback_record_id,node.id)
  $3::uuid,input.tenant_id,input.feedback_record_id,node.id,'verified',input.source_hash,
- assignment->'evidence',$4::bigint,$5::varchar(255),$6::bigint,input.result->>'provider',input.result->>'model'
+ assignment->'evidence',$4::bigint,$5::varchar(255),$6::bigint,
+ input.result->>'provider',input.result->>'model'
  FROM taxonomy_classification_inputs input CROSS JOIN LATERAL jsonb_array_elements(input.result->'assignments') assignment
  LEFT JOIN taxonomy_topic_redirects redirect ON redirect.run_id=$3 AND redirect.source_topic_id=(assignment->>'topic_id')::uuid
  JOIN taxonomy_nodes node ON node.id=COALESCE(redirect.target_topic_id,(assignment->>'topic_id')::uuid)
@@ -81,13 +82,32 @@ func publishClassificationAssignments(ctx context.Context, transaction tenantWri
 	}
 
 	// A failed peer retains its receipt. Source rows are already locked; a later version must survive,
-	// even when a Refresh and incoming manifest happened to cover the same answer.
+	// even when a Refresh and incoming manifest happened to cover the same answer. A record left
+	// pending because curation removed its match is not classified yet: it keeps its receipt too.
 	if _, err := transaction.Exec(ctx, `DELETE FROM taxonomy_classification_changes change
  WHERE change.tenant_id=$1 AND EXISTS(
- SELECT 1 FROM taxonomy_classification_inputs input WHERE input.tenant_id=$1 AND input.job_id=$2
+ SELECT 1 FROM taxonomy_classification_inputs input JOIN taxonomy_record_processing processing
+ ON processing.run_id=$3 AND processing.tenant_id=input.tenant_id
+ AND processing.feedback_record_id=input.feedback_record_id AND processing.source_hash=input.source_hash
+ AND processing.state='completed'
+ WHERE input.tenant_id=$1 AND input.job_id=$2
  AND input.state='completed' AND input.feedback_record_id=change.feedback_record_id
- AND (change.claimed_job_id=$2 OR input.change_version=change.version))`, job.TenantID, job.ID); err != nil {
+ AND (change.claimed_job_id=$2 OR input.change_version=change.version))`, job.TenantID, job.ID, run.ID); err != nil {
 		return fmt.Errorf("acknowledge classified source versions: %w", err)
+	}
+
+	// Hand a kept receipt back to incoming automation. A completed job never releases its claims,
+	// so a receipt this job still holds would otherwise never be dispatched again.
+	if _, err := transaction.Exec(ctx, `UPDATE taxonomy_classification_changes change SET claimed_job_id=NULL
+ WHERE change.tenant_id=$1 AND change.claimed_job_id=$2 AND EXISTS(
+ SELECT 1 FROM taxonomy_classification_inputs input JOIN taxonomy_record_processing processing
+ ON processing.run_id=$3 AND processing.tenant_id=input.tenant_id
+ AND processing.feedback_record_id=input.feedback_record_id AND processing.source_hash=input.source_hash
+ AND processing.state='pending'
+ WHERE input.tenant_id=$1 AND input.job_id=$2 AND input.state='completed'
+ AND input.feedback_record_id=change.feedback_record_id)`,
+		job.TenantID, job.ID, run.ID); err != nil {
+		return fmt.Errorf("release curation-invalidated source versions: %w", err)
 	}
 
 	return nil
