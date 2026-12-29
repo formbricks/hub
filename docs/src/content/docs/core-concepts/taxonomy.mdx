@@ -282,8 +282,9 @@ its merge target. A match from a batch offered only the curated tree keeps the
 `matched_tree_revision` it was computed against, which can be earlier than the job's final
 `tree_revision`; a batch that also offered the job's proposals reports the revision they publish at. A record with a match on a
 removed topic or a dropped proposal keeps its other matches but stays pending for further
-classification, as after a removal outside a job. Its source receipt is kept and handed back to
-incoming automation, which classifies it again against the curated tree. Records
+classification, as after a removal outside a job. Publication hands it back to incoming automation
+with an unclaimed source receipt, even if an overlapping job already acknowledged that version, and
+incoming automation classifies it again against the curated tree. Records
 classified before an added topic do not match it until the next Refresh.
 
 New topics and links become visible in one transaction only after every remaining input

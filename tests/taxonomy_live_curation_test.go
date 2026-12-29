@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/formbricks/hub/internal/models"
+	"github.com/formbricks/hub/internal/repository"
 	"github.com/formbricks/hub/internal/service"
 )
 
@@ -490,6 +491,10 @@ func TestRefreshPublishesMatchesOnAMergeTargetAndKeepsRemovedMatchesPending(t *t
 				map[string]any{"target_id": fixture.tree.leafID}, http.StatusOK)
 			fixture.curate(ctx, t, http.MethodDelete, "/v1/taxonomy/topics/"+fixture.second.topicID.String(), 2,
 				nil, http.StatusOK)
+			// An overlapping incoming job classifies this version first and acknowledges its receipt.
+			_, err := fixture.harness.db.Exec(ctx, `DELETE FROM taxonomy_classification_changes
+ WHERE tenant_id=$1 AND feedback_record_id=$2`, fixture.tenant, fixture.records[2])
+			assert.NoError(t, err) // The hook runs on the provider's goroutine: no FailNow.
 		},
 	}
 	client, _ := compute.client(t, fixture.tenant)
@@ -515,6 +520,13 @@ func TestRefreshPublishesMatchesOnAMergeTargetAndKeepsRemovedMatchesPending(t *t
 	require.Equal(t, []uuid.UUID{fixture.tree.topicID}, fixture.assignedTopics(t, fixture.records[2]))
 	require.Equal(t, "pending", fixture.processingState(t, fixture.records[2]),
 		"a removed match needs another classification; it cannot become a successful result")
+
+	var claimed *uuid.UUID
+	require.NoError(t, fixture.harness.db.QueryRow(t.Context(), `SELECT claimed_job_id
+ FROM taxonomy_classification_changes WHERE tenant_id=$1 AND feedback_record_id=$2`,
+		fixture.tenant, fixture.records[2]).Scan(&claimed),
+		"a record left pending gets its receipt back even after another job acknowledged it")
+	require.Nil(t, claimed)
 }
 
 func TestRefreshRequestAfterACuratedEditReplacesTheRebasedRefresh(t *testing.T) {
@@ -835,4 +847,51 @@ func TestRefreshStagesNoProposalsWhileACuratedAddFillsTheTree(t *testing.T) {
 	for _, record := range fixture.records {
 		require.Equal(t, []uuid.UUID{fixture.tree.topicID}, fixture.assignedTopics(t, record))
 	}
+}
+
+// Private trees (initial, draft) are never curated mid-run, so a revision bump there means
+// something else rewrote the tree: those jobs keep the strict snapshot and go stale.
+func TestInitialGenerationStaysStrictOnARevisionBump(t *testing.T) {
+	harness := setupTaxonomyAPIServer(t, withTaxonomyEmbeddingModel(""))
+	scope := uniqueDirectoryTaxonomyScope("initial-strict")
+	cleanupTaxonomyTenant(t.Context(), t, harness.db, scope.TenantID)
+
+	for range models.TaxonomyDiscoveryMinimumSupport {
+		insertScopeFeedbackRecord(t.Context(), t, harness.db, models.TaxonomyScope{
+			TenantID: scope.TenantID, SourceType: "api", SourceID: "initial-import", FieldID: "answer",
+		})
+	}
+
+	jobs := repository.NewTaxonomyJobsRepository(harness.db, models.DefaultTaxonomyProcessingLimits())
+	job, created, err := jobs.CreateInitialGeneration(t.Context(), models.InitialTaxonomyGenerationInput{
+		TenantID: scope.TenantID, ActorID: "fixture-owner", MinimumAnswerCount: models.TaxonomyDiscoveryMinimumSupport,
+	})
+	require.NoError(t, err)
+	require.True(t, created)
+
+	compute := liveCurationCompute{
+		proposals: []models.TaxonomyDiscoveryCandidate{{ID: uuid.New(), Label: "Onboarding emails"}},
+		duringDiscovery: func(ctx context.Context) {
+			_, err := harness.db.Exec(ctx, `UPDATE taxonomy_runs SET curation_revision=curation_revision+1
+ WHERE tenant_id=$1 AND id=$2`, scope.TenantID, job.RunID)
+			assert.NoError(t, err) // The hook runs on the provider's goroutine: no FailNow.
+		},
+	}
+	client, _ := compute.client(t, scope.TenantID)
+	worker := newTaxonomyTestJobs(jobs, client)
+
+	for range 8 {
+		finished, err := worker.ProcessBatch(t.Context(), scope.TenantID, job.ID)
+		require.NoError(t, err)
+
+		if finished {
+			break
+		}
+	}
+
+	finished, err := jobs.GetJob(t.Context(), scope.TenantID, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, "stale", finished.State, "a private-tree job does not rebase")
+	require.NotNil(t, finished.Reason)
+	require.Equal(t, "snapshot_changed", *finished.Reason)
 }

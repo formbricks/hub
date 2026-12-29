@@ -99,18 +99,28 @@ func publishClassificationAssignments(ctx context.Context, transaction tenantWri
 		return fmt.Errorf("acknowledge classified source versions: %w", err)
 	}
 
-	// Hand a kept receipt back to incoming automation. A completed job never releases its claims,
-	// so a receipt this job still holds would otherwise never be dispatched again.
-	if _, err := transaction.Exec(ctx, `UPDATE taxonomy_classification_changes change SET claimed_job_id=NULL
- WHERE change.tenant_id=$1 AND change.claimed_job_id=$2 AND EXISTS(
- SELECT 1 FROM taxonomy_classification_inputs input JOIN taxonomy_record_processing processing
- ON processing.run_id=$3 AND processing.tenant_id=input.tenant_id
+	// Hand a record this publication left pending back to incoming automation: release this job's
+	// claim on its receipt, or restore one an overlapping job already acknowledged. A receipt another
+	// job still claims stays with it. Source rows are already locked, preserving source -> receipt.
+	if _, err := transaction.Exec(ctx, `WITH pending AS MATERIALIZED (
+ SELECT DISTINCT input.feedback_record_id FROM taxonomy_classification_inputs input
+ JOIN taxonomy_record_processing processing ON processing.run_id=$3 AND processing.tenant_id=input.tenant_id
  AND processing.feedback_record_id=input.feedback_record_id AND processing.source_hash=input.source_hash
  AND processing.state='pending'
  WHERE input.tenant_id=$1 AND input.job_id=$2 AND input.state='completed'
- AND input.feedback_record_id=change.feedback_record_id)`,
-		job.TenantID, job.ID, run.ID); err != nil {
-		return fmt.Errorf("release curation-invalidated source versions: %w", err)
+ ORDER BY input.feedback_record_id
+ ), versions AS (
+ INSERT INTO taxonomy_classification_source_versions(tenant_id,feedback_record_id,version)
+ SELECT $1,pending.feedback_record_id,COALESCE(change.version,nextval('taxonomy_classification_changes_version_seq'))
+ FROM pending LEFT JOIN taxonomy_classification_changes change
+ ON change.tenant_id=$1 AND change.feedback_record_id=pending.feedback_record_id
+ ON CONFLICT(tenant_id,feedback_record_id) DO UPDATE SET version=taxonomy_classification_source_versions.version
+ RETURNING feedback_record_id,version
+ ) INSERT INTO taxonomy_classification_changes(tenant_id,feedback_record_id,version)
+ SELECT $1,feedback_record_id,version FROM versions
+ ON CONFLICT(tenant_id,feedback_record_id) DO UPDATE SET claimed_job_id=NULL,updated_at=clock_timestamp()
+ WHERE taxonomy_classification_changes.claimed_job_id=$2`, job.TenantID, job.ID, run.ID); err != nil {
+		return fmt.Errorf("hand curation-invalidated records back to incoming: %w", err)
 	}
 
 	return nil
