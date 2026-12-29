@@ -101,6 +101,10 @@ type TaxonomyClassificationBatch struct {
 	Attempt int
 	Token   uuid.UUID
 	Request TaxonomyClassifyRequest
+	// MatchedTreeRevision is the curated revision a live-tree batch was offered, when that
+	// vocabulary is exactly a published revision. Nil when the batch also carried the job's own
+	// proposals, or for a private tree: publication then stamps its own revision, as before.
+	MatchedTreeRevision *int64
 }
 
 // TaxonomyDiscoveryBatch freezes the current staged vocabulary as well as the receiving snapshot.

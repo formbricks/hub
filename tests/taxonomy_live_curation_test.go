@@ -316,6 +316,33 @@ func TestRefreshSurvivesRenameDuringDiscovery(t *testing.T) {
 	}
 }
 
+func TestRefreshStampsTheRevisionProposalsPublishAtAfterACuratedEdit(t *testing.T) {
+	fixture := newCurationRefreshFixture(t, "refresh-proposal-revision")
+	proposed := uuid.New()
+	compute := liveCurationCompute{
+		proposals: []models.TaxonomyDiscoveryCandidate{{ID: proposed, Label: "Onboarding emails"}},
+		assign:    func(uuid.UUID) []uuid.UUID { return []uuid.UUID{proposed} },
+		// The batch was offered revision 1 plus the proposal (sent as revision 2); the curator's
+		// rename then takes revision 2 and publication of the proposal takes revision 3.
+		duringClassification: func(ctx context.Context) {
+			fixture.rename(ctx, t, fixture.tree.topicID, "Product experience")
+		},
+	}
+	client, _ := compute.client(t, fixture.tenant)
+
+	job := fixture.runToCompletion(t, client)
+	require.Equal(t, "completed", job.State)
+
+	var matched, final int64
+	require.NoError(t, fixture.harness.db.QueryRow(t.Context(), `SELECT assignment.matched_tree_revision,run.curation_revision
+ FROM taxonomy_topic_assignments assignment JOIN taxonomy_runs run ON run.id=assignment.run_id
+ WHERE assignment.tenant_id=$1 AND assignment.run_id=$2 AND assignment.feedback_record_id=$3 AND assignment.topic_id=$4`,
+		fixture.tenant, fixture.tree.runID, fixture.records[0], proposed).Scan(&matched, &final))
+	require.Equal(t, int64(3), final)
+	require.Equal(t, final, matched,
+		"a match on a proposal names the revision it was published at, never one the curator's edit took")
+}
+
 func TestRefreshRenameOntoProposedNameKeepsTheCuratorsTopic(t *testing.T) {
 	fixture := newCurationRefreshFixture(t, "refresh-rename-onto-proposal")
 	proposed, child := uuid.New(), uuid.New()

@@ -75,9 +75,12 @@ func readTaxonomyJobVocabulary(ctx context.Context, transaction tenantWriteTx, j
 		})
 	}
 
-	within, err := curatedVocabularyFits(request.Topics, placeable.exclusions, additions)
-	if err != nil {
-		return nil, "", err
+	within := true
+	if len(additions) > 0 { // The curated tree alone is bounded by curation, as before proposals.
+		within, err = curatedVocabularyFits(request.Topics, placeable.exclusions, additions)
+		if err != nil {
+			return nil, "", err
+		}
 	}
 
 	if !within {

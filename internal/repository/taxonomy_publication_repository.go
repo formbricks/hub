@@ -21,9 +21,10 @@ func publishClassificationAssignments(ctx context.Context, transaction tenantWri
 	}
 
 	// A match on a topic merged while the job ran publishes on the merge target. When a record
-	// matched both, one row per target keeps the direct match's evidence. matched_tree_revision is
-	// the revision the batch was computed against, not the one the job finished on; a redirected
-	// match therefore names the vocabulary that produced its evidence, under its target's ID.
+	// matched both, one row per target keeps the direct match's evidence. A live-tree batch
+	// offered only the curated tree stamps the revision it was computed against, not the one the
+	// job finished on, so a redirected match names the vocabulary that produced its evidence under
+	// its target's ID. A batch that also carried proposals stamps the publication revision.
 	if _, err := transaction.Exec(ctx, `INSERT INTO taxonomy_topic_assignments
  (run_id,tenant_id,feedback_record_id,topic_id,provenance,source_hash,evidence,matched_tree_revision,
  graph_id,context_revision,provider,model)

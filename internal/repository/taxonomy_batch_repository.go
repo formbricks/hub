@@ -108,6 +108,12 @@ func (r *TaxonomyJobsRepository) ClaimClassificationBatch(ctx context.Context, t
 		}
 
 		batch = &models.TaxonomyClassificationBatch{Token: token, Attempt: attempt, Request: *request}
+		// Offered proposals advance the request past the curated revision (they publish as one
+		// more); only a proposal-free live vocabulary is exactly the job's rebased revision.
+		if isLiveTreeTaxonomyJob(job.Kind) && request.TreeRevision == job.TreeRevision {
+			revision := request.TreeRevision
+			batch.MatchedTreeRevision = &revision
+		}
 
 		return nil
 	})
