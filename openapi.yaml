@@ -6353,6 +6353,7 @@ components:
                 matched_tree_revision:
                     type: [integer, 'null']
                     format: int64
+                    description: Curation revision of the vocabulary the match was computed against. A Refresh, weekly or incoming job that rebased onto curated edits reports the revision each batch used, not the one it finished on; a match on a topic merged meanwhile keeps that revision under its merge target's ID.
                 graph_id:
                     type: [string, 'null']
                 context_revision:

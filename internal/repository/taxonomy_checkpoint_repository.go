@@ -83,9 +83,10 @@ func (r *TaxonomyJobsRepository) CheckpointClassificationBatch(ctx context.Conte
 
 			if _, err := transaction.Exec(ctx, `UPDATE taxonomy_classification_inputs
  SET state=CASE WHEN $4='pending' AND NOT $8 AND attempts >= $7 THEN 'failed' ELSE $4 END,
- attempts=attempts-CASE WHEN $8 THEN 1 ELSE 0 END,result=$5::jsonb,updated_at=NOW()
+ attempts=attempts-CASE WHEN $8 THEN 1 ELSE 0 END,result=$5::jsonb,matched_tree_revision=$9,updated_at=NOW()
  WHERE tenant_id=$1 AND job_id=$2 AND feedback_record_id=$3 AND source_hash=$6`, job.TenantID, job.ID,
-				result.ID, state, encoded, result.SourceHash, models.TaxonomyJobMaxAttempts, retry); err != nil {
+				result.ID, state, encoded, result.SourceHash, models.TaxonomyJobMaxAttempts, retry,
+				batch.Request.TreeRevision); err != nil {
 				return fmt.Errorf("save classification checkpoint: %w", err)
 			}
 		}

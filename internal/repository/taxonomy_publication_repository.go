@@ -21,13 +21,15 @@ func publishClassificationAssignments(ctx context.Context, transaction tenantWri
 	}
 
 	// A match on a topic merged while the job ran publishes on the merge target. When a record
-	// matched both, one row per target keeps the direct match's evidence.
+	// matched both, one row per target keeps the direct match's evidence. matched_tree_revision is
+	// the revision the batch was computed against, not the one the job finished on; a redirected
+	// match therefore names the vocabulary that produced its evidence, under its target's ID.
 	if _, err := transaction.Exec(ctx, `INSERT INTO taxonomy_topic_assignments
  (run_id,tenant_id,feedback_record_id,topic_id,provenance,source_hash,evidence,matched_tree_revision,
  graph_id,context_revision,provider,model)
  SELECT DISTINCT ON(input.feedback_record_id,node.id)
  $3::uuid,input.tenant_id,input.feedback_record_id,node.id,'verified',input.source_hash,
- assignment->'evidence',$4::bigint,$5::varchar(255),$6::bigint,
+ assignment->'evidence',COALESCE(input.matched_tree_revision,$4::bigint),$5::varchar(255),$6::bigint,
  input.result->>'provider',input.result->>'model'
  FROM taxonomy_classification_inputs input CROSS JOIN LATERAL jsonb_array_elements(input.result->'assignments') assignment
  LEFT JOIN taxonomy_topic_redirects redirect ON redirect.run_id=$3 AND redirect.source_topic_id=(assignment->>'topic_id')::uuid

@@ -477,6 +477,13 @@ func TestRefreshPublishesMatchesOnAMergeTargetAndKeepsRemovedMatchesPending(t *t
 		"two matches resolving to one target publish once")
 	require.Equal(t, direct, fixture.assignmentEvidence(t, fixture.records[1], fixture.tree.leafID),
 		"the direct match keeps its own evidence over the redirected one")
+
+	var matched int64
+	require.NoError(t, fixture.harness.db.QueryRow(t.Context(), `SELECT matched_tree_revision FROM taxonomy_topic_assignments
+ WHERE tenant_id=$1 AND run_id=$2 AND feedback_record_id=$3 AND topic_id=$4`,
+		fixture.tenant, fixture.tree.runID, fixture.records[0], fixture.tree.leafID).Scan(&matched))
+	require.Equal(t, int64(1), matched,
+		"a match reports the revision its batch was computed against, not the one the job finished on")
 	require.Equal(t, "completed", fixture.processingState(t, fixture.records[1]))
 	require.Equal(t, []uuid.UUID{fixture.tree.topicID}, fixture.assignedTopics(t, fixture.records[2]))
 	require.Equal(t, "pending", fixture.processingState(t, fixture.records[2]),
