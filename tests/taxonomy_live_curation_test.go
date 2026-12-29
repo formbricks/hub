@@ -527,6 +527,16 @@ func TestRefreshPublishesMatchesOnAMergeTargetAndKeepsRemovedMatchesPending(t *t
 		fixture.tenant, fixture.records[2]).Scan(&claimed),
 		"a record left pending gets its receipt back even after another job acknowledged it")
 	require.Nil(t, claimed)
+
+	setTaxonomyAutomation(t, fixture.classificationJobFixture, true)
+	retry, err := fixture.jobs.PrepareIncomingJob(t.Context(), fixture.tenant)
+	require.NoError(t, err)
+	require.NotNil(t, retry, "incoming automation claims the restored receipt")
+
+	var frozen bool
+	require.NoError(t, fixture.harness.db.QueryRow(t.Context(), `SELECT EXISTS(SELECT 1 FROM taxonomy_classification_inputs
+ WHERE tenant_id=$1 AND job_id=$2 AND feedback_record_id=$3)`, fixture.tenant, retry.ID, fixture.records[2]).Scan(&frozen))
+	require.True(t, frozen)
 }
 
 func TestRefreshRequestAfterACuratedEditReplacesTheRebasedRefresh(t *testing.T) {
@@ -674,6 +684,12 @@ func TestAutomaticJobsSurviveCuratedEdits(t *testing.T) {
  FROM taxonomy_classification_changes WHERE tenant_id=$1 AND feedback_record_id=$2`, fixture.tenant, record).Scan(&claimed),
 				"the pending record keeps its source receipt")
 			require.Nil(t, claimed, "the kept receipt is handed back to incoming automation")
+
+			// Even when the job that left it pending then ended unfinished (a partial publication
+			// followed by a failed peer), its completed input does not block the retry.
+			_, err = fixture.harness.db.Exec(t.Context(), `UPDATE taxonomy_classification_jobs SET state='failed'
+ WHERE tenant_id=$1 AND id=$2`, fixture.tenant, finished.ID)
+			require.NoError(t, err)
 
 			retry, err := fixture.jobs.PrepareIncomingJob(t.Context(), fixture.tenant)
 			require.NoError(t, err)

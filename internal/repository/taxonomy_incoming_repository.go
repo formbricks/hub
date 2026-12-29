@@ -181,6 +181,8 @@ func taxonomyAutomationEnabled(ctx context.Context, transaction tenantWriteTx, t
 	return enabled, nil
 }
 
+// A version an unfinished incoming job failed is not retried here. A completed input whose receipt
+// still exists was handed back on purpose (curation removed its match), so it is retried.
 func freezeIncomingChanges(ctx context.Context, transaction tenantWriteTx, tenantID string, jobID uuid.UUID) (int64, int64, error) {
 	var included, excluded int64
 
@@ -189,7 +191,8 @@ func freezeIncomingChanges(ctx context.Context, transaction tenantWriteTx, tenan
  AND NOT EXISTS(SELECT 1 FROM taxonomy_classification_inputs previous
  JOIN taxonomy_classification_jobs job ON job.id=previous.job_id AND job.tenant_id=previous.tenant_id
  WHERE previous.tenant_id=change.tenant_id AND previous.feedback_record_id=change.feedback_record_id
- AND previous.change_version=change.version AND job.kind='incoming' AND job.state IN ('failed','unsupported','incomplete'))
+ AND previous.change_version=change.version AND previous.state<>'completed'
+ AND job.kind='incoming' AND job.state IN ('failed','unsupported','incomplete'))
  ORDER BY version,feedback_record_id LIMIT $3
  ), sources AS MATERIALIZED (
  SELECT fr.id,fr.tenant_id,selected.version,`+taxonomyEligibleOriginalTextSQL+` IS NOT NULL AS eligible,
