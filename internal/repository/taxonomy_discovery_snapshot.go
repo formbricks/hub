@@ -8,7 +8,9 @@ import (
 	"github.com/formbricks/hub/internal/models"
 )
 
-// One statement observes staged labels and their hash together, including source-erasure markers.
+// readTaxonomyJobVocabulary reads the curated vocabulary and the job's placeable proposals. The
+// proposal hash is read in a separate statement: an erasure committing between the two is caught
+// by the next snapshot check.
 func readTaxonomyJobVocabulary(ctx context.Context, transaction tenantWriteTx, job *models.TaxonomyJob,
 	run *models.TaxonomyRun,
 ) (*models.TaxonomyClassifyRequest, string, error) {
@@ -42,21 +44,15 @@ func readTaxonomyJobVocabulary(ctx context.Context, transaction tenantWriteTx, j
 	}
 
 	var (
-		raw       []byte
 		hash      string
 		discarded bool
 		expected  *string
 	)
 
-	err := transaction.QueryRow(ctx, `WITH candidates AS MATERIALIZED (
- SELECT candidate.id,parent_id,label,discarded,
- EXISTS(SELECT 1 FROM taxonomy_nodes node WHERE node.run_id=$4 AND node.id=candidate.id) AS published
- FROM taxonomy_discovery_candidates candidate
- WHERE job_id=$1 AND tenant_id=$2 ORDER BY candidate.id LIMIT $3
- ) SELECT COALESCE(jsonb_agg(jsonb_build_object('id',id,'parent_id',parent_id,'label',label,'aliases','[]'::jsonb)
- ORDER BY id) FILTER(WHERE NOT published),'[]'::jsonb),COALESCE(bool_or(discarded),FALSE),taxonomy_discovery_tree_hash($1),
- (SELECT discovery_tree_hash FROM taxonomy_classification_jobs WHERE id=$1 AND tenant_id=$2)
- FROM candidates`, job.ID, job.TenantID, models.MaxCuratedTaxonomyTopics+1, run.ID).Scan(&raw, &discarded, &hash, &expected)
+	err := transaction.QueryRow(ctx, `SELECT COALESCE((SELECT bool_or(discarded) FROM taxonomy_discovery_candidates
+ WHERE job_id=$1 AND tenant_id=$2),FALSE),taxonomy_discovery_tree_hash($1),
+ (SELECT discovery_tree_hash FROM taxonomy_classification_jobs WHERE id=$1 AND tenant_id=$2)`,
+		job.ID, job.TenantID).Scan(&discarded, &hash, &expected)
 	if err != nil {
 		return nil, "", fmt.Errorf("read staged taxonomy vocabulary: %w", err)
 	}
@@ -65,13 +61,37 @@ func readTaxonomyJobVocabulary(ctx context.Context, transaction tenantWriteTx, j
 		return nil, "", setClassificationJobTerminal(ctx, transaction, job, "stale", "discovery_source_changed")
 	}
 
-	var additions []models.TaxonomyClassifyTopic
-	if err := json.Unmarshal(raw, &additions); err != nil {
-		return nil, "", fmt.Errorf("decode staged taxonomy vocabulary: %w", err)
+	// Proposals staged before a curation edit are offered only while they can still join the
+	// curated tree; publication applies the same rule, so compute never sees an orphaned parent.
+	placeable, err := readPlaceableDiscoveryCandidates(ctx, transaction, job, run, request.Topics)
+	if err != nil {
+		return nil, "", err
 	}
 
-	if len(request.Topics)+len(additions) > models.MaxCuratedTaxonomyTopics {
-		return nil, "", setClassificationJobTerminal(ctx, transaction, job, "unsupported", "processing_limit")
+	additions := make([]models.TaxonomyClassifyTopic, 0, len(placeable.placed))
+	for _, candidate := range placeable.placed {
+		additions = append(additions, models.TaxonomyClassifyTopic{
+			ID: candidate.id, ParentID: candidate.parentID, Label: candidate.label, Aliases: []string{},
+		})
+	}
+
+	within := true
+	if len(additions) > 0 { // The curated tree alone is bounded by curation, as before proposals.
+		within, err = curatedVocabularyFits(request.Topics, placeable.exclusions, additions)
+		if err != nil {
+			return nil, "", err
+		}
+	}
+
+	if !within {
+		if !isLiveTreeTaxonomyJob(job.Kind) {
+			return nil, "", setClassificationJobTerminal(ctx, transaction, job, "unsupported", "processing_limit")
+		}
+
+		// A curated add may have filled the tree since the proposals were staged. The curator's
+		// tree wins: this batch is offered only the live vocabulary, and publication drops the
+		// proposals unless the tree has room for them again by then.
+		additions = nil
 	}
 
 	if len(additions) > 0 {

@@ -126,13 +126,21 @@ func (r *TaxonomyJobsRepository) CreateRefresh(ctx context.Context, req models.C
 		existing, readErr := scanClassificationJob(transaction.QueryRow(ctx, classificationJobSelect+` WHERE tenant_id=$1 AND kind='refresh'
  AND (state IN ('queued','running') OR (state='incomplete' AND reason='processing_budget'))`, req.TenantID))
 		if readErr == nil {
-			var sameVocabulary bool
-			if err := transaction.QueryRow(ctx, `SELECT tree_hash=taxonomy_classification_tree_hash($3)
- FROM taxonomy_classification_jobs WHERE tenant_id=$1 AND id=$2`, req.TenantID, existing.ID, run.ID).Scan(&sameVocabulary); err != nil {
+			// A running Refresh survives curation by rebasing, but records it classified before an
+			// edit never saw that edit. A new request after any edit since admission replaces it.
+			var (
+				sameVocabulary   bool
+				admittedRevision int64
+			)
+			if err := transaction.QueryRow(ctx, `SELECT tree_hash=taxonomy_classification_tree_hash($3),
+ COALESCE(admitted_tree_revision,tree_revision)
+ FROM taxonomy_classification_jobs WHERE tenant_id=$1 AND id=$2`, req.TenantID, existing.ID, run.ID).
+				Scan(&sameVocabulary, &admittedRevision); err != nil {
 				return fmt.Errorf("compare Refresh vocabulary: %w", err)
 			}
 
 			sameSnapshot := sameVocabulary && existing.TreeID == rootID && existing.TreeRevision == run.CurationRevision &&
+				admittedRevision == run.CurationRevision &&
 				existing.Context.ConfigurationRevision == applied.ConfigurationRevision
 			if sameSnapshot {
 				sameSnapshot, err = reviewTaxonomyJobSnapshot(ctx, transaction, existing, run)

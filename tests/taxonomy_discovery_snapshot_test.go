@@ -60,7 +60,8 @@ func TestTaxonomyDiscoveryRechecksSourceTreeAndAppliedContextAfterHTTP(t *testin
 			status, err := fixture.jobs.GetJob(t.Context(), fixture.tenant, fixture.job.ID)
 			require.NoError(t, err)
 
-			if change == "failed-context-delivery" {
+			if change == "failed-context-delivery" || change == "tree-revision" {
+				// A curator edit advances the revision; discovery rebases instead of going stale.
 				require.False(t, finished)
 				require.Equal(t, "running", status.State)
 				require.Equal(t, "classification", status.Phase)

@@ -31,7 +31,7 @@ func resumeRequest(fixture classificationJobFixture) models.ResumeTaxonomyJobReq
 	}
 }
 
-func TestResumeRejectsChangedSnapshotsAndPreservesLastGoodContextOnFailedSync(t *testing.T) {
+func TestResumeAcceptsCurationRejectsChangedSnapshotsAndPreservesLastGoodContextOnFailedSync(t *testing.T) {
 	for _, change := range []string{"rename", "source", "applied-context", "failed-context-delivery"} {
 		t.Run(change, func(t *testing.T) {
 			fixture := pausedProcessingFixture(t)
@@ -61,6 +61,16 @@ func TestResumeRejectsChangedSnapshotsAndPreservesLastGoodContextOnFailedSync(t 
 			}
 
 			resumed, err := fixture.jobs.ResumeJob(ctx, fixture.job.ID, resumeRequest(fixture))
+			if change == "rename" {
+				// Curation is compatible: the paused job rebases onto the edited tree and resumes.
+				require.NoError(t, err)
+				require.Equal(t, "queued", resumed.State)
+				require.EqualValues(t, 2, resumed.TreeRevision)
+				require.EqualValues(t, 1, resumed.Budget.ResumeCount)
+
+				return
+			}
+
 			if change == "failed-context-delivery" {
 				require.NoError(t, err)
 				require.Equal(t, "queued", resumed.State)

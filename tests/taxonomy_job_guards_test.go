@@ -35,7 +35,7 @@ func completedClassification(input models.TaxonomyClassifyRequest, fixture class
 }
 
 func TestTaxonomyRefreshRejectsChangesDuringCompute(t *testing.T) {
-	for _, change := range []string{"original", "question", "tree", "legacy_rename", "applied_context"} {
+	for _, change := range []string{"original", "question", "legacy_rename", "applied_context"} {
 		t.Run(change, func(t *testing.T) {
 			fixture := newClassificationJobFixture(t, "stale-"+change)
 			client := classificationHTTPClient(t, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -49,10 +49,6 @@ func TestTaxonomyRefreshRejectsChangesDuringCompute(t *testing.T) {
 					column := map[string]string{"original": "value_text", "question": "field_label", "translation": "value_text_translated"}[change]
 					_, err := fixture.harness.db.Exec(request.Context(), "UPDATE feedback_records SET "+column+"='Changed' WHERE tenant_id=$1 AND id=$2",
 						fixture.tenant, fixture.record)
-					assert.NoError(t, err)
-				case "tree":
-					_, err := fixture.harness.db.Exec(request.Context(), `UPDATE taxonomy_runs SET curation_revision=2 WHERE tenant_id=$1 AND id=$2`,
-						fixture.tenant, fixture.tree.runID)
 					assert.NoError(t, err)
 				case "legacy_rename":
 					// Previous replicas do not know the new curation revision column.

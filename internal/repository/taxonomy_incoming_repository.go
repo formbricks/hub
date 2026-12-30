@@ -122,7 +122,7 @@ func (r *TaxonomyJobsRepository) prepareIncomingJob(ctx context.Context, tenantI
 			return fmt.Errorf("create finite incoming job: %w", err)
 		}
 
-		included, excluded, err := freezeIncomingChanges(ctx, transaction, tenantID, id)
+		included, excluded, err := freezeIncomingChanges(ctx, transaction, tenantID, id, run.ID)
 		if err != nil {
 			return err
 		}
@@ -181,7 +181,13 @@ func taxonomyAutomationEnabled(ctx context.Context, transaction tenantWriteTx, t
 	return enabled, nil
 }
 
-func freezeIncomingChanges(ctx context.Context, transaction tenantWriteTx, tenantID string, jobID uuid.UUID) (int64, int64, error) {
+// A version an unfinished incoming job failed is not retried here, unless a publication after that job
+// ended left the record pending and handed its receipt back (curation removed its match). The failed job
+// records its own pending inputs in the transaction that ends it, so those never count as later; a retry
+// that fails again excludes the version once more. A completed input whose receipt still exists was
+// handed back on purpose, so it is retried too.
+func freezeIncomingChanges(ctx context.Context, transaction tenantWriteTx, tenantID string, jobID, runID uuid.UUID,
+) (int64, int64, error) {
 	var included, excluded int64
 
 	err := transaction.QueryRow(ctx, `WITH selected AS MATERIALIZED (
@@ -189,7 +195,11 @@ func freezeIncomingChanges(ctx context.Context, transaction tenantWriteTx, tenan
  AND NOT EXISTS(SELECT 1 FROM taxonomy_classification_inputs previous
  JOIN taxonomy_classification_jobs job ON job.id=previous.job_id AND job.tenant_id=previous.tenant_id
  WHERE previous.tenant_id=change.tenant_id AND previous.feedback_record_id=change.feedback_record_id
- AND previous.change_version=change.version AND job.kind='incoming' AND job.state IN ('failed','unsupported','incomplete'))
+ AND previous.change_version=change.version AND previous.state<>'completed'
+ AND job.kind='incoming' AND job.state IN ('failed','unsupported','incomplete')
+ AND NOT EXISTS(SELECT 1 FROM taxonomy_record_processing processing WHERE processing.run_id=$4
+ AND processing.tenant_id=previous.tenant_id AND processing.feedback_record_id=previous.feedback_record_id
+ AND processing.state='pending' AND processing.updated_at>job.updated_at))
  ORDER BY version,feedback_record_id LIMIT $3
  ), sources AS MATERIALIZED (
  SELECT fr.id,fr.tenant_id,selected.version,`+taxonomyEligibleOriginalTextSQL+` IS NOT NULL AS eligible,
@@ -209,7 +219,7 @@ func freezeIncomingChanges(ctx context.Context, transaction tenantWriteTx, tenan
  excluded_count=(SELECT count(*) FROM claimed)-(SELECT count(*) FROM frozen),cutoff=statement_timestamp()
  WHERE tenant_id=$1 AND id=$2 RETURNING record_count,excluded_count
  ) SELECT record_count,excluded_count FROM saved`,
-		tenantID, jobID, models.TaxonomyClassifyRecordLimit).Scan(&included, &excluded)
+		tenantID, jobID, models.TaxonomyClassifyRecordLimit, runID).Scan(&included, &excluded)
 	if err != nil {
 		return 0, 0, fmt.Errorf("freeze incoming source versions: %w", err)
 	}

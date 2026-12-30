@@ -82,12 +82,18 @@ func TestAutomationCannotAdmitAnotherWindowUntilThePausedSnapshotChanges(t *test
 			require.NoError(t, err)
 			require.Nil(t, repeated)
 			require.Len(t, dispatched, 1)
-			// A new vocabulary makes the frozen work obsolete; automation may admit its new version.
+			// A curator edit is compatible: the paused window is not obsolete.
 			requestTaxonomyJSON(ctx, t, http.MethodPatch, fixture.harness.server.URL+"/v1/taxonomy/topics/"+fixture.tree.topicID.String(),
 				fixture.harness.apiKey, map[string]any{
 					"tenant_id": fixture.tenant, "actor_id": "manager", "expected_revision": 1,
 					"mutation_id": uuid.New(), "label": "Changed vocabulary",
 				}, http.StatusOK, nil)
+			tenants, err = inventory(ctx)
+			require.NoError(t, err)
+			require.NotContains(t, tenants, fixture.tenant, "curation alone must not make paused work obsolete")
+			// A new configuration makes the frozen work obsolete; automation may admit its new version.
+			applyNewTaxonomyConfiguration(t, fixture, 1)
+
 			tenants, err = inventory(ctx)
 			require.NoError(t, err)
 			require.Contains(t, tenants, fixture.tenant)

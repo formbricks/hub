@@ -58,7 +58,7 @@ func pausedClaimedIncoming(t *testing.T) classificationJobFixture {
 	return fixture
 }
 
-func changePausedVocabulary(t *testing.T, fixture classificationJobFixture) {
+func renamePausedVocabulary(t *testing.T, fixture classificationJobFixture) {
 	t.Helper()
 	requestTaxonomyJSON(t.Context(), t, http.MethodPatch, fixture.harness.server.URL+"/v1/taxonomy/topics/"+fixture.tree.topicID.String(),
 		fixture.harness.apiKey, map[string]any{
@@ -67,12 +67,22 @@ func changePausedVocabulary(t *testing.T, fixture classificationJobFixture) {
 		}, http.StatusOK, nil)
 }
 
+// obsoletePausedSnapshot changes the applied configuration, which live-tree work cannot rebase onto.
+func obsoletePausedSnapshot(t *testing.T, fixture classificationJobFixture) {
+	t.Helper()
+	applyNewTaxonomyConfiguration(t, fixture, 1)
+}
+
 func TestObsoletePausedIncomingWithOnlyClaimedReceiptsRemainsReachable(t *testing.T) {
 	fixture := pausedClaimedIncoming(t)
 	tenants, err := fixture.jobs.ListIncomingClassificationTenants(t.Context())
 	require.NoError(t, err)
 	require.NotContains(t, tenants, fixture.tenant, "unchanged work requires explicit Resume")
-	changePausedVocabulary(t, fixture)
+	renamePausedVocabulary(t, fixture)
+	tenants, err = fixture.jobs.ListIncomingClassificationTenants(t.Context())
+	require.NoError(t, err)
+	require.NotContains(t, tenants, fixture.tenant, "a curator edit is compatible: paused work still requires explicit Resume")
+	obsoletePausedSnapshot(t, fixture)
 	tenants, err = fixture.jobs.ListIncomingClassificationTenants(t.Context())
 	require.NoError(t, err)
 	require.Contains(t, tenants, fixture.tenant, "obsolete claimed work must reach the locked review without another arrival")
@@ -142,7 +152,7 @@ func TestPausedDiscoveryErasureRemainsReachableFromWeeklyInventory(t *testing.T)
 
 func TestStaleIncomingReplacementDoesNotInvertSourceReceiptLocks(t *testing.T) {
 	fixture := pausedClaimedIncoming(t)
-	changePausedVocabulary(t, fixture)
+	obsoletePausedSnapshot(t, fixture)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
 	defer cancel()
