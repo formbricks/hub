@@ -1613,7 +1613,8 @@ const locateMetadataOverflowSQL = `
 // locateMetadataOverflow names the record whose metadata holds a number Postgres numeric cannot
 // store, after a batch insert failed on one (22003). The insert reports no row, so the metadata is
 // checked record by record in one statement. This runs only on that error path, outside the failed
-// transaction. Validation already proved every metadata is otherwise valid JSON.
+// transaction. Validation already proved every metadata is otherwise valid JSON; a document that
+// fails hard rather than softly (stack depth on extreme nesting) surfaces as the error it is.
 func (r *FeedbackRecordsRepository) locateMetadataOverflow(ctx context.Context, reqs []models.CreateFeedbackRecordRequest) error {
 	docs := make([]*string, len(reqs))
 	for i := range reqs {

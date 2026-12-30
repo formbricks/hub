@@ -64,8 +64,10 @@ func (e *EmbeddingEnqueuer) EnqueueTx(ctx context.Context, dbTx pgx.Tx, event Ev
 // write.
 func (e *EmbeddingEnqueuer) EnqueueManyTx(ctx context.Context, dbTx pgx.Tx, tenantID string, events []Event) error {
 	owed := make([]owedEmbeddingJob, 0, len(events)*len(e.builders))
+	debug := slog.Default().Enabled(ctx, slog.LevelDebug)
+
 	// owing holds the events that owe at least one job, for the per-record debug lines below.
-	owing := make([]Event, 0, len(events))
+	var owing []Event
 
 	for _, event := range events {
 		owes := false
@@ -77,7 +79,7 @@ func (e *EmbeddingEnqueuer) EnqueueManyTx(ctx context.Context, dbTx pgx.Tx, tena
 			}
 		}
 
-		if owes {
+		if owes && debug {
 			owing = append(owing, event)
 		}
 	}
@@ -88,11 +90,9 @@ func (e *EmbeddingEnqueuer) EnqueueManyTx(ctx context.Context, dbTx pgx.Tx, tena
 
 	// Per-record correlation for the batch line above, as single writes log it on theirs. Only
 	// records that owed a job are named: a bare number or boolean owes none.
-	if slog.Default().Enabled(ctx, slog.LevelDebug) {
-		for _, event := range owing {
-			slog.DebugContext(ctx, "embedding: batch record enqueued",
-				"event_id", event.ID, "feedback_record_id", recordIDFromEventData(event.Data), "tenant_id", tenantID)
-		}
+	for _, event := range owing {
+		slog.DebugContext(ctx, "embedding: batch record enqueued",
+			"event_id", event.ID, "feedback_record_id", recordIDFromEventData(event.Data), "tenant_id", tenantID)
 	}
 
 	return nil

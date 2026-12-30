@@ -23,8 +23,9 @@ type openAPICreateBoundsSpec struct {
 
 // TestOpenAPICreateBoundsMatchModel keeps every length and range bound of a create in step with
 // the published contract, both ways: each min/max/gte/lte in the Go validate tags is the spec's
-// minLength/maxLength/minimum/maximum, and the spec bounds nothing Go leaves open. A batch item
-// copies these tags (TestBatchCreateItemMatchesCreateRequest), so this covers batch create too.
+// minLength/maxLength/minimum/maximum, and the spec bounds nothing Go leaves open. Batch create
+// inherits the result: its Go item carries these tags (TestBatchCreateItemMatchesCreateRequest) and
+// its spec item equals this schema property for property (TestOpenAPIBatchCreateContractMatchesModel).
 func TestOpenAPICreateBoundsMatchModel(t *testing.T) {
 	t.Parallel()
 

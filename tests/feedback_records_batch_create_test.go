@@ -566,17 +566,26 @@ func installVanishingDuplicateTrigger(ctx context.Context, t *testing.T, db *pgx
 			WHEN (NEW.tenant_id = ` + tenant + ` AND NEW.submission_id = 'pause')
 			EXECUTE FUNCTION ` + function + `()`,
 	}
+	// Registered before anything is created, so a failed CREATE still drops what came before it.
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+
+		for _, drop := range []string{
+			`DROP TRIGGER IF EXISTS ` + trigger + ` ON feedback_records`,
+			`DROP FUNCTION IF EXISTS ` + function + `()`,
+			`DROP SEQUENCE IF EXISTS ` + seq,
+		} {
+			if _, err := db.Exec(cleanupCtx, drop); err != nil {
+				t.Errorf("%s: %v (the shared test database keeps it)", drop, err)
+			}
+		}
+	})
+
 	for _, statement := range statements {
 		_, err := db.Exec(ctx, statement)
 		require.NoError(t, err, statement)
 	}
-
-	t.Cleanup(func() {
-		cleanupCtx := context.WithoutCancel(ctx)
-		_, _ = db.Exec(cleanupCtx, `DROP TRIGGER IF EXISTS `+trigger+` ON feedback_records`)
-		_, _ = db.Exec(cleanupCtx, `DROP FUNCTION IF EXISTS `+function+`()`)
-		_, _ = db.Exec(cleanupCtx, `DROP SEQUENCE IF EXISTS `+seq)
-	})
 }
 
 // TestBatchCreateConflictingRowDeletedConcurrently covers a row the insert conflicted with being
