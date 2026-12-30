@@ -173,6 +173,7 @@ func setupTestServerWithEventProviders(
 	protectedMux.HandleFunc("GET /v1/feedback-records/{id}", feedbackRecordsHandler.Get)
 	protectedMux.HandleFunc("PATCH /v1/feedback-records/{id}", feedbackRecordsHandler.Update)
 	protectedMux.HandleFunc("DELETE /v1/feedback-records/{id}", feedbackRecordsHandler.Delete)
+	protectedMux.HandleFunc("POST /v1/feedback-records/batch-create", feedbackRecordsHandler.BatchCreate)
 	protectedMux.HandleFunc("POST /v1/feedback-records/batch-delete", feedbackRecordsHandler.DeleteBatch)
 	protectedMux.HandleFunc("DELETE /v1/feedback-records", feedbackRecordsHandler.DeleteByUser)
 	protectedMux.HandleFunc("DELETE /v1/tenants/{tenant_id}/feedback-records", feedbackRecordsPurgeHandler.Purge)

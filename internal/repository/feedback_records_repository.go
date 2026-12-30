@@ -3,6 +3,7 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -180,6 +181,247 @@ func (r *FeedbackRecordsRepository) Create(
 	}
 
 	return record, nil
+}
+
+// BatchRecordWriteHook runs inside the batch create's transaction after the insert, before the
+// commit, with every record the batch created (never the duplicates). Returning an error rolls the
+// whole batch back. See RecordWriteHook for why derived work is enqueued here.
+type BatchRecordWriteHook func(ctx context.Context, tx pgx.Tx, created []*models.FeedbackRecord) error
+
+// BatchCreateOutcome is the outcome of one requested record: the row this batch inserted, or the
+// row that already held its (tenant_id, submission_id, field_id).
+type BatchCreateOutcome struct {
+	Record  *models.FeedbackRecord
+	Created bool
+}
+
+// batchCreateAttempts bounds how often CreateBatch re-runs its transaction when a conflicting row
+// is deleted between the insert and the lookup of existing rows. That needs a concurrent delete of
+// the exact record within one transaction's lifetime, so a second attempt practically always wins.
+const batchCreateAttempts = 2
+
+// errBatchDuplicateVanished reports that a row the insert conflicted with was gone by the time
+// CreateBatch read it back: deleted concurrently. The transaction is retried.
+var errBatchDuplicateVanished = errors.New("batch create: conflicting feedback record deleted concurrently")
+
+// errBatchForeignTenantRow reports a row of another tenant in the duplicate lookup: a broken
+// tenant scope, never data a caller may see.
+var errBatchForeignTenantRow = errors.New("batch create: duplicate lookup returned another tenant's record")
+
+// batchCreateInsertSQL inserts every record of a batch in one statement. The arrays are parallel,
+// one element per record; the tenant is a scalar because a batch belongs to one tenant. Element
+// types match the target columns: timestamptz arrays, so a time.Time is stored as the same instant
+// Create stores (a timestamp array would drop the offset and reinterpret the wall clock in the
+// session time zone); field_type and metadata are sent as text and cast, since pgx has no codec
+// for an array of a custom enum. A row whose (tenant_id, submission_id, field_id) already exists
+// is skipped, not an error.
+//
+// Rows are inserted in natural-key order, not request order. ON CONFLICT waits on a concurrent
+// transaction's uncommitted row with the same key; two overlapping batches that locked their keys
+// in different orders would wait on each other and deadlock. One global order makes that cycle
+// impossible. CreateBatch maps the RETURNING rows back to request order by key.
+const batchCreateInsertSQL = `
+	INSERT INTO feedback_records (
+		collected_at, source_type, source_id, source_name,
+		field_id, field_label, field_type, field_group_id, field_group_label,
+		value_text, value_number, value_boolean, value_date,
+		metadata, language, user_id, tenant_id, submission_id, value_id
+	)
+	SELECT
+		r.collected_at, r.source_type, r.source_id, r.source_name,
+		r.field_id, r.field_label, r.field_type::field_type_enum, r.field_group_id, r.field_group_label,
+		r.value_text, r.value_number, r.value_boolean, r.value_date,
+		r.metadata::jsonb, r.language, r.user_id, $18::text, r.submission_id, r.value_id
+	FROM unnest(
+		$1::timestamptz[], $2::text[], $3::text[], $4::text[],
+		$5::text[], $6::text[], $7::text[], $8::text[], $9::text[],
+		$10::text[], $11::float8[], $12::bool[], $13::timestamptz[],
+		$14::text[], $15::text[], $16::text[], $17::text[], $19::text[]
+	) AS r(
+		collected_at, source_type, source_id, source_name,
+		field_id, field_label, field_type, field_group_id, field_group_label,
+		value_text, value_number, value_boolean, value_date,
+		metadata, language, user_id, submission_id, value_id
+	)
+	ORDER BY r.submission_id, r.field_id
+	ON CONFLICT (tenant_id, submission_id, field_id) DO NOTHING
+	RETURNING ` + feedbackRecordColumns
+
+// batchCreateExistingSQL reads the rows a batch insert skipped, by their natural key. Written as
+// a join from the keys so the plan is one probe of the (tenant_id, submission_id, field_id) unique
+// index per key, whatever the plan cache decides about a semi-join; the key columns are aliased so
+// they cannot shadow feedbackRecordColumns.
+const batchCreateExistingSQL = `
+	SELECT ` + feedbackRecordColumns + `
+	FROM unnest($2::text[], $3::text[]) AS k(key_submission_id, key_field_id)
+	JOIN feedback_records
+		ON tenant_id = $1 AND submission_id = k.key_submission_id AND field_id = k.key_field_id`
+
+// batchRecordKey is a record's natural key within its tenant.
+type batchRecordKey struct {
+	submissionID string
+	fieldID      string
+}
+
+// CreateBatch inserts every request in one transaction that holds the tenant's shared write lock,
+// skipping each request whose (tenant_id, submission_id, field_id) already exists, and returns one
+// outcome per request in request order. Every request must carry tenantID, and no two requests may
+// share a (submission_id, field_id): the service validates both. hook (optional) runs in the same
+// transaction with the created records, so the jobs it enqueues commit with them or not at all.
+//
+// A tenant under purge fails the whole batch with *huberrors.TenantWriteConflictError and writes
+// nothing.
+func (r *FeedbackRecordsRepository) CreateBatch(
+	ctx context.Context, tenantID string, reqs []models.CreateFeedbackRecordRequest, hook BatchRecordWriteHook,
+) ([]BatchCreateOutcome, error) {
+	args := batchCreateArgs(tenantID, reqs, time.Now())
+
+	var (
+		outcomes []BatchCreateOutcome
+		err      error
+	)
+
+	for range batchCreateAttempts {
+		outcomes, err = r.createBatchOnce(ctx, tenantID, reqs, args, hook)
+		if !errors.Is(err, errBatchDuplicateVanished) {
+			break
+		}
+	}
+
+	if err == nil {
+		return outcomes, nil
+	}
+
+	if errors.Is(err, errBatchDuplicateVanished) {
+		// Retryable, like every concurrent-write refusal: resending the batch unchanged creates the
+		// deleted records afresh. `conflict` would tell clients the request can never succeed.
+		return nil, huberrors.NewTenantWriteConflictError(
+			"feedback records in this batch were deleted concurrently; retry the request")
+	}
+
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == numericOverflowSQLState {
+		return nil, r.locateMetadataOverflow(ctx, reqs)
+	}
+
+	return nil, err
+}
+
+// readSkippedBatchRecords reads, inside the batch's transaction, the existing rows for every
+// request the insert skipped. Under READ COMMITTED this statement sees every row the insert
+// conflicted with, including one committed by a concurrent transaction the insert waited on.
+func readSkippedBatchRecords(
+	ctx context.Context, dbTx tenantWriteTx, tenantID string,
+	reqs []models.CreateFeedbackRecordRequest, created map[batchRecordKey]*models.FeedbackRecord,
+) (map[batchRecordKey]*models.FeedbackRecord, error) {
+	if len(created) == len(reqs) {
+		return map[batchRecordKey]*models.FeedbackRecord{}, nil
+	}
+
+	submissionIDs := make([]string, 0, len(reqs)-len(created))
+	fieldIDs := make([]string, 0, len(reqs)-len(created))
+
+	for i := range reqs {
+		if _, ok := created[batchRecordKey{reqs[i].SubmissionID, reqs[i].FieldID}]; !ok {
+			submissionIDs = append(submissionIDs, reqs[i].SubmissionID)
+			fieldIDs = append(fieldIDs, reqs[i].FieldID)
+		}
+	}
+
+	rows, err := dbTx.Query(ctx, batchCreateExistingSQL, tenantID, submissionIDs, fieldIDs)
+	if err != nil {
+		return nil, fmt.Errorf("read existing feedback records: %w", err)
+	}
+
+	records, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*models.FeedbackRecord, error) {
+		return scanFeedbackRecord(row)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read existing feedback records: %w", err)
+	}
+
+	existing := make(map[batchRecordKey]*models.FeedbackRecord, len(records))
+	for _, record := range records {
+		// The query is scoped to tenantID; a row of another tenant here would answer a duplicate with
+		// someone else's record, so it fails the write rather than being trusted or skipped.
+		if record.TenantID != tenantID {
+			return nil, errBatchForeignTenantRow
+		}
+
+		existing[batchRecordKey{record.SubmissionID, record.FieldID}] = record
+	}
+
+	return existing, nil
+}
+
+// batchCreateArgs builds the parallel arrays batchCreateInsertSQL reads. Every record without a
+// collected_at gets the same now, as a single create would have within the same instant.
+func batchCreateArgs(tenantID string, reqs []models.CreateFeedbackRecordRequest, now time.Time) []any {
+	count := len(reqs)
+	collectedAt := make([]time.Time, count)
+	sourceType := make([]string, count)
+	sourceID := make([]*string, count)
+	sourceName := make([]*string, count)
+	fieldID := make([]string, count)
+	fieldLabel := make([]*string, count)
+	fieldType := make([]string, count)
+	fieldGroupID := make([]*string, count)
+	fieldGroupLabel := make([]*string, count)
+	valueText := make([]*string, count)
+	valueNumber := make([]*float64, count)
+	valueBoolean := make([]*bool, count)
+	valueDate := make([]*time.Time, count)
+	metadata := make([]*string, count)
+	language := make([]*string, count)
+	userID := make([]*string, count)
+	submissionID := make([]string, count)
+	valueID := make([]*string, count)
+
+	for i := range reqs {
+		req := &reqs[i]
+
+		collectedAt[i] = now
+		if req.CollectedAt != nil {
+			collectedAt[i] = *req.CollectedAt
+		}
+
+		sourceType[i] = req.SourceType
+		sourceID[i] = req.SourceID
+		sourceName[i] = req.SourceName
+		fieldID[i] = req.FieldID
+		fieldLabel[i] = req.FieldLabel
+		fieldType[i] = string(req.FieldType)
+		fieldGroupID[i] = req.FieldGroupID
+		fieldGroupLabel[i] = req.FieldGroupLabel
+		valueText[i] = req.ValueText
+		valueNumber[i] = req.ValueNumber
+		valueBoolean[i] = req.ValueBoolean
+		valueDate[i] = req.ValueDate
+		metadata[i] = metadataText(req.Metadata)
+		language[i] = req.Language
+		userID[i] = req.UserID
+		submissionID[i] = req.SubmissionID
+		valueID[i] = req.ValueID
+	}
+
+	return []any{
+		collectedAt, sourceType, sourceID, sourceName,
+		fieldID, fieldLabel, fieldType, fieldGroupID, fieldGroupLabel,
+		valueText, valueNumber, valueBoolean, valueDate,
+		metadata, language, userID, submissionID, tenantID, valueID,
+	}
+}
+
+// metadataText is the text form of a metadata value for the ::jsonb cast; nil (absent) stays NULL,
+// as it does on the single-record insert.
+func metadataText(metadata json.RawMessage) *string {
+	if metadata == nil {
+		return nil
+	}
+
+	text := string(metadata)
+
+	return &text
 }
 
 // mapCreateError translates a failed gated INSERT into the API's error vocabulary.
@@ -1274,6 +1516,98 @@ func (r *FeedbackRecordsRepository) DeleteByUser(
 	}
 
 	return groups, nil
+}
+
+func (r *FeedbackRecordsRepository) createBatchOnce(
+	ctx context.Context, tenantID string, reqs []models.CreateFeedbackRecordRequest, args []any, hook BatchRecordWriteHook,
+) ([]BatchCreateOutcome, error) {
+	var outcomes []BatchCreateOutcome
+
+	err := withTenantWritePoolTx(ctx, r.db, []string{tenantID}, func(dbTx tenantWriteTx) error {
+		rows, err := dbTx.Query(ctx, batchCreateInsertSQL, args...)
+		if err != nil {
+			return fmt.Errorf("batch insert feedback records: %w", err)
+		}
+
+		created, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*models.FeedbackRecord, error) {
+			return scanFeedbackRecord(row)
+		})
+		if err != nil {
+			return fmt.Errorf("batch insert feedback records: %w", err)
+		}
+
+		byKey := make(map[batchRecordKey]*models.FeedbackRecord, len(reqs))
+		for _, record := range created {
+			byKey[batchRecordKey{record.SubmissionID, record.FieldID}] = record
+		}
+
+		existing, err := readSkippedBatchRecords(ctx, dbTx, tenantID, reqs, byKey)
+		if err != nil {
+			return err
+		}
+
+		outcomes = make([]BatchCreateOutcome, len(reqs))
+
+		for i := range reqs {
+			key := batchRecordKey{reqs[i].SubmissionID, reqs[i].FieldID}
+			if record, ok := byKey[key]; ok {
+				outcomes[i] = BatchCreateOutcome{Record: record, Created: true}
+
+				continue
+			}
+
+			record, ok := existing[key]
+			if !ok {
+				return errBatchDuplicateVanished
+			}
+
+			outcomes[i] = BatchCreateOutcome{Record: record}
+		}
+
+		if hook == nil || len(created) == 0 {
+			return nil
+		}
+
+		tx, ok := dbTx.(pgx.Tx)
+		if !ok {
+			return errWriteHookNeedsPgxTx
+		}
+
+		return hook(ctx, tx, created)
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return outcomes, nil
+}
+
+// locateMetadataOverflow names the record whose metadata holds a number Postgres numeric cannot
+// store, after a batch insert failed on one (22003). The insert reports no row, so each record's
+// metadata is cast on its own. This runs only on that error path, outside the failed transaction.
+func (r *FeedbackRecordsRepository) locateMetadataOverflow(ctx context.Context, reqs []models.CreateFeedbackRecordRequest) error {
+	for i := range reqs {
+		text := metadataText(reqs[i].Metadata)
+		if text == nil {
+			continue
+		}
+
+		var ok bool
+
+		err := r.db.QueryRow(ctx, `SELECT $1::jsonb IS NOT NULL`, *text).Scan(&ok)
+		if err == nil {
+			continue
+		}
+
+		if pgErr, isPg := errors.AsType[*pgconn.PgError](err); isPg && pgErr.Code == numericOverflowSQLState {
+			return huberrors.NewValidationError(fmt.Sprintf("records[%d].metadata", i), numericOverflowMessage)
+		}
+
+		// A cancelled request or a lost connection is not the caller's fault; do not answer 400.
+		return fmt.Errorf("locate metadata overflow: %w", err)
+	}
+
+	return huberrors.NewValidationError("records", "a metadata value "+numericOverflowMessage)
 }
 
 // ensureNoResidualUserFeedback returns a retryable tenant write conflict if any

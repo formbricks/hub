@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,11 @@ type mockFeedbackRecordsRepo struct {
 	createHookSet              bool                   // whether Create got a write hook (the explicit-transaction path)
 	previousRecord             *models.FeedbackRecord // pre-update row Update returns; falls back to record when nil
 	createReq                  *models.CreateFeedbackRecordRequest
+	createBatchCalled          bool
+	createBatchTenantID        string
+	createBatchReqs            []models.CreateFeedbackRecordRequest
+	createBatchDuplicates      map[int]*models.FeedbackRecord // request index -> existing row
+	createBatchErr             error
 	deleteByUserGroups         []models.DeletedFeedbackRecordsByTenant
 	deletedID                  uuid.UUID
 	deleteByIDsCalled          bool
@@ -58,6 +64,47 @@ type mockFeedbackRecordsRepo struct {
 	listCursorCalled bool
 	listCursorValue  time.Time
 	listCursorID     uuid.UUID
+}
+
+// CreateBatch creates every request except those listed in createBatchDuplicates, and runs hook
+// with the created rows, as the repository does inside its transaction.
+func (m *mockFeedbackRecordsRepo) CreateBatch(
+	ctx context.Context, tenantID string, reqs []models.CreateFeedbackRecordRequest, hook repository.BatchRecordWriteHook,
+) ([]repository.BatchCreateOutcome, error) {
+	m.createBatchCalled = true
+	m.createBatchTenantID = tenantID
+
+	m.createBatchReqs = append([]models.CreateFeedbackRecordRequest(nil), reqs...)
+
+	if m.createBatchErr != nil {
+		return nil, m.createBatchErr
+	}
+
+	outcomes := make([]repository.BatchCreateOutcome, len(reqs))
+	created := make([]*models.FeedbackRecord, 0, len(reqs))
+
+	for i := range reqs {
+		if existing, ok := m.createBatchDuplicates[i]; ok {
+			outcomes[i] = repository.BatchCreateOutcome{Record: existing}
+
+			continue
+		}
+
+		record := &models.FeedbackRecord{
+			ID: uuid.Must(uuid.NewV7()), TenantID: reqs[i].TenantID, SubmissionID: reqs[i].SubmissionID,
+			FieldID: reqs[i].FieldID, FieldType: reqs[i].FieldType, ValueText: reqs[i].ValueText,
+		}
+		outcomes[i] = repository.BatchCreateOutcome{Record: record, Created: true}
+		created = append(created, record)
+	}
+
+	if hook != nil && len(created) > 0 {
+		if err := hook(ctx, nil, created); err != nil {
+			return nil, err
+		}
+	}
+
+	return outcomes, nil
 }
 
 // Create, Update and SetTranslation run the write hook the way the repository does, with a nil
@@ -1391,5 +1438,167 @@ func TestFeedbackRecordsService_CreateTakesTheTransactionOnlyWhenEmbeddingsAreOw
 			t.Fatalf("%s: hook set = %v, jobs = %d; want the transaction and one job",
 				fieldType, repo.createHookSet, len(inserter.insertCalls))
 		}
+	}
+}
+
+func batchItem(submissionID, fieldID string) models.BatchCreateFeedbackRecordItem {
+	text := "hello"
+
+	return models.BatchCreateFeedbackRecordItem{
+		SourceType: "formbricks", FieldID: fieldID, FieldType: models.FieldTypeText,
+		SubmissionID: submissionID, ValueText: &text,
+	}
+}
+
+func TestFeedbackRecordsService_CreateFeedbackRecordsBatch_ReportsCreatedAndDuplicatesInOrder(t *testing.T) {
+	ctx := context.Background()
+	existing := &models.FeedbackRecord{ID: uuid.Must(uuid.NewV7()), TenantID: "org-123", SubmissionID: "s1", FieldID: "f2"}
+	repo := &mockFeedbackRecordsRepo{createBatchDuplicates: map[int]*models.FeedbackRecord{1: existing}}
+	publisher := &capturePublisher{}
+	svc := NewFeedbackRecordsService(repo, nil, "", publisher, nil, "", 0, "")
+
+	resp, err := svc.CreateFeedbackRecordsBatch(ctx, " org-123 ", []models.BatchCreateFeedbackRecordItem{
+		batchItem("s1", "f1"), batchItem("s1", "f2"), batchItem("s2", "f1"),
+	})
+	if err != nil {
+		t.Fatalf("CreateFeedbackRecordsBatch() error = %v", err)
+	}
+
+	if repo.createBatchTenantID != "org-123" {
+		t.Fatalf("repo tenantID = %q, want org-123", repo.createBatchTenantID)
+	}
+
+	for i, req := range repo.createBatchReqs {
+		if req.TenantID != "org-123" {
+			t.Fatalf("request %d TenantID = %q, want org-123", i, req.TenantID)
+		}
+	}
+
+	if resp.CreatedCount != 2 || resp.DuplicateCount != 1 || len(resp.Results) != 3 {
+		t.Fatalf("counts = (%d created, %d duplicate, %d results), want (2, 1, 3)",
+			resp.CreatedCount, resp.DuplicateCount, len(resp.Results))
+	}
+
+	wantStatuses := []models.BatchCreateStatus{
+		models.BatchCreateStatusCreated, models.BatchCreateStatusDuplicate, models.BatchCreateStatusCreated,
+	}
+	for i, want := range wantStatuses {
+		if resp.Results[i].Status != want {
+			t.Fatalf("results[%d].status = %q, want %q", i, resp.Results[i].Status, want)
+		}
+	}
+
+	if resp.Results[1].Record != existing {
+		t.Fatal("duplicate result must carry the existing record")
+	}
+
+	// One feedback_record.created per created record, none for the duplicate.
+	if publisher.callCount != 2 {
+		t.Fatalf("published %d events, want 2", publisher.callCount)
+	}
+
+	for i, event := range publisher.events {
+		if event.eventType != datatypes.FeedbackRecordCreated {
+			t.Fatalf("event %d type = %s, want feedback_record.created", i, event.eventType)
+		}
+
+		if event.data == any(existing) {
+			t.Fatal("an event was published for the duplicate")
+		}
+	}
+}
+
+func TestFeedbackRecordsService_CreateFeedbackRecordsBatch_RejectsDuplicateKeysWithinBatch(t *testing.T) {
+	repo := &mockFeedbackRecordsRepo{}
+	svc := NewFeedbackRecordsService(repo, nil, "", &capturePublisher{}, nil, "", 0, "")
+
+	_, err := svc.CreateFeedbackRecordsBatch(context.Background(), "org-123", []models.BatchCreateFeedbackRecordItem{
+		batchItem("s1", "f1"), batchItem("s2", "f1"), batchItem("s1", "f1"),
+	})
+
+	validationErr, ok := errors.AsType[*huberrors.ValidationError](err)
+	if !ok {
+		t.Fatalf("error = %v, want a validation error", err)
+	}
+
+	if validationErr.Field != "records[2].field_id" {
+		t.Fatalf("field = %q, want records[2].field_id", validationErr.Field)
+	}
+
+	if repo.createBatchCalled {
+		t.Fatal("repository was called for an invalid batch")
+	}
+}
+
+func TestFeedbackRecordsService_CreateFeedbackRecordsBatch_RejectsBadSizeAndTenant(t *testing.T) {
+	tooMany := make([]models.BatchCreateFeedbackRecordItem, models.MaxBatchCreateFeedbackRecords+1)
+	for i := range tooMany {
+		tooMany[i] = batchItem(fmt.Sprintf("s%d", i), "f")
+	}
+
+	cases := map[string]struct {
+		tenantID string
+		items    []models.BatchCreateFeedbackRecordItem
+	}{
+		"empty":        {tenantID: "org-123"},
+		"too many":     {tenantID: "org-123", items: tooMany},
+		"blank tenant": {tenantID: "  ", items: []models.BatchCreateFeedbackRecordItem{batchItem("s", "f")}},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			repo := &mockFeedbackRecordsRepo{}
+			svc := NewFeedbackRecordsService(repo, nil, "", nil, nil, "", 0, "")
+
+			_, err := svc.CreateFeedbackRecordsBatch(context.Background(), tc.tenantID, tc.items)
+
+			if _, ok := errors.AsType[*huberrors.ValidationError](err); !ok {
+				t.Fatalf("error = %v, want a validation error", err)
+			}
+
+			if repo.createBatchCalled {
+				t.Fatal("repository was called for an invalid batch")
+			}
+		})
+	}
+}
+
+func TestFeedbackRecordsService_CreateFeedbackRecordsBatch_RepoErrorPublishesNothing(t *testing.T) {
+	repo := &mockFeedbackRecordsRepo{createBatchErr: huberrors.NewTenantWriteConflictError("purging")}
+	publisher := &capturePublisher{}
+	svc := NewFeedbackRecordsService(repo, nil, "", publisher, nil, "", 0, "")
+
+	_, err := svc.CreateFeedbackRecordsBatch(context.Background(), "org-123",
+		[]models.BatchCreateFeedbackRecordItem{batchItem("s1", "f1")})
+
+	if _, ok := errors.AsType[*huberrors.TenantWriteConflictError](err); !ok {
+		t.Fatalf("error = %v, want the tenant write conflict", err)
+	}
+
+	if publisher.callCount != 0 {
+		t.Fatalf("published %d events after a failed batch, want 0", publisher.callCount)
+	}
+}
+
+func TestFeedbackRecordsService_CreateFeedbackRecordsBatch_CapsMetadataPerRecord(t *testing.T) {
+	repo := &mockFeedbackRecordsRepo{}
+	svc := NewFeedbackRecordsService(repo, nil, "", nil, nil, "", 0, "")
+
+	atLimit := batchItem("s1", "f1")
+	atLimit.Metadata = []byte(`{"a":"` + strings.Repeat("x", models.MaxBatchCreateMetadataBytes-8) + `"}`)
+	overLimit := batchItem("s1", "f2")
+	overLimit.Metadata = []byte(`{"a":"` + strings.Repeat("x", models.MaxBatchCreateMetadataBytes-7) + `"}`)
+
+	if _, err := svc.CreateFeedbackRecordsBatch(context.Background(), "org-123",
+		[]models.BatchCreateFeedbackRecordItem{atLimit}); err != nil {
+		t.Fatalf("metadata at the limit rejected: %v", err)
+	}
+
+	_, err := svc.CreateFeedbackRecordsBatch(context.Background(), "org-123",
+		[]models.BatchCreateFeedbackRecordItem{atLimit, overLimit})
+
+	validationErr, ok := errors.AsType[*huberrors.ValidationError](err)
+	if !ok || validationErr.Field != "records[1].metadata" {
+		t.Fatalf("error = %v, want a validation error on records[1].metadata", err)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,8 +22,11 @@ import (
 
 // mockFeedbackRecordsService mocks FeedbackRecordsService for handler tests.
 type mockFeedbackRecordsService struct {
-	countFunc        func(ctx context.Context, filters *models.ListFeedbackRecordsFilters) (int, error)
-	createFunc       func(ctx context.Context, req *models.CreateFeedbackRecordRequest) (*models.FeedbackRecord, error)
+	countFunc       func(ctx context.Context, filters *models.ListFeedbackRecordsFilters) (int, error)
+	createFunc      func(ctx context.Context, req *models.CreateFeedbackRecordRequest) (*models.FeedbackRecord, error)
+	createBatchFunc func(
+		ctx context.Context, tenantID string, items []models.BatchCreateFeedbackRecordItem,
+	) (*models.BatchCreateFeedbackRecordsResponse, error)
 	deleteByIDsFunc  func(ctx context.Context, tenantID string, ids []uuid.UUID) ([]uuid.UUID, error)
 	deleteByUserFunc func(ctx context.Context, filters *models.DeleteFeedbackRecordsByUserFilters) (int, error)
 	getFunc          func(ctx context.Context, id uuid.UUID) (*models.FeedbackRecord, error)
@@ -37,6 +41,16 @@ func (m *mockFeedbackRecordsService) CreateFeedbackRecord(
 	}
 
 	return nil, nil
+}
+
+func (m *mockFeedbackRecordsService) CreateFeedbackRecordsBatch(
+	ctx context.Context, tenantID string, items []models.BatchCreateFeedbackRecordItem,
+) (*models.BatchCreateFeedbackRecordsResponse, error) {
+	if m.createBatchFunc != nil {
+		return m.createBatchFunc(ctx, tenantID, items)
+	}
+
+	return &models.BatchCreateFeedbackRecordsResponse{}, nil
 }
 
 func (m *mockFeedbackRecordsService) GetFeedbackRecord(ctx context.Context, id uuid.UUID) (*models.FeedbackRecord, error) {
@@ -1064,4 +1078,163 @@ func assertRejectsValueNumber(t *testing.T, rec *httptest.ResponseRecorder) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &problem))
 	require.Len(t, problem.InvalidParams, 1)
 	assert.Equal(t, "value_number", problem.InvalidParams[0].Name)
+}
+
+func TestFeedbackRecordsHandler_BatchCreate(t *testing.T) {
+	batchCreateRequest := func(body string) *http.Request {
+		return httptest.NewRequestWithContext(
+			context.Background(), http.MethodPost, "http://test/v1/feedback-records/batch-create", strings.NewReader(body))
+	}
+
+	record := func(field string) map[string]any {
+		return map[string]any{
+			"source_type": "survey", "field_id": field, "field_type": "text",
+			"value_text": "hi", "submission_id": "sub-1",
+		}
+	}
+
+	problemParams := func(t *testing.T, rec *httptest.ResponseRecorder) []string {
+		t.Helper()
+
+		var problem struct {
+			InvalidParams []struct {
+				Name string `json:"name"`
+			} `json:"invalid_params"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &problem))
+
+		names := make([]string, len(problem.InvalidParams))
+		for i, param := range problem.InvalidParams {
+			names[i] = param.Name
+		}
+
+		return names
+	}
+
+	t.Run("success returns 200 with the service response", func(t *testing.T) {
+		created := &models.FeedbackRecord{
+			ID: uuid.Must(uuid.NewV7()), TenantID: "org-123", FieldID: "q1", FieldType: models.FieldTypeText,
+		}
+		mock := &mockFeedbackRecordsService{
+			createBatchFunc: func(
+				_ context.Context, tenantID string, items []models.BatchCreateFeedbackRecordItem,
+			) (*models.BatchCreateFeedbackRecordsResponse, error) {
+				assert.Equal(t, "org-123", tenantID)
+				require.Len(t, items, 2)
+				assert.Equal(t, "q1", items[0].FieldID)
+				assert.Equal(t, "q2", items[1].FieldID)
+
+				return &models.BatchCreateFeedbackRecordsResponse{
+					Results: []models.BatchCreateFeedbackRecordResult{
+						{Status: models.BatchCreateStatusCreated, Record: created},
+						{Status: models.BatchCreateStatusDuplicate, Record: created},
+					},
+					CreatedCount: 1, DuplicateCount: 1,
+				}, nil
+			},
+		}
+
+		body, err := json.Marshal(map[string]any{"tenant_id": "org-123", "records": []any{record("q1"), record("q2")}})
+		require.NoError(t, err)
+
+		rec := httptest.NewRecorder()
+		NewFeedbackRecordsHandler(mock).BatchCreate(rec, batchCreateRequest(string(body)))
+
+		require.Equal(t, http.StatusOK, rec.Code)
+
+		var resp models.BatchCreateFeedbackRecordsResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Equal(t, 1, resp.CreatedCount)
+		assert.Equal(t, 1, resp.DuplicateCount)
+		assert.Equal(t, models.BatchCreateStatusDuplicate, resp.Results[1].Status)
+	})
+
+	t.Run("tenant_id on an item is rejected as unknown", func(t *testing.T) {
+		item := record("q1")
+		item["tenant_id"] = "other-tenant"
+
+		body, err := json.Marshal(map[string]any{"tenant_id": "org-123", "records": []any{item}})
+		require.NoError(t, err)
+
+		rec := httptest.NewRecorder()
+		NewFeedbackRecordsHandler(&mockFeedbackRecordsService{}).BatchCreate(rec, batchCreateRequest(string(body)))
+
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.Contains(t, rec.Body.String(), "tenant_id")
+	})
+
+	t.Run("an invalid item is named by its index", func(t *testing.T) {
+		bad := record("q2")
+		bad["value_number"] = 1e16
+
+		body, err := json.Marshal(map[string]any{"tenant_id": "org-123", "records": []any{record("q1"), bad}})
+		require.NoError(t, err)
+
+		rec := httptest.NewRecorder()
+		NewFeedbackRecordsHandler(&mockFeedbackRecordsService{}).BatchCreate(rec, batchCreateRequest(string(body)))
+
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.Contains(t, problemParams(t, rec), "records[1].value_number")
+	})
+
+	t.Run("an invalid field_type is named by its index", func(t *testing.T) {
+		bad := record("q2")
+		bad["field_type"] = "textt"
+
+		body, err := json.Marshal(map[string]any{"tenant_id": "org-123", "records": []any{record("q1"), bad}})
+		require.NoError(t, err)
+
+		rec := httptest.NewRecorder()
+		NewFeedbackRecordsHandler(&mockFeedbackRecordsService{}).BatchCreate(rec, batchCreateRequest(string(body)))
+
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.Equal(t, []string{"records[1].field_type"}, problemParams(t, rec))
+	})
+
+	t.Run("empty and oversized record lists are rejected", func(t *testing.T) {
+		tooMany := make([]any, models.MaxBatchCreateFeedbackRecords+1)
+		for i := range tooMany {
+			tooMany[i] = record(fmt.Sprintf("q%d", i))
+		}
+
+		for _, records := range [][]any{{}, tooMany} {
+			body, err := json.Marshal(map[string]any{"tenant_id": "org-123", "records": records})
+			require.NoError(t, err)
+
+			rec := httptest.NewRecorder()
+			NewFeedbackRecordsHandler(&mockFeedbackRecordsService{}).BatchCreate(rec, batchCreateRequest(string(body)))
+
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			assert.Contains(t, problemParams(t, rec), "records")
+		}
+	})
+
+	t.Run("body over the batch limit returns 413", func(t *testing.T) {
+		body := `{"tenant_id":"org-123","records":[{"value_text":"` + strings.Repeat("a", maxBatchCreateBodyBytes) + `"}]}`
+
+		rec := httptest.NewRecorder()
+		NewFeedbackRecordsHandler(&mockFeedbackRecordsService{}).BatchCreate(rec, batchCreateRequest(body))
+
+		require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+	})
+
+	t.Run("tenant write conflict returns 409 with Retry-After", func(t *testing.T) {
+		mock := &mockFeedbackRecordsService{
+			createBatchFunc: func(
+				context.Context, string, []models.BatchCreateFeedbackRecordItem,
+			) (*models.BatchCreateFeedbackRecordsResponse, error) {
+				return nil, huberrors.NewTenantWriteConflictError("tenant purge in progress")
+			},
+		}
+
+		body, err := json.Marshal(map[string]any{"tenant_id": "org-123", "records": []any{record("q1")}})
+		require.NoError(t, err)
+
+		rec := httptest.NewRecorder()
+		NewFeedbackRecordsHandler(mock).BatchCreate(rec, batchCreateRequest(string(body)))
+
+		require.Equal(t, http.StatusConflict, rec.Code)
+		assert.Equal(t, "5", rec.Header().Get("Retry-After"))
+		assert.Contains(t, rec.Body.String(), `"tenant_write_conflict"`)
+	})
 }

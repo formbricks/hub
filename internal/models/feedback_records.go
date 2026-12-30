@@ -665,6 +665,96 @@ type BatchDeleteFeedbackRecordsResponse struct {
 	Message       string      `json:"message"`
 }
 
+// MaxBatchCreateFeedbackRecords is the maximum number of records accepted by one batch create.
+const MaxBatchCreateFeedbackRecords = 100
+
+// MaxBatchCreateMetadataBytes caps one batch record's metadata. metadata is the only field without
+// a length bound of its own; on a single create the 512 KiB body limit bounds it, so a batch record
+// gets the same ceiling instead of inheriting the whole 4 MiB batch body.
+const MaxBatchCreateMetadataBytes = 512 << 10
+
+// BatchCreateFeedbackRecordItem is one record of a batch create: the single-create body without
+// tenant_id, which the batch carries once for every record. Its fields and validation tags must
+// match CreateFeedbackRecordRequest exactly (a reflection test enforces it), so every field is
+// validated as on a single create. Size is bounded per record by MaxBatchCreateMetadataBytes, the
+// single create's body limit applied to the one field it alone bounds.
+type BatchCreateFeedbackRecordItem struct {
+	CollectedAt     *time.Time      `json:"collected_at,omitempty"`
+	SourceType      string          `json:"source_type"                 validate:"required,no_null_bytes,min=1,max=255"`
+	SourceID        *string         `json:"source_id,omitempty"         validate:"omitempty,no_null_bytes,max=255"`
+	SourceName      *string         `json:"source_name,omitempty"       validate:"omitempty,no_null_bytes,max=255"`
+	FieldID         string          `json:"field_id"                    validate:"required,no_null_bytes,min=1,max=255"`
+	FieldLabel      *string         `json:"field_label,omitempty"       validate:"omitempty,no_null_bytes,max=2048"`
+	FieldType       FieldType       `json:"field_type"                  validate:"required,field_type"`
+	FieldGroupID    *string         `json:"field_group_id,omitempty"    validate:"omitempty,no_null_bytes,max=255"`
+	FieldGroupLabel *string         `json:"field_group_label,omitempty" validate:"omitempty,no_null_bytes,max=2048"`
+	ValueText       *string         `json:"value_text,omitempty"        validate:"omitempty,no_null_bytes,max=30000"`
+	ValueID         *string         `json:"value_id,omitempty"          validate:"omitnil,no_null_bytes,min=1,max=255"`
+	ValueNumber     *float64        `json:"value_number,omitempty"      validate:"omitempty,gte=-1e15,lte=1e15"`
+	ValueBoolean    *bool           `json:"value_boolean,omitempty"`
+	ValueDate       *time.Time      `json:"value_date,omitempty"`
+	Metadata        json.RawMessage `json:"metadata,omitempty"          validate:"omitempty,storable_json"`
+	Language        *string         `json:"language,omitempty"          validate:"omitempty,no_null_bytes,max=10"`
+	UserID          *string         `json:"user_id,omitempty"           validate:"omitnil,no_null_bytes,min=1,max=255"`
+	SubmissionID    string          `json:"submission_id"               validate:"required,no_null_bytes,min=1,max=255"`
+}
+
+// CreateRequest returns the single-create request this item stands for within tenantID.
+func (i *BatchCreateFeedbackRecordItem) CreateRequest(tenantID string) CreateFeedbackRecordRequest {
+	return CreateFeedbackRecordRequest{
+		CollectedAt:     i.CollectedAt,
+		SourceType:      i.SourceType,
+		SourceID:        i.SourceID,
+		SourceName:      i.SourceName,
+		FieldID:         i.FieldID,
+		FieldLabel:      i.FieldLabel,
+		FieldType:       i.FieldType,
+		FieldGroupID:    i.FieldGroupID,
+		FieldGroupLabel: i.FieldGroupLabel,
+		ValueText:       i.ValueText,
+		ValueID:         i.ValueID,
+		ValueNumber:     i.ValueNumber,
+		ValueBoolean:    i.ValueBoolean,
+		ValueDate:       i.ValueDate,
+		Metadata:        i.Metadata,
+		Language:        i.Language,
+		UserID:          i.UserID,
+		TenantID:        tenantID,
+		SubmissionID:    i.SubmissionID,
+	}
+}
+
+// BatchCreateFeedbackRecordsRequest represents the request to create up to
+// MaxBatchCreateFeedbackRecords feedback records for one tenant in one transaction.
+type BatchCreateFeedbackRecordsRequest struct {
+	TenantID string                          `json:"tenant_id" validate:"required,no_null_bytes,no_replacement_char,max=255"`
+	Records  []BatchCreateFeedbackRecordItem `json:"records"   validate:"required,min=1,max=100,dive"`
+}
+
+// BatchCreateStatus is the outcome of one record in a batch create.
+type BatchCreateStatus string
+
+const (
+	// BatchCreateStatusCreated means the record was inserted by this request.
+	BatchCreateStatusCreated BatchCreateStatus = "created"
+	// BatchCreateStatusDuplicate means a record with the same tenant_id, submission_id and field_id
+	// already existed; nothing was written for it and the existing record is returned.
+	BatchCreateStatusDuplicate BatchCreateStatus = "duplicate"
+)
+
+// BatchCreateFeedbackRecordResult is the outcome of one requested record, in request order.
+type BatchCreateFeedbackRecordResult struct {
+	Status BatchCreateStatus `json:"status"`
+	Record *FeedbackRecord   `json:"record"`
+}
+
+// BatchCreateFeedbackRecordsResponse represents the response for a batch create.
+type BatchCreateFeedbackRecordsResponse struct {
+	Results        []BatchCreateFeedbackRecordResult `json:"results"`
+	CreatedCount   int                               `json:"created_count"`
+	DuplicateCount int                               `json:"duplicate_count"`
+}
+
 // CountFeedbackRecordsResponse represents the response for counting feedback records.
 type CountFeedbackRecordsResponse struct {
 	Count int64 `json:"count"`
