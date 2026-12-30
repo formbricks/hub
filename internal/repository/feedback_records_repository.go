@@ -204,6 +204,9 @@ const batchCreateAttempts = 2
 // CreateBatch read it back: deleted concurrently. The transaction is retried.
 var errBatchDuplicateVanished = errors.New("batch create: conflicting feedback record deleted concurrently")
 
+// errBatchMixedTenants reports a batch request whose tenant is not the batch's.
+var errBatchMixedTenants = errors.New("batch create: request tenant differs from the batch tenant")
+
 // errBatchForeignTenantRow reports a row of another tenant in the duplicate lookup: a broken
 // tenant scope, never data a caller may see.
 var errBatchForeignTenantRow = errors.New("batch create: duplicate lookup returned another tenant's record")
@@ -274,6 +277,14 @@ type batchRecordKey struct {
 func (r *FeedbackRecordsRepository) CreateBatch(
 	ctx context.Context, tenantID string, reqs []models.CreateFeedbackRecordRequest, hook BatchRecordWriteHook,
 ) ([]BatchCreateOutcome, error) {
+	// The insert writes the batch's tenant, not each request's: a request of another tenant would be
+	// written into this one, so it is a caller bug that fails before anything runs.
+	for i := range reqs {
+		if reqs[i].TenantID != tenantID {
+			return nil, fmt.Errorf("%w: request %d", errBatchMixedTenants, i)
+		}
+	}
+
 	args := batchCreateArgs(tenantID, reqs, time.Now())
 
 	var (
@@ -340,10 +351,17 @@ func readSkippedBatchRecords(
 		return nil, fmt.Errorf("read existing feedback records: %w", err)
 	}
 
+	return indexExistingBatchRecords(tenantID, records)
+}
+
+// indexExistingBatchRecords keys the rows read for a batch's skipped requests by natural key. The
+// query is scoped to tenantID; a row of another tenant here would answer a duplicate with someone
+// else's record, so it fails the write rather than being trusted or skipped.
+func indexExistingBatchRecords(
+	tenantID string, records []*models.FeedbackRecord,
+) (map[batchRecordKey]*models.FeedbackRecord, error) {
 	existing := make(map[batchRecordKey]*models.FeedbackRecord, len(records))
 	for _, record := range records {
-		// The query is scoped to tenantID; a row of another tenant here would answer a duplicate with
-		// someone else's record, so it fails the write rather than being trusted or skipped.
 		if record.TenantID != tenantID {
 			return nil, errBatchForeignTenantRow
 		}
@@ -1582,32 +1600,39 @@ func (r *FeedbackRecordsRepository) createBatchOnce(
 	return outcomes, nil
 }
 
+// locateMetadataOverflowSQL returns the zero-based index of the first metadata Postgres cannot
+// store as jsonb. pg_input_is_valid (PostgreSQL 16+, Hub's floor) reports the overflow as false
+// instead of raising it, so every record is checked in one statement.
+const locateMetadataOverflowSQL = `
+	SELECT m.ordinality - 1
+	FROM unnest($1::text[]) WITH ORDINALITY AS m(doc, ordinality)
+	WHERE m.doc IS NOT NULL AND NOT pg_input_is_valid(m.doc, 'jsonb')
+	ORDER BY m.ordinality
+	LIMIT 1`
+
 // locateMetadataOverflow names the record whose metadata holds a number Postgres numeric cannot
-// store, after a batch insert failed on one (22003). The insert reports no row, so each record's
-// metadata is cast on its own. This runs only on that error path, outside the failed transaction.
+// store, after a batch insert failed on one (22003). The insert reports no row, so the metadata is
+// checked record by record in one statement. This runs only on that error path, outside the failed
+// transaction. Validation already proved every metadata is otherwise valid JSON.
 func (r *FeedbackRecordsRepository) locateMetadataOverflow(ctx context.Context, reqs []models.CreateFeedbackRecordRequest) error {
+	docs := make([]*string, len(reqs))
 	for i := range reqs {
-		text := metadataText(reqs[i].Metadata)
-		if text == nil {
-			continue
-		}
+		docs[i] = metadataText(reqs[i].Metadata)
+	}
 
-		var ok bool
+	var index int
 
-		err := r.db.QueryRow(ctx, `SELECT $1::jsonb IS NOT NULL`, *text).Scan(&ok)
-		if err == nil {
-			continue
-		}
+	err := r.db.QueryRow(ctx, locateMetadataOverflowSQL, docs).Scan(&index)
 
-		if pgErr, isPg := errors.AsType[*pgconn.PgError](err); isPg && pgErr.Code == numericOverflowSQLState {
-			return huberrors.NewValidationError(fmt.Sprintf("records[%d].metadata", i), numericOverflowMessage)
-		}
-
+	switch {
+	case err == nil:
+		return huberrors.NewValidationError(fmt.Sprintf("records[%d].metadata", index), numericOverflowMessage)
+	case errors.Is(err, pgx.ErrNoRows):
+		return huberrors.NewValidationError("records", "a metadata value "+numericOverflowMessage)
+	default:
 		// A cancelled request or a lost connection is not the caller's fault; do not answer 400.
 		return fmt.Errorf("locate metadata overflow: %w", err)
 	}
-
-	return huberrors.NewValidationError("records", "a metadata value "+numericOverflowMessage)
 }
 
 // ensureNoResidualUserFeedback returns a retryable tenant write conflict if any

@@ -9,11 +9,15 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -307,6 +311,14 @@ func TestBatchCreateFeedbackRecords(t *testing.T) {
 				},
 				wantParam: "records[1].metadata",
 			},
+			"metadata outside the numeric range after valid and absent metadata": {
+				records: []map[string]any{
+					batchRecord("s2", "q1", nil),
+					batchRecord("s2", "q2", map[string]any{"metadata": map[string]any{"n": 1.5}}),
+					batchRecord("s2", "q3", map[string]any{"metadata": json.RawMessage(`{"a":[1,{"n":-1e1000000}]}`)}),
+				},
+				wantParam: "records[2].metadata",
+			},
 		}
 
 		for name, tc := range cases {
@@ -522,5 +534,96 @@ func TestBatchCreateEmbeddingJobsCommitWithTheBatch(t *testing.T) {
 		assert.Zero(t, env.recordsWithSubmission(t, submissionID), "no record of a failed batch may commit")
 		assert.Zero(t, env.modelJobs(t), "jobs inserted in the failed batch's transaction must not survive it")
 		assert.Empty(t, publisher.events, "nothing is published for a batch that did not commit")
+	})
+}
+
+// installVanishingDuplicateTrigger makes a conflicting row vanish between a batch's insert and its
+// lookup of existing rows, deterministically. When tenantID's record "pause"/"q" is inserted, an
+// AFTER ROW trigger (which runs after the statement's conflict checks) deletes the tenant's record
+// "dup"/"q" inside the batch's own transaction, so the lookup that follows no longer sees the row
+// the insert skipped. The deletion rolls back with the transaction, so "dup" is back for a retry.
+// deletions bounds how many attempts lose the row; a sequence counts them because nextval is not
+// rolled back. Everything is scoped to tenantID and dropped on cleanup.
+func installVanishingDuplicateTrigger(ctx context.Context, t *testing.T, db *pgxpool.Pool, tenantID string, deletions int) {
+	t.Helper()
+
+	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")
+	function := pgx.Identifier{"batch_vanish_fn_" + suffix}.Sanitize()
+	trigger := pgx.Identifier{"batch_vanish_trg_" + suffix}.Sanitize()
+	seq := pgx.Identifier{"batch_vanish_seq_" + suffix}.Sanitize()
+	tenant := "'" + strings.ReplaceAll(tenantID, "'", "''") + "'"
+
+	statements := []string{
+		`CREATE SEQUENCE ` + seq,
+		`CREATE FUNCTION ` + function + `() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF nextval('` + strings.Trim(seq, `"`) + `') <= ` + strconv.Itoa(deletions) + ` THEN
+				DELETE FROM feedback_records WHERE tenant_id = ` + tenant + ` AND submission_id = 'dup' AND field_id = 'q';
+			END IF;
+			RETURN NULL;
+		END $$`,
+		`CREATE TRIGGER ` + trigger + ` AFTER INSERT ON feedback_records FOR EACH ROW
+			WHEN (NEW.tenant_id = ` + tenant + ` AND NEW.submission_id = 'pause')
+			EXECUTE FUNCTION ` + function + `()`,
+	}
+	for _, statement := range statements {
+		_, err := db.Exec(ctx, statement)
+		require.NoError(t, err, statement)
+	}
+
+	t.Cleanup(func() {
+		cleanupCtx := context.WithoutCancel(ctx)
+		_, _ = db.Exec(cleanupCtx, `DROP TRIGGER IF EXISTS `+trigger+` ON feedback_records`)
+		_, _ = db.Exec(cleanupCtx, `DROP FUNCTION IF EXISTS `+function+`()`)
+		_, _ = db.Exec(cleanupCtx, `DROP SEQUENCE IF EXISTS `+seq)
+	})
+}
+
+// TestBatchCreateConflictingRowDeletedConcurrently covers a row the insert conflicted with being
+// deleted before the batch reads it back: the transaction is retried once, and a second loss is a
+// retryable tenant_write_conflict that writes nothing, never a response missing a record.
+func TestBatchCreateConflictingRowDeletedConcurrently(t *testing.T) {
+	server, cleanup := setupTestServer(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	db := newTenantLockDB(ctx, t)
+	client := &http.Client{}
+
+	t.Run("one lost lookup retries and reports the row that is there", func(t *testing.T) {
+		tenantID := "batch-create-vanish-" + uuid.NewString()
+		seeded := batchCreateOK(ctx, t, client, server.URL, tenantID, batchRecord("dup", "q", nil))
+		installVanishingDuplicateTrigger(ctx, t, db, tenantID, 1)
+
+		resp := batchCreateOK(ctx, t, client, server.URL, tenantID,
+			batchRecord("pause", "q", nil), batchRecord("dup", "q", nil))
+
+		require.Len(t, resp.Results, 2)
+		assert.Equal(t, "created", resp.Results[0].Status)
+		assert.Equal(t, "duplicate", resp.Results[1].Status)
+		assert.Equal(t, seeded.Results[0].Record.ID, resp.Results[1].Record.ID,
+			"the retry answers with the row that exists, not a gap")
+		assert.Equal(t, 1, countRows(ctx, t, db,
+			`SELECT count(*) FROM feedback_records WHERE tenant_id = $1 AND submission_id = 'pause'`, tenantID),
+			"the abandoned first attempt left no row behind")
+	})
+
+	t.Run("a second lost lookup is a retryable conflict that writes nothing", func(t *testing.T) {
+		tenantID := "batch-create-vanish-" + uuid.NewString()
+		seeded := batchCreateOK(ctx, t, client, server.URL, tenantID, batchRecord("dup", "q", nil))
+		installVanishingDuplicateTrigger(ctx, t, db, tenantID, 2)
+
+		resp := doBatchCreateRaw(ctx, t, client, server.URL, tenantID,
+			batchRecord("pause", "q", nil), batchRecord("dup", "q", nil))
+		defer func() { _ = resp.Body.Close() }()
+
+		requireTenantWriteConflict(t, resp.StatusCode, readBody(t, resp))
+		assert.Equal(t, "5", resp.Header.Get("Retry-After"))
+		assert.Equal(t, 1, countTenantRecords(ctx, t, client, server.URL, tenantID), "only the seeded row remains")
+
+		var id uuid.UUID
+		require.NoError(t, db.QueryRow(ctx,
+			`SELECT id FROM feedback_records WHERE tenant_id = $1 AND submission_id = 'dup'`, tenantID).Scan(&id))
+		assert.Equal(t, seeded.Results[0].Record.ID, id)
 	})
 }

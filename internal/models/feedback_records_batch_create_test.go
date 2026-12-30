@@ -41,8 +41,12 @@ func TestBatchCreateItemMatchesCreateRequest(t *testing.T) {
 			t.Fatalf("BatchCreateFeedbackRecordItem is missing %s", want.Name)
 		}
 
-		if got.Type != want.Type || got.Tag != want.Tag {
-			t.Fatalf("%s drifted: item %s `%s`, create %s `%s`", want.Name, got.Type, got.Tag, want.Type, want.Tag)
+		// Compare the tag values, not the raw tags: tag alignment padding differs between structs.
+		for _, key := range []string{"json", "validate"} {
+			if got.Type != want.Type || got.Tag.Get(key) != want.Tag.Get(key) {
+				t.Fatalf("%s drifted: item %s %s:%q, create %s %s:%q",
+					want.Name, got.Type, key, got.Tag.Get(key), want.Type, key, want.Tag.Get(key))
+			}
 		}
 
 		delete(itemFields, want.Name)

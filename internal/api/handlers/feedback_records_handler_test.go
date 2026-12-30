@@ -306,6 +306,27 @@ func TestFeedbackRecordsHandler_Create(t *testing.T) {
 		handler.Create(rec, req)
 
 		assert.Equal(t, http.StatusConflict, rec.Code)
+		assert.Empty(t, rec.Header().Get("Retry-After"), "a duplicate never succeeds on retry, so no Retry-After")
+	})
+
+	t.Run("tenant write conflict returns 409 with Retry-After", func(t *testing.T) {
+		mock := &mockFeedbackRecordsService{
+			createFunc: func(_ context.Context, _ *models.CreateFeedbackRecordRequest) (*models.FeedbackRecord, error) {
+				return nil, huberrors.NewTenantWriteConflictError("tenant data purge in progress")
+			},
+		}
+		handler := NewFeedbackRecordsHandler(mock)
+
+		req := httptest.NewRequestWithContext(
+			context.Background(), http.MethodPost, "http://test/v1/feedback-records", feedbackRecordCreateBody(t, "org-123"),
+		)
+		rec := httptest.NewRecorder()
+
+		handler.Create(rec, req)
+
+		assert.Equal(t, http.StatusConflict, rec.Code)
+		assert.Contains(t, rec.Body.String(), "tenant_write_conflict")
+		assert.Equal(t, "5", rec.Header().Get("Retry-After"))
 	})
 }
 
@@ -1160,7 +1181,7 @@ func TestFeedbackRecordsHandler_BatchCreate(t *testing.T) {
 		NewFeedbackRecordsHandler(&mockFeedbackRecordsService{}).BatchCreate(rec, batchCreateRequest(string(body)))
 
 		require.Equal(t, http.StatusBadRequest, rec.Code)
-		assert.Contains(t, rec.Body.String(), "tenant_id")
+		assert.Equal(t, []string{"records[0].tenant_id"}, problemParams(t, rec))
 	})
 
 	t.Run("an invalid item is named by its index", func(t *testing.T) {
