@@ -3,9 +3,12 @@ package response
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 
+	"github.com/formbricks/hub/internal/huberrors"
 	"github.com/formbricks/hub/internal/observability"
 )
 
@@ -95,6 +98,22 @@ func writeProblem(w http.ResponseWriter, r *http.Request, problem ProblemDetails
 
 	if err := json.NewEncoder(w).Encode(problem); err != nil {
 		slog.ErrorContext(ctx, "Failed to encode problem response", "error", err)
+	}
+}
+
+// tenantWriteConflictRetryAfterSeconds is the Retry-After sent with a tenant_write_conflict on the
+// create endpoints. A purge deletes in short committed batches, so a few seconds is enough for a
+// retry to find the lock free between batches or after the purge, without clients hammering a
+// tenant being purged.
+const tenantWriteConflictRetryAfterSeconds = 5
+
+// SetTenantWriteConflictRetryAfter sets Retry-After (RFC 9110 §10.2.3) when err is a tenant write
+// conflict, so ingestion clients know when to resend instead of guessing. Call it before writing
+// the error response. Only the create endpoints send it: they are the ones automated ingestion
+// retries, and their OpenAPI responses document the header.
+func SetTenantWriteConflictRetryAfter(w http.ResponseWriter, err error) {
+	if _, ok := errors.AsType[*huberrors.TenantWriteConflictError](err); ok {
+		w.Header().Set("Retry-After", strconv.Itoa(tenantWriteConflictRetryAfterSeconds))
 	}
 }
 

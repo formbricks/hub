@@ -361,8 +361,15 @@ func invalidFieldTypeParam(err error) (InvalidParam, bool) {
 		return InvalidParam{}, false
 	}
 
+	// Inside a request body the decoder positions the error, so a field_type in a batch item is named
+	// by its item (records[3].field_type); a query parameter or a bare value has no position.
+	name := "field_type"
+	if semanticErr, ok := errors.AsType[*json.SemanticError](err); ok && semanticErr.JSONPointer != "" {
+		name = jsonPointerName(semanticErr.JSONPointer)
+	}
+
 	return InvalidParam{
-		Name: "field_type",
+		Name: name,
 		Reason: fmt.Sprintf(
 			"has invalid value %q; must be one of: %s",
 			truncateRunes(invalidFieldType.Value, maxReportedValueRunes),
