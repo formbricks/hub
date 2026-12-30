@@ -49,7 +49,9 @@ func publishClassificationAssignments(ctx context.Context, transaction tenantWri
 
 	// A match whose topic was removed while the job ran (or a proposal dropped for the curator's
 	// tree) needs another classification; it cannot become a successful result. Merged topics
-	// resolve to their target above, so only matches with no live topic count here.
+	// resolve to their target above, so only matches with no live topic count here. A result
+	// another job completed for the same answer after this job saved its input is newer: an older
+	// job (a resumed Refresh, say) does not turn it back to pending.
 	if _, err := transaction.Exec(ctx, `INSERT INTO taxonomy_record_processing
  (run_id,tenant_id,feedback_record_id,source_hash,state,reason)
  SELECT $3::uuid,input.tenant_id,input.feedback_record_id,input.source_hash,
@@ -60,7 +62,11 @@ func publishClassificationAssignments(ctx context.Context, transaction tenantWri
  THEN 'pending' ELSE 'completed' END,NULL
  FROM taxonomy_classification_inputs input WHERE input.tenant_id=$1 AND input.job_id=$2 AND input.state='completed'
  ON CONFLICT(run_id,feedback_record_id) DO UPDATE SET source_hash=EXCLUDED.source_hash,state=EXCLUDED.state,
- reason=NULL,updated_at=NOW()`,
+ reason=NULL,updated_at=NOW()
+ WHERE NOT (taxonomy_record_processing.state='completed' AND EXCLUDED.state='pending'
+ AND taxonomy_record_processing.source_hash=EXCLUDED.source_hash
+ AND taxonomy_record_processing.updated_at>(SELECT input.updated_at FROM taxonomy_classification_inputs input
+ WHERE input.tenant_id=$1 AND input.job_id=$2 AND input.feedback_record_id=EXCLUDED.feedback_record_id))`,
 		job.TenantID, job.ID, run.ID); err != nil {
 		return fmt.Errorf("publish completed classification state: %w", err)
 	}

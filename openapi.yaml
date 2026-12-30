@@ -6353,7 +6353,7 @@ components:
                 matched_tree_revision:
                     type: [integer, 'null']
                     format: int64
-                    description: Curation revision of the vocabulary the match was computed against. When a Refresh, weekly or incoming job rebased onto curated edits, a batch offered only the curated tree reports the revision it used, not the one the job finished on, and a match on a topic merged meanwhile keeps that revision under its merge target's ID. A batch that also offered the job's own proposals reports the revision at which they were published.
+                    description: Curation revision of the vocabulary the match was computed against. When a Refresh, weekly or incoming job rebased onto curated edits, a batch offered only the curated tree reports the revision it used, not the one the job finished on, and a match on a topic merged meanwhile keeps that revision under its merge target's ID. A batch that also offered the job's own proposals reports the job's final revision.
                 graph_id:
                     type: [string, 'null']
                 context_revision:

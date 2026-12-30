@@ -911,3 +911,181 @@ func TestInitialGenerationStaysStrictOnARevisionBump(t *testing.T) {
 	require.NotNil(t, finished.Reason)
 	require.Equal(t, "snapshot_changed", *finished.Reason)
 }
+
+// failIncomingJob runs an incoming job against a provider that rejects it permanently, which ends the
+// job unsupported without a retry.
+func failIncomingJob(t *testing.T, fixture classificationJobFixture, jobID uuid.UUID) {
+	t.Helper()
+
+	reason := "provider_authentication"
+	client := classificationHTTPClient(t, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		var input models.TaxonomyClassifyRequest
+		if !assert.NoError(t, json.NewDecoder(request.Body).Decode(&input)) {
+			return
+		}
+
+		output := models.TaxonomyClassifyResponse{
+			TenantID: input.TenantID, JobID: input.JobID, TreeID: input.TreeID, TreeRevision: input.TreeRevision,
+			Context: models.TaxonomyClassifyAppliedContext{GraphID: input.Context.GraphID, Revision: input.Context.Revision},
+			Records: []models.TaxonomyClassifyRecordResult{},
+		}
+		for _, record := range input.Records {
+			output.Records = append(output.Records, models.TaxonomyClassifyRecordResult{
+				ID: record.ID, SourceHash: record.SourceHash, Status: models.TaxonomyClassifyUnsupported,
+				Reason: &reason, Assignments: []models.TaxonomyClassifyAssignment{},
+				Provider: "synthetic-provider", Model: "synthetic-model", Usage: map[string]int64{},
+			})
+		}
+
+		assert.NoError(t, json.NewEncoder(writer).Encode(output))
+	}))
+
+	finished, err := newTaxonomyTestJobs(fixture.jobs, client).ProcessBatch(t.Context(), fixture.tenant, jobID)
+	require.NoError(t, err)
+	require.True(t, finished)
+
+	job, err := fixture.jobs.GetJob(t.Context(), fixture.tenant, jobID)
+	require.NoError(t, err)
+	require.Equal(t, "unsupported", job.State)
+}
+
+// admitRemovingRefresh admits a Refresh that matches every record to the leaf topic, which the curator
+// removes while the Refresh classifies, so each record it classifies is left pending.
+func admitRemovingRefresh(t *testing.T, live classificationJobFixture) (curationRefreshFixture, *service.TaxonomyClient) {
+	t.Helper()
+
+	job, err := live.jobs.CreateRefresh(t.Context(), models.CreateTaxonomyRefreshRequest{
+		TenantID: live.tenant, ActorID: "manager", ExpectedRevision: 1, MutationID: uuid.New(), TreeID: live.tree.rootID,
+	})
+	require.NoError(t, err)
+
+	live.job = job
+	fixture := curationRefreshFixture{classificationJobFixture: live}
+	compute := liveCurationCompute{
+		assign: func(uuid.UUID) []uuid.UUID { return []uuid.UUID{fixture.tree.leafID} },
+		duringClassification: func(ctx context.Context) {
+			fixture.curate(ctx, t, http.MethodDelete, "/v1/taxonomy/topics/"+fixture.tree.leafID.String(), 1,
+				nil, http.StatusOK)
+		},
+	}
+	client, _ := compute.client(t, fixture.tenant)
+
+	return fixture, client
+}
+
+func TestIncomingRetriesAHandedBackRecordItFailedEarlier(t *testing.T) {
+	live := newLiveClassificationFixture(t, "incoming-retry-after-failure")
+	setTaxonomyAutomation(t, live, true)
+	record := insertIncomingRecord(t, live)
+
+	failed, err := live.jobs.PrepareIncomingJob(t.Context(), live.tenant)
+	require.NoError(t, err)
+	require.NotNil(t, failed)
+	failIncomingJob(t, live, failed.ID)
+
+	again, err := live.jobs.PrepareIncomingJob(t.Context(), live.tenant)
+	require.NoError(t, err)
+	require.Nil(t, again, "a version an unfinished incoming job failed is not retried on its own")
+
+	fixture, client := admitRemovingRefresh(t, live)
+	refresh := fixture.runToCompletion(t, client)
+	require.Equal(t, "completed", refresh.State)
+	require.Equal(t, "pending", fixture.processingState(t, record))
+
+	retry, err := live.jobs.PrepareIncomingJob(t.Context(), live.tenant)
+	require.NoError(t, err)
+	require.NotNil(t, retry, "a Refresh that handed the record back lifts the earlier failure")
+	require.Equal(t, int64(1), retry.RecordCount)
+
+	failIncomingJob(t, live, retry.ID)
+
+	loop, err := live.jobs.PrepareIncomingJob(t.Context(), live.tenant)
+	require.NoError(t, err)
+	require.Nil(t, loop, "a retry that fails again is not retried forever")
+}
+
+func TestRefreshLeavesAReceiptAnotherOpenJobClaims(t *testing.T) {
+	live := newLiveClassificationFixture(t, "refresh-foreign-claim")
+	setTaxonomyAutomation(t, live, true)
+	record := insertIncomingRecord(t, live)
+
+	incoming, err := live.jobs.PrepareIncomingJob(t.Context(), live.tenant)
+	require.NoError(t, err)
+	require.NotNil(t, incoming, "an open incoming job claims the record's receipt")
+
+	fixture, client := admitRemovingRefresh(t, live)
+	refresh := fixture.runToCompletion(t, client)
+	require.Equal(t, "completed", refresh.State)
+	require.Equal(t, "pending", fixture.processingState(t, record))
+
+	var claimed *uuid.UUID
+	require.NoError(t, fixture.harness.db.QueryRow(t.Context(), `SELECT claimed_job_id
+ FROM taxonomy_classification_changes WHERE tenant_id=$1 AND feedback_record_id=$2`, fixture.tenant, record).Scan(&claimed),
+		"a pending record does not acknowledge a receipt another open job holds")
+	require.NotNil(t, claimed)
+	require.Equal(t, incoming.ID, *claimed, "the open incoming job keeps its claim")
+}
+
+func TestAnOlderJobDoesNotReopenARecordANewerJobCompleted(t *testing.T) {
+	// More than one classification batch, so the curator can act between them.
+	fixture := newCurationRefreshFixtureWithRecords(t, "refresh-keeps-newer-completion", 40)
+	compute := liveCurationCompute{assign: func(uuid.UUID) []uuid.UUID { return []uuid.UUID{fixture.tree.leafID} }}
+	client, _ := compute.client(t, fixture.tenant)
+	worker := newTaxonomyTestJobs(fixture.jobs, client)
+
+	var newer, untouched uuid.UUID
+
+	for range 12 {
+		finished, err := worker.ProcessBatch(t.Context(), fixture.tenant, fixture.job.ID)
+		require.NoError(t, err)
+
+		if finished {
+			break
+		}
+
+		if newer != uuid.Nil {
+			continue
+		}
+
+		var classified []uuid.UUID
+
+		rows, err := fixture.harness.db.Query(t.Context(), `SELECT feedback_record_id FROM taxonomy_classification_inputs
+ WHERE tenant_id=$1 AND job_id=$2 AND state='completed' ORDER BY feedback_record_id LIMIT 2`, fixture.tenant, fixture.job.ID)
+		require.NoError(t, err)
+
+		for rows.Next() {
+			var id uuid.UUID
+			require.NoError(t, rows.Scan(&id))
+			classified = append(classified, id)
+		}
+
+		require.NoError(t, rows.Err())
+
+		if len(classified) < 2 {
+			continue
+		}
+
+		// The Refresh matched both to the leaf; the curator removes it before the Refresh publishes.
+		newer, untouched = classified[0], classified[1]
+
+		fixture.curate(t.Context(), t, http.MethodDelete, "/v1/taxonomy/topics/"+fixture.tree.leafID.String(), 1,
+			nil, http.StatusOK)
+
+		// Another job classifies one of them against the curated tree and publishes first.
+		_, err = fixture.harness.db.Exec(t.Context(), `INSERT INTO taxonomy_record_processing
+ (run_id,tenant_id,feedback_record_id,source_hash,state)
+ SELECT $3,tenant_id,feedback_record_id,source_hash,'completed' FROM taxonomy_classification_inputs
+ WHERE tenant_id=$1 AND job_id=$2 AND feedback_record_id=$4`, fixture.tenant, fixture.job.ID, fixture.tree.runID, newer)
+		require.NoError(t, err)
+	}
+
+	require.NotEqual(t, uuid.Nil, newer, "the Refresh classified records before it published")
+
+	job, err := fixture.jobs.GetJob(t.Context(), fixture.tenant, fixture.job.ID)
+	require.NoError(t, err)
+	require.Equal(t, "completed", job.State)
+	require.Equal(t, "completed", fixture.processingState(t, newer),
+		"a newer completed result for the same answer is not reopened by an older job")
+	require.Equal(t, "pending", fixture.processingState(t, untouched),
+		"without a newer result, a match on a removed topic still leaves the record pending")
+}
