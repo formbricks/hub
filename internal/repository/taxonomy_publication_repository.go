@@ -51,18 +51,20 @@ func publishClassificationAssignments(ctx context.Context, transaction tenantWri
 	// tree) needs another classification; it cannot become a successful result. Merged topics
 	// resolve to their target above, so only matches with no live topic count here. A result
 	// another job completed for the same answer after this job saved its input is newer: an older
-	// job (a resumed Refresh, say) does not turn it back to pending.
+	// job (a resumed Refresh, say) does not turn it back to pending. The row is stamped when it is
+	// written, after the dataset lock, so it orders after any job that ended before this publication;
+	// incoming admission compares that time with a failed incoming job's end.
 	if _, err := transaction.Exec(ctx, `INSERT INTO taxonomy_record_processing
- (run_id,tenant_id,feedback_record_id,source_hash,state,reason)
+ (run_id,tenant_id,feedback_record_id,source_hash,state,reason,updated_at)
  SELECT $3::uuid,input.tenant_id,input.feedback_record_id,input.source_hash,
  CASE WHEN EXISTS(SELECT 1 FROM jsonb_array_elements(input.result->'assignments') assignment
  LEFT JOIN taxonomy_topic_redirects redirect ON redirect.run_id=$3 AND redirect.source_topic_id=(assignment->>'topic_id')::uuid
  WHERE NOT EXISTS(SELECT 1 FROM taxonomy_nodes node WHERE node.run_id=$3
  AND node.id=COALESCE(redirect.target_topic_id,(assignment->>'topic_id')::uuid) AND node.removed_at IS NULL))
- THEN 'pending' ELSE 'completed' END,NULL
+ THEN 'pending' ELSE 'completed' END,NULL,clock_timestamp()
  FROM taxonomy_classification_inputs input WHERE input.tenant_id=$1 AND input.job_id=$2 AND input.state='completed'
  ON CONFLICT(run_id,feedback_record_id) DO UPDATE SET source_hash=EXCLUDED.source_hash,state=EXCLUDED.state,
- reason=NULL,updated_at=NOW()
+ reason=NULL,updated_at=EXCLUDED.updated_at
  WHERE NOT (taxonomy_record_processing.state='completed' AND EXCLUDED.state='pending'
  AND taxonomy_record_processing.source_hash=EXCLUDED.source_hash
  AND taxonomy_record_processing.updated_at>(SELECT input.updated_at FROM taxonomy_classification_inputs input

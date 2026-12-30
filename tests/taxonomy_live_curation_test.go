@@ -1004,6 +1004,36 @@ func TestIncomingRetriesAHandedBackRecordItFailedEarlier(t *testing.T) {
 	require.Nil(t, loop, "a retry that fails again is not retried forever")
 }
 
+func TestIncomingDoesNotLoopOnAHandedBackRecordWhoseRetryEndsWithoutAResult(t *testing.T) {
+	live := newLiveClassificationFixture(t, "incoming-retry-no-result")
+	setTaxonomyAutomation(t, live, true)
+	record := insertIncomingRecord(t, live)
+
+	fixture, client := admitRemovingRefresh(t, live)
+	require.Equal(t, "completed", fixture.runToCompletion(t, client).State)
+	require.Equal(t, "pending", fixture.processingState(t, record))
+
+	retry, err := live.jobs.PrepareIncomingJob(t.Context(), live.tenant)
+	require.NoError(t, err)
+	require.NotNil(t, retry)
+
+	// The retry ends through a path that records no per-record result, so the hand-back's pending
+	// row is still the newest one. Only the job's end time tells the two apart.
+	_, err = live.harness.db.Exec(t.Context(), `WITH ended AS (
+ UPDATE taxonomy_classification_jobs SET state='unsupported',reason='provider_authentication',updated_at=clock_timestamp()
+ WHERE tenant_id=$1 AND id=$2 RETURNING id
+ ), inputs AS (
+ UPDATE taxonomy_classification_inputs SET state='unsupported' WHERE tenant_id=$1 AND job_id IN (SELECT id FROM ended)
+ ) UPDATE taxonomy_classification_changes SET claimed_job_id=NULL WHERE tenant_id=$1 AND claimed_job_id=$2`,
+		live.tenant, retry.ID)
+	require.NoError(t, err)
+	require.Equal(t, "pending", fixture.processingState(t, record))
+
+	loop, err := live.jobs.PrepareIncomingJob(t.Context(), live.tenant)
+	require.NoError(t, err)
+	require.Nil(t, loop, "a hand-back older than the failed retry does not lift its exclusion again")
+}
+
 func TestRefreshLeavesAReceiptAnotherOpenJobClaims(t *testing.T) {
 	live := newLiveClassificationFixture(t, "refresh-foreign-claim")
 	setTaxonomyAutomation(t, live, true)
