@@ -401,11 +401,21 @@ func TestBatchCreateConcurrentOverlappingBatches(t *testing.T) {
 		createdByKey := map[string]int{}
 		idByKey := map[string]uuid.UUID{}
 
-		for _, resp := range responses {
+		for worker, resp := range responses {
 			require.Len(t, resp.Results, keys)
 
-			for _, result := range resp.Results {
+			for position, result := range resp.Results {
+				// Rows are inserted in key order, so results must be mapped back to this worker's
+				// request order, reversed or not.
+				requested := position
+				if worker%2 == 1 {
+					requested = keys - 1 - position
+				}
+
 				key := result.Record.FieldID
+				assert.Equal(t, records[requested]["field_id"], key,
+					"round %d worker %d: result %d must answer request item %d", round, worker, position, position)
+
 				if result.Status == "created" {
 					createdByKey[key]++
 				}
@@ -516,9 +526,18 @@ func TestBatchCreateEmbeddingJobsCommitWithTheBatch(t *testing.T) {
 			require.True(t, ok)
 			assert.Equal(t, resp.Results[i+1].Record.ID, record.ID, "events follow request order")
 
-			for _, job := range env.jobs(t, record.ID) {
+			// Each created record owes exactly one job per configured model; a total of four could
+			// otherwise hide one record's jobs queued twice and another's not at all.
+			jobs := env.jobs(t, record.ID)
+
+			jobModels := make([]string, len(jobs))
+			for j, job := range jobs {
+				jobModels[j] = job.model
 				assert.Equal(t, event.ID.String(), job.eventID, "job must correlate with its record's event")
 			}
+
+			assert.ElementsMatch(t, []string{env.rawModel, env.taxModel}, jobModels,
+				"record %s owes one job per model", record.FieldID)
 		}
 	})
 

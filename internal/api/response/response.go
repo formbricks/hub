@@ -67,10 +67,19 @@ func RespondInvalidParams(w http.ResponseWriter, r *http.Request, params ...Inva
 	writeProblem(w, r, problem, nil)
 }
 
+// MaxInvalidParams is the most invalid_params entries a problem carries, as ErrorModel publishes
+// (maxItems). A batch request can fail validation in more places than that; the first entries are
+// enough for a client to fix and resend, and the response stays within its schema.
+const MaxInvalidParams = 100
+
 // writeProblem populates instance + request_id from the request, logs the
 // problem exactly once, and encodes it as application/problem+json.
 func writeProblem(w http.ResponseWriter, r *http.Request, problem ProblemDetails, cause error, extraLogAttrs ...any) {
 	ctx := r.Context()
+
+	if len(problem.InvalidParams) > MaxInvalidParams {
+		problem.InvalidParams = problem.InvalidParams[:MaxInvalidParams]
+	}
 
 	if problem.Instance == "" {
 		problem.Instance = r.URL.Path

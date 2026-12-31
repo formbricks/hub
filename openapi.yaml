@@ -5435,7 +5435,7 @@ components:
                 invalid_params:
                     type: array
                     maxItems: 100
-                    description: Field-level validation failures (RFC 9457 "invalid_params" extension). Present on validation errors.
+                    description: Field-level validation failures (RFC 9457 "invalid_params" extension). Present on validation errors. A request that fails in more than 100 places lists the first 100.
                     items:
                         $ref: '#/components/schemas/InvalidParam'
                 request_id:

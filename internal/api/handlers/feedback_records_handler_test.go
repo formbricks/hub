@@ -1184,6 +1184,26 @@ func TestFeedbackRecordsHandler_BatchCreate(t *testing.T) {
 		assert.Equal(t, []string{"records[0].tenant_id"}, problemParams(t, rec))
 	})
 
+	t.Run("a batch failing in more places than ErrorModel allows lists the first 100", func(t *testing.T) {
+		// 26 empty records fail four required fields each: 104 failures against maxItems 100.
+		empty := make([]any, 26)
+		for i := range empty {
+			empty[i] = map[string]any{}
+		}
+
+		body, err := json.Marshal(map[string]any{"tenant_id": "org-123", "records": empty})
+		require.NoError(t, err)
+
+		rec := httptest.NewRecorder()
+		NewFeedbackRecordsHandler(&mockFeedbackRecordsService{}).BatchCreate(rec, batchCreateRequest(string(body)))
+
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+
+		params := problemParams(t, rec)
+		assert.Len(t, params, response.MaxInvalidParams)
+		assert.Equal(t, "records[0].source_type", params[0], "the first failures are kept, in order")
+	})
+
 	t.Run("an invalid item is named by its index", func(t *testing.T) {
 		bad := record("q2")
 		bad["value_number"] = 1e16
