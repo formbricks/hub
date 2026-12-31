@@ -414,7 +414,7 @@ func TestBatchCreateConcurrentOverlappingBatches(t *testing.T) {
 
 				key := result.Record.FieldID
 				assert.Equal(t, records[requested]["field_id"], key,
-					"round %d worker %d: result %d must answer request item %d", round, worker, position, position)
+					"round %d worker %d: result %d must answer request item %d", round, worker, position, requested)
 
 				if result.Status == "created" {
 					createdByKey[key]++

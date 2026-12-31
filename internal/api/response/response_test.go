@@ -585,6 +585,23 @@ func TestRespondInvalidParams(t *testing.T) {
 	assert.Equal(t, "tenant_id", problem.InvalidParams[1].Name)
 }
 
+// TestWriteProblemCapsInvalidParams keeps every problem within ErrorModel's maxItems: whatever
+// endpoint builds more entries, the first MaxInvalidParams are sent, in order.
+func TestWriteProblemCapsInvalidParams(t *testing.T) {
+	params := make([]InvalidParam, MaxInvalidParams+50)
+	for i := range params {
+		params[i] = InvalidParam{Name: fmt.Sprintf("records[%d].field_id", i), Reason: "is required"}
+	}
+
+	rec := httptest.NewRecorder()
+	RespondInvalidParams(rec, newReq(t, http.MethodPost, "/v1/x"), params...)
+
+	problem := decodeProblem(t, rec)
+	require.Len(t, problem.InvalidParams, MaxInvalidParams)
+	assert.Equal(t, "records[0].field_id", problem.InvalidParams[0].Name)
+	assert.Equal(t, fmt.Sprintf("records[%d].field_id", MaxInvalidParams-1), problem.InvalidParams[MaxInvalidParams-1].Name)
+}
+
 func TestRespondErrorInvalidCursorIsValidationParam(t *testing.T) {
 	rec := httptest.NewRecorder()
 	RespondError(rec, newReq(t, http.MethodGet, "/v1/x"), cursor.ErrInvalidCursor)
