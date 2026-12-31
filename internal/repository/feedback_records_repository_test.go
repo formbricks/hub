@@ -463,3 +463,48 @@ func TestBuildFilterConditions_PlaceholdersMatchArgs(t *testing.T) {
 		}
 	}
 }
+
+func TestIndexExistingBatchRecords(t *testing.T) {
+	own := &models.FeedbackRecord{TenantID: "tenant-a", SubmissionID: "s1", FieldID: "q1"}
+
+	t.Run("keys the tenant's rows by natural key", func(t *testing.T) {
+		existing, err := indexExistingBatchRecords("tenant-a", []*models.FeedbackRecord{own})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		if got := existing[batchRecordKey{"s1", "q1"}]; got != own {
+			t.Fatalf("existing[s1/q1] = %v, want the tenant's row", got)
+		}
+	})
+
+	t.Run("refuses a row of another tenant", func(t *testing.T) {
+		foreign := &models.FeedbackRecord{TenantID: "tenant-b", SubmissionID: "s2", FieldID: "q1"}
+
+		existing, err := indexExistingBatchRecords("tenant-a", []*models.FeedbackRecord{own, foreign})
+		if !errors.Is(err, errBatchForeignTenantRow) {
+			t.Fatalf("err = %v, want errBatchForeignTenantRow", err)
+		}
+
+		if existing != nil {
+			t.Fatalf("existing = %v, want nil", existing)
+		}
+	})
+}
+
+func TestCreateBatchRefusesRequestOfAnotherTenant(t *testing.T) {
+	repo := &FeedbackRecordsRepository{}
+	reqs := []models.CreateFeedbackRecordRequest{
+		{TenantID: "tenant-a", SubmissionID: "s1", FieldID: "q1"},
+		{TenantID: "tenant-b", SubmissionID: "s1", FieldID: "q2"},
+	}
+
+	outcomes, err := repo.CreateBatch(context.Background(), "tenant-a", reqs, nil)
+	if !errors.Is(err, errBatchMixedTenants) {
+		t.Fatalf("err = %v, want errBatchMixedTenants", err)
+	}
+
+	if outcomes != nil {
+		t.Fatalf("outcomes = %v, want nil", outcomes)
+	}
+}

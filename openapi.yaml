@@ -458,7 +458,10 @@ paths:
                     description: |
                         Conflict. Either a duplicate tenant_id/submission_id/field_id (code `conflict`, terminal),
                         or a tenant data purge is in progress for this tenant (code `tenant_write_conflict`,
-                        retryable – retry after the purge completes).
+                        retryable – retry after the purge completes; `Retry-After` says when to try again).
+                    headers:
+                        Retry-After:
+                            $ref: '#/components/headers/TenantWriteConflictRetryAfter'
                     content:
                         application/problem+json:
                             schema:
@@ -527,6 +530,146 @@ paths:
                         tenant data purge is in progress for a tenant holding records for this user, or the user's
                         records changed mid-deletion (drift guard). No records were deleted. The conflict is
                         transient; retry the request.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                default:
+                    description: Error
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+    /v1/feedback-records/batch-create:
+        post:
+            tags:
+                - Feedback Records
+            summary: Create feedback records in bulk
+            description: |
+                Creates up to 100 feedback records for one `tenant_id` in one transaction. Each record follows the
+                same rules as `POST /v1/feedback-records`; `tenant_id` is set once for the whole batch.
+
+                Validation is all-or-nothing. If any record is invalid, or two records share a `submission_id`
+                and `field_id`, the request answers 400 and nothing is written; `invalid_params` names the
+                offending record, e.g. `records[3].value_number`.
+
+                A record whose `tenant_id`, `submission_id` and `field_id` already exist is not an error: its
+                result has status `duplicate` and carries the existing record, unchanged, so the caller can
+                decide whether to update it. Every other record is created. Results come back in request order,
+                so retrying a batch after a timeout is safe: records the first attempt created come back as
+                `duplicate`.
+
+                Each created record is enriched and announced exactly like a single create: its embedding jobs
+                are queued in the same transaction, and one `feedback_record.created` webhook event per record is
+                queued for publication after the commit (best-effort, as for a single create). Duplicates queue
+                nothing.
+
+                If a tenant data purge is in progress for `tenant_id`, nothing is written and the request answers
+                409 with code `tenant_write_conflict`; retry unchanged after `Retry-After` seconds.
+            operationId: batch-create-feedback-records
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/BatchCreateFeedbackRecordsInputBody'
+                        examples:
+                            submission:
+                                summary: Two answers of one submission
+                                value:
+                                    tenant_id: "org-123"
+                                    records:
+                                        - source_type: "survey"
+                                          field_id: "nps"
+                                          field_type: "nps"
+                                          field_label: "How likely are you to recommend us?"
+                                          value_number: 9
+                                          submission_id: "550e8400-e29b-41d4-a716-446655440000"
+                                        - source_type: "survey"
+                                          field_id: "q2"
+                                          field_type: "text"
+                                          field_label: "What can we improve?"
+                                          value_text: "Faster exports."
+                                          submission_id: "550e8400-e29b-41d4-a716-446655440000"
+            responses:
+                "200":
+                    description: >-
+                        Batch processed. Every record was either created or already existed; `results` has one entry
+                        per requested record, in request order.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/BatchCreateFeedbackRecordsOutputBody'
+                            examples:
+                                mixed:
+                                    summary: One record created, one already present
+                                    value:
+                                        created_count: 1
+                                        duplicate_count: 1
+                                        results:
+                                            - status: "created"
+                                              record:
+                                                  id: "018e1234-5678-9abc-def0-123456789abc"
+                                                  collected_at: "2024-01-15T10:30:00Z"
+                                                  created_at: "2024-01-15T10:30:00Z"
+                                                  updated_at: "2024-01-15T10:30:00Z"
+                                                  source_type: "survey"
+                                                  field_id: "nps"
+                                                  field_type: "nps"
+                                                  field_label: "How likely are you to recommend us?"
+                                                  value_number: 9
+                                                  tenant_id: "org-123"
+                                                  submission_id: "550e8400-e29b-41d4-a716-446655440000"
+                                            - status: "duplicate"
+                                              record:
+                                                  id: "018e1234-5678-9abc-def0-123456789abd"
+                                                  collected_at: "2024-01-14T08:00:00Z"
+                                                  created_at: "2024-01-14T08:00:00Z"
+                                                  updated_at: "2024-01-14T08:00:00Z"
+                                                  source_type: "survey"
+                                                  field_id: "q2"
+                                                  field_type: "text"
+                                                  field_label: "What can we improve?"
+                                                  value_text: "Faster exports."
+                                                  tenant_id: "org-123"
+                                                  submission_id: "550e8400-e29b-41d4-a716-446655440000"
+                "400":
+                    description: >-
+                        Bad Request (malformed JSON, unknown member, an invalid record, two records with the same
+                        `submission_id` and `field_id`, missing or empty `records`, more than 100 records, or invalid
+                        `tenant_id`). Nothing was written.
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                            examples:
+                                validation_error:
+                                    summary: Validation error in one record
+                                    value:
+                                        type: "https://hub.formbricks.com/problems/validation"
+                                        title: "Validation Error"
+                                        status: 400
+                                        code: "validation"
+                                        detail: "One or more request parameters are invalid"
+                                        instance: "/v1/feedback-records/batch-create"
+                                        request_id: "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
+                                        invalid_params:
+                                            - name: "records[1].value_number"
+                                              reason: "must be less than or equal to 1e15"
+                "409":
+                    description: |
+                        Conflict (code `tenant_write_conflict`) – a tenant data purge is in progress for `tenant_id`,
+                        or records this batch collided with were deleted while it ran. Nothing was written. The
+                        conflict is transient; retry the request unchanged after `Retry-After` seconds.
+                    headers:
+                        Retry-After:
+                            $ref: '#/components/headers/TenantWriteConflictRetryAfter'
+                    content:
+                        application/problem+json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorModel'
+                "413":
+                    description: Request body exceeds the maximum allowed size (4 MiB).
                     content:
                         application/problem+json:
                             schema:
@@ -3829,6 +3972,16 @@ components:
             scheme: bearer
             bearerFormat: API Key
             description: API key authentication via Bearer token in Authorization header
+    headers:
+        TenantWriteConflictRetryAfter:
+            description: >-
+                Sent with a `tenant_write_conflict` 409 only: seconds to wait before retrying the request
+                unchanged. A tenant data purge releases the tenant between its delete batches, so a retry after
+                this delay can succeed before the whole purge has finished.
+            schema:
+                type: integer
+                minimum: 1
+            example: 5
     parameters:
         FeedbackRecordsTenantId:
             name: tenant_id
@@ -4449,6 +4602,243 @@ components:
             required:
                 - deleted_count
                 - message
+        BatchCreateFeedbackRecordsInputBody:
+            type: object
+            additionalProperties: false
+            required:
+                - tenant_id
+                - records
+            properties:
+                tenant_id:
+                    type: string
+                    description: Tenant/dataset every record is created in. NULL bytes and U+FFFD are not allowed.
+                    examples:
+                        - org-123
+                    minLength: 1
+                    maxLength: 255
+                    pattern: '^[^\x00\uFFFD]*$'
+                records:
+                    type: array
+                    description: >-
+                        The records to create, at most 100 per call. Each follows the single-create rules, and a
+                        record's `metadata` may be at most 524288 bytes of JSON (the single-create body limit).
+                        No two records may share a `submission_id` and `field_id`.
+                    minItems: 1
+                    maxItems: 100
+                    items:
+                        $ref: '#/components/schemas/BatchCreateFeedbackRecordItem'
+        BatchCreateFeedbackRecordItem:
+            description: One record of a batch create. Identical to the single-create body except that `tenant_id` is set once on the batch; sending it on an item is rejected as an unknown member.
+            type: object
+            additionalProperties: false
+            properties:
+                collected_at:
+                    type: string
+                    description: When the feedback was collected (defaults to now). Must be between 1970-01-01 and 2080-12-31.
+                    format: date-time
+                field_id:
+                    type: string
+                    description: Identifier for the question/field. NULL bytes not allowed.
+                    examples:
+                        - q1
+                    minLength: 1
+                    maxLength: 255
+                    pattern: '^[^\x00]*$'
+                field_label:
+                    type: [string, "null"]
+                    description: The actual question text
+                    examples:
+                        - How satisfied are you?
+                    maxLength: 2048
+                    pattern: '^[^\x00]*$'
+                field_group_id:
+                    type: string
+                    description: Stable identifier grouping related fields (for ranking, matrix, grid questions). NULL bytes not allowed.
+                    examples:
+                        - feature_priority
+                    maxLength: 255
+                    pattern: '^[^\x00]*$'
+                field_group_label:
+                    type: [string, "null"]
+                    description: Human-readable question text for the group
+                    examples:
+                        - Rank these features by importance
+                    maxLength: 2048
+                    pattern: '^[^\x00]*$'
+                field_type:
+                    type: string
+                    description: 'Field type: text (enrichable), categorical, nps, csat, ces, rating, number, boolean, date'
+                    examples:
+                        - rating
+                    enum:
+                        - text
+                        - categorical
+                        - nps
+                        - csat
+                        - ces
+                        - rating
+                        - number
+                        - boolean
+                        - date
+                    minLength: 1
+                    maxLength: 255
+                language:
+                    type: string
+                    description: ISO language code. NULL bytes not allowed.
+                    examples:
+                        - en
+                    maxLength: 10
+                    pattern: '^[^\x00]*$'
+                metadata:
+                    type: [object, "null"]
+                    description: >-
+                        Arbitrary context for this record, stored as JSON and returned with
+                        equivalent values (key order and number formatting are normalized): the
+                        dimensions you want to slice a dashboard by, such as channel, device, browser,
+                        OS, country, referrer, campaign, plan or tags. Values may be strings, numbers,
+                        booleans, null, or nested objects and arrays.
+
+                        Use snake_case keys and keep them stable across records, since a key is what a
+                        dashboard groups by: `customer_tier`, not a mix of `customerTier` and `tier`.
+                        Numbers keep full precision in storage (unlike `value_number`, which is a
+                        float64), so a large integer id round-trips exactly through this API — though
+                        a JavaScript client will still lose precision above 2^53 when it parses the
+                        response.
+
+                        Nothing here is redacted. Metadata is **not** sent to the LLM or embedding
+                        enrichment providers, unlike `value_text` — but it **is** included in the
+                        `feedback_record.created` and `feedback_record.updated` webhook payloads, so
+                        it reaches whatever URL a tenant has configured. Erasure covers metadata,
+                        with one precondition worth knowing:
+                        `DELETE /v1/feedback-records` matches on `user_id` and hard-deletes the whole
+                        row, metadata included — so a record written **without** a `user_id` cannot
+                        be reached that way. Set `user_id` on anything you may later have to erase.
+
+                        Three kinds of content are rejected with 400, because none of them can be
+                        stored: invalid UTF-8; NULL bytes or unpaired UTF-16 surrogates, in keys or
+                        values; and numbers outside the storable numeric range.
+                    additionalProperties: {}
+                source_id:
+                    type: [string, "null"]
+                    description: Reference to survey/form/ticket ID
+                    examples:
+                        - survey-123
+                    maxLength: 255
+                    pattern: '^[^\x00]*$'
+                source_name:
+                    type: [string, "null"]
+                    description: Human-readable name
+                    examples:
+                        - Q1 NPS Survey
+                    maxLength: 255
+                    pattern: '^[^\x00]*$'
+                source_type:
+                    type: string
+                    description: Type of feedback source (e.g., survey, review, feedback_form). NULL bytes not allowed.
+                    examples:
+                        - survey
+                    minLength: 1
+                    maxLength: 255
+                    pattern: '^[^\x00]*$'
+                submission_id:
+                    type: string
+                    description: |
+                        Identifier for the logical submission this record belongs to (tenant-scoped). Required.
+                        Enables grouping multi-field submissions and idempotent ingestion.
+                        Unique per (tenant_id, submission_id, field_id). If a record has no logical submission, use e.g. field_id.
+                    examples:
+                        - "550e8400-e29b-41d4-a716-446655440000"
+                    minLength: 1
+                    maxLength: 255
+                    pattern: '^[^\x00]*$'
+                user_id:
+                    type: string
+                    description: User ID (e.g., anonymous ID or email hash). An empty string is rejected; omit the member instead.
+                    examples:
+                        - user-abc-123
+                    minLength: 1
+                    maxLength: 255
+                    pattern: '^[^\x00]*$'
+                value_boolean:
+                    type: boolean
+                    description: For yes/no questions
+                    examples:
+                        - true
+                value_date:
+                    type: string
+                    description: For date responses. Must be between 1970-01-01 and 2080-12-31.
+                    format: date-time
+                value_number:
+                    type: number
+                    description: For ratings, NPS scores, numeric responses. Must be between -1e15 and +1e15.
+                    format: double
+                    minimum: -1000000000000000
+                    maximum: 1000000000000000
+                    examples:
+                        - 9
+                value_text:
+                    type: [string, "null"]
+                    description: For open-ended text responses. Omit or null if not applicable. NULL bytes not allowed when present.
+                    examples:
+                        - Great service!
+                    pattern: '^[^\x00]*$'
+                    maxLength: 30000
+                value_id:
+                    type: [string, "null"]
+                    description: Stable id of the selected option in the source system (e.g. a survey choice id or matrix column id), stored alongside value_text so selected-choice answers keep a durable identity across label edits and languages. Opaque to Hub (not validated). Null for free-text/"other" answers, non-choice fields, and sources without option ids. An empty string is rejected; omit the member or send null instead. NULL bytes not allowed when present.
+                    examples:
+                        - opt_very_satisfied
+                    pattern: '^[^\x00]*$'
+                    minLength: 1
+                    maxLength: 255
+            required:
+                - source_type
+                - field_id
+                - field_type
+                - submission_id
+        BatchCreateFeedbackRecordResult:
+            type: object
+            additionalProperties: false
+            required:
+                - status
+                - record
+            properties:
+                status:
+                    type: string
+                    enum:
+                        - created
+                        - duplicate
+                    description: >-
+                        `created` when this request inserted the record; `duplicate` when a record with the same
+                        `tenant_id`, `submission_id` and `field_id` already existed, in which case nothing was written
+                        and `record` is the existing record, unchanged.
+                record:
+                    $ref: '#/components/schemas/FeedbackRecordData'
+        BatchCreateFeedbackRecordsOutputBody:
+            type: object
+            additionalProperties: false
+            required:
+                - results
+                - created_count
+                - duplicate_count
+            properties:
+                results:
+                    type: array
+                    description: One result per requested record, in request order.
+                    minItems: 1
+                    maxItems: 100
+                    items:
+                        $ref: '#/components/schemas/BatchCreateFeedbackRecordResult'
+                created_count:
+                    type: integer
+                    format: int64
+                    minimum: 0
+                    description: How many results have status `created`.
+                duplicate_count:
+                    type: integer
+                    format: int64
+                    minimum: 0
+                    description: How many results have status `duplicate`.
         BatchDeleteFeedbackRecordsInputBody:
             type: object
             additionalProperties: false
@@ -5045,7 +5435,7 @@ components:
                 invalid_params:
                     type: array
                     maxItems: 100
-                    description: Field-level validation failures (RFC 9457 "invalid_params" extension). Present on validation errors.
+                    description: Field-level validation failures (RFC 9457 "invalid_params" extension). Present on validation errors. A request that fails in more than 100 places lists the first 100.
                     items:
                         $ref: '#/components/schemas/InvalidParam'
                 request_id:

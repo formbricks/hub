@@ -58,6 +58,46 @@ func (e *EmbeddingEnqueuer) EnqueueTx(ctx context.Context, dbTx pgx.Tx, event Ev
 		func(builder *EmbeddingJobBuilder) (river.InsertManyParams, bool) { return builder.jobFor(event) })
 }
 
+// EnqueueManyTx inserts, in dbTx, every embedding job the given events owe, in one statement: the
+// batch-create counterpart of EnqueueTx, so a batch pays one round trip however many records it
+// created. Every event's data must be a *models.FeedbackRecord of tenantID. An error must abort the
+// write.
+func (e *EmbeddingEnqueuer) EnqueueManyTx(ctx context.Context, dbTx pgx.Tx, tenantID string, events []Event) error {
+	owed := make([]owedEmbeddingJob, 0, len(events)*len(e.builders))
+	debug := slog.Default().Enabled(ctx, slog.LevelDebug)
+
+	// owing holds the events that owe at least one job, for the per-record debug lines below.
+	var owing []Event
+
+	for _, event := range events {
+		owes := false
+
+		for _, builder := range e.builders {
+			if job, ok := builder.jobFor(event); ok {
+				owed = append(owed, owedEmbeddingJob{params: job, owner: builder})
+				owes = true
+			}
+		}
+
+		if owes && debug {
+			owing = append(owing, event)
+		}
+	}
+
+	if err := e.insertOwed(ctx, dbTx, owed, "tenant_id", tenantID, "records", len(events)); err != nil {
+		return err
+	}
+
+	// Per-record correlation for the batch line above, as single writes log it on theirs. Only
+	// records that owed a job are named: a bare number or boolean owes none.
+	for _, event := range owing {
+		slog.DebugContext(ctx, "embedding: batch record enqueued",
+			"event_id", event.ID, "feedback_record_id", recordIDFromEventData(event.Data), "tenant_id", tenantID)
+	}
+
+	return nil
+}
+
 // EnqueueTranslationTx inserts, in dbTx, the taxonomy re-embed a translation write owes: the
 // taxonomy input prefers translated text, so a new (or cleared) translation changes it.
 func (e *EmbeddingEnqueuer) EnqueueTranslationTx(ctx context.Context, dbTx pgx.Tx, feedbackRecordID uuid.UUID) error {
@@ -72,52 +112,57 @@ func (e *EmbeddingEnqueuer) EnqueueTranslationTx(ctx context.Context, dbTx pgx.T
 		})
 }
 
-// insert writes the jobs owed (one per builder that owes one) in one statement. Counters are
-// recorded at insert time: a transaction that later fails to commit overcounts by its jobs, which
-// is rarer and cheaper than threading commit outcomes back here.
+// owedEmbeddingJob is one job to insert and the builder whose counters it moves.
+type owedEmbeddingJob struct {
+	params river.InsertManyParams
+	owner  *EmbeddingJobBuilder
+}
+
+// insert writes the jobs one record owes (one per builder that owes one) in one statement.
 func (e *EmbeddingEnqueuer) insert(
 	ctx context.Context, dbTx pgx.Tx, eventID, feedbackRecordID uuid.UUID, tenantID string,
-	owed func(*EmbeddingJobBuilder) (river.InsertManyParams, bool),
+	owedBy func(*EmbeddingJobBuilder) (river.InsertManyParams, bool),
 ) error {
-	params := make([]river.InsertManyParams, 0, len(e.builders))
-	owners := make([]*EmbeddingJobBuilder, 0, len(e.builders))
+	owed := make([]owedEmbeddingJob, 0, len(e.builders))
 
 	for _, builder := range e.builders {
-		if job, ok := owed(builder); ok {
-			params = append(params, job)
-			owners = append(owners, builder)
+		if job, ok := owedBy(builder); ok {
+			owed = append(owed, owedEmbeddingJob{params: job, owner: builder})
 		}
 	}
 
-	if len(params) == 0 {
+	return e.insertOwed(ctx, dbTx, owed,
+		"event_id", eventID, "feedback_record_id", feedbackRecordID, "tenant_id", tenantID)
+}
+
+// insertOwed writes the owed jobs in one statement; logAttrs identify the write in the log lines.
+// Counters are recorded at insert time: a transaction that later fails to commit overcounts by its
+// jobs, which is rarer and cheaper than threading commit outcomes back here.
+func (e *EmbeddingEnqueuer) insertOwed(ctx context.Context, dbTx pgx.Tx, owed []owedEmbeddingJob, logAttrs ...any) error {
+	if len(owed) == 0 {
 		return nil
 	}
 
+	params := make([]river.InsertManyParams, len(owed))
+	for i, job := range owed {
+		params[i] = job.params
+	}
+
 	if _, err := e.inserter.InsertManyTx(ctx, dbTx, params); err != nil {
-		for _, owner := range owners {
-			owner.recordEnqueueFailed(ctx)
+		for _, job := range owed {
+			job.owner.recordEnqueueFailed(ctx)
 		}
 
-		slog.ErrorContext(ctx, "embedding: enqueue failed, write rolled back",
-			"event_id", eventID,
-			"feedback_record_id", feedbackRecordID,
-			"tenant_id", tenantID,
-			"error", err,
-		)
+		slog.ErrorContext(ctx, "embedding: enqueue failed, write rolled back", append(logAttrs, "error", err)...)
 
 		return fmt.Errorf("enqueue embedding jobs: %w", err)
 	}
 
-	for _, owner := range owners {
-		owner.recordEnqueued(ctx)
+	for _, job := range owed {
+		job.owner.recordEnqueued(ctx)
 	}
 
-	slog.InfoContext(ctx, "embedding: jobs enqueued",
-		"event_id", eventID,
-		"feedback_record_id", feedbackRecordID,
-		"tenant_id", tenantID,
-		"jobs", len(params),
-	)
+	slog.InfoContext(ctx, "embedding: jobs enqueued", append(logAttrs, "jobs", len(params))...)
 
 	return nil
 }

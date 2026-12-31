@@ -47,6 +47,9 @@ type FeedbackRecordsRepository interface { //nolint:interfacebloat // one cohesi
 	Create(
 		ctx context.Context, req *models.CreateFeedbackRecordRequest, hook repository.RecordWriteHook,
 	) (*models.FeedbackRecord, error)
+	CreateBatch(
+		ctx context.Context, tenantID string, reqs []models.CreateFeedbackRecordRequest, hook repository.BatchRecordWriteHook,
+	) ([]repository.BatchCreateOutcome, error)
 	GetByID(ctx context.Context, id uuid.UUID) (*models.FeedbackRecord, error)
 	GetByIDForTenant(ctx context.Context, id uuid.UUID, tenantID string) (*models.FeedbackRecord, error)
 	List(ctx context.Context, filters *models.ListFeedbackRecordsFilters) ([]models.FeedbackRecord, bool, error)
@@ -203,6 +206,122 @@ func (s *FeedbackRecordsService) CreateFeedbackRecord(
 	}
 
 	return record, nil
+}
+
+// CreateFeedbackRecordsBatch creates up to models.MaxBatchCreateFeedbackRecords records for one
+// tenant in one transaction and returns one result per record, in request order. A record whose
+// (tenant_id, submission_id, field_id) already exists is reported as a duplicate carrying the
+// existing record; nothing is written for it. Invalid input, including two records with the same
+// (submission_id, field_id), fails the whole batch before anything is written.
+//
+// Each created record owes what a single create owes: its embedding jobs, enqueued in the same
+// transaction, and one FeedbackRecordCreated event, published after the commit. Duplicates owe
+// neither.
+func (s *FeedbackRecordsService) CreateFeedbackRecordsBatch(
+	ctx context.Context, tenantID string, items []models.BatchCreateFeedbackRecordItem,
+) (*models.BatchCreateFeedbackRecordsResponse, error) {
+	normalizedTenantID, err := normalizeRequiredTenantIDValue(tenantID)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := validateBatchCreateItems(items); err != nil {
+		return nil, err
+	}
+
+	reqs := make([]models.CreateFeedbackRecordRequest, len(items))
+	for i := range items {
+		reqs[i] = items[i].CreateRequest(normalizedTenantID)
+	}
+
+	// One event per created record, shared by its embedding jobs and its published event, as on a
+	// single create. Keyed by record ID so the publish below reuses the hook's events.
+	events := make(map[uuid.UUID]Event, len(items))
+
+	var hook repository.BatchRecordWriteHook
+	if s.embeddingEnqueuer != nil || s.publisher != nil {
+		hook = func(ctx context.Context, dbTx pgx.Tx, created []*models.FeedbackRecord) error {
+			owed := make([]Event, 0, len(created))
+
+			for _, record := range created {
+				event := NewEvent(datatypes.FeedbackRecordCreated, record, nil)
+				events[record.ID] = event
+				owed = append(owed, event)
+			}
+
+			if s.embeddingEnqueuer == nil {
+				return nil
+			}
+
+			return s.embeddingEnqueuer.EnqueueManyTx(ctx, dbTx, normalizedTenantID, owed)
+		}
+	}
+
+	outcomes, err := s.repo.CreateBatch(ctx, normalizedTenantID, reqs, hook)
+	if err != nil {
+		return nil, fmt.Errorf("create feedback records batch: %w", err)
+	}
+
+	resp := &models.BatchCreateFeedbackRecordsResponse{
+		Results: make([]models.BatchCreateFeedbackRecordResult, len(outcomes)),
+	}
+
+	for i, outcome := range outcomes {
+		status := models.BatchCreateStatusDuplicate
+		if outcome.Created {
+			status = models.BatchCreateStatusCreated
+			resp.CreatedCount++
+
+			if s.publisher != nil {
+				s.publisher.Publish(ctx, events[outcome.Record.ID])
+			}
+		} else {
+			resp.DuplicateCount++
+		}
+
+		resp.Results[i] = models.BatchCreateFeedbackRecordResult{Status: status, Record: outcome.Record}
+	}
+
+	return resp, nil
+}
+
+// validateBatchCreateItems re-checks the batch size for non-HTTP callers (the handler validates it
+// through struct tags), caps each record's metadata at the single-create ceiling, and rejects two
+// records with the same (submission_id, field_id). Such a pair is a caller bug, and whichever came
+// first would otherwise decide which one is stored.
+func validateBatchCreateItems(items []models.BatchCreateFeedbackRecordItem) error {
+	if len(items) == 0 {
+		return huberrors.NewValidationError("records", "records is required and cannot be empty")
+	}
+
+	if len(items) > models.MaxBatchCreateFeedbackRecords {
+		return huberrors.NewValidationError(
+			"records", fmt.Sprintf("must contain at most %d records", models.MaxBatchCreateFeedbackRecords))
+	}
+
+	for i := range items {
+		if len(items[i].Metadata) > models.MaxBatchCreateMetadataBytes {
+			return huberrors.NewValidationError(fmt.Sprintf("records[%d].metadata", i),
+				fmt.Sprintf("must be at most %d bytes", models.MaxBatchCreateMetadataBytes))
+		}
+	}
+
+	type key struct{ submissionID, fieldID string }
+
+	first := make(map[key]int, len(items))
+
+	for i := range items {
+		itemKey := key{items[i].SubmissionID, items[i].FieldID}
+		if j, seen := first[itemKey]; seen {
+			return huberrors.NewValidationError(
+				fmt.Sprintf("records[%d].field_id", i),
+				fmt.Sprintf("duplicates records[%d]: the same submission_id and field_id appear twice", j))
+		}
+
+		first[itemKey] = i
+	}
+
+	return nil
 }
 
 // GetFeedbackRecord retrieves a single feedback record by ID.

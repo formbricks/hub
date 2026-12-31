@@ -40,7 +40,7 @@ Hub also applies a 24-hour uniqueness window per `(event_id, webhook_id)` at enq
 
 Hub currently emits these webhook event types:
 
-- `feedback_record.created`
+- `feedback_record.created` (single or batch create; one event per created record, none for duplicates)
 - `feedback_record.updated`
 - `feedback_record.deleted` (single delete or bulk delete)
 - `webhook.created`

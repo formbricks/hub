@@ -110,7 +110,10 @@ This enables:
   Feedback-record writes (`POST` / `PATCH /v1/feedback-records`) cap the request
   body at **512 KiB** (`413 content_too_large`) and `value_text` at **30,000
   characters** (`400`), bounding the payload before it fans out to the
-  enrichment pipelines. The other string inputs are bounded too and reject NULL
+  enrichment pipelines. Batch create (`POST /v1/feedback-records/batch-create`)
+  takes 1–100 records in a body of up to **4 MiB**, with each record's
+  `metadata` capped at **512 KiB** and every other field bounded as on a single
+  create. The other string inputs are bounded too and reject NULL
   bytes: identifier and name fields (`source_id`, `source_name`, `user_id`, and
   the like) at **255** characters, and the display labels (`field_label`,
   `field_group_label`) at **2,048** — over-limit values return `400`. Records

@@ -17,6 +17,9 @@ import (
 // FeedbackRecordsService defines the interface for feedback records business logic.
 type FeedbackRecordsService interface {
 	CreateFeedbackRecord(ctx context.Context, req *models.CreateFeedbackRecordRequest) (*models.FeedbackRecord, error)
+	CreateFeedbackRecordsBatch(
+		ctx context.Context, tenantID string, items []models.BatchCreateFeedbackRecordItem,
+	) (*models.BatchCreateFeedbackRecordsResponse, error)
 	GetFeedbackRecord(ctx context.Context, id uuid.UUID) (*models.FeedbackRecord, error)
 	ListFeedbackRecords(ctx context.Context, filters *models.ListFeedbackRecordsFilters) (*models.ListFeedbackRecordsResponse, error)
 	UpdateFeedbackRecord(ctx context.Context, id uuid.UUID, req *models.UpdateFeedbackRecordRequest) (*models.FeedbackRecord, error)
@@ -60,12 +63,44 @@ func (h *FeedbackRecordsHandler) Create(w http.ResponseWriter, r *http.Request) 
 
 	record, err := h.service.CreateFeedbackRecord(r.Context(), &req)
 	if err != nil {
+		response.SetTenantWriteConflictRetryAfter(w, err)
 		response.RespondError(w, r, err)
 
 		return
 	}
 
 	response.RespondJSON(w, http.StatusCreated, record)
+}
+
+// maxBatchCreateBodyBytes caps the batch-create request body. A batch holds up to 100 records and
+// a record's value_text alone may be 30,000 characters (up to ~120 KB of UTF-8), so the single-record
+// cap cannot fit a full batch; 4 MiB fits 100 typical records with room to spare while still
+// refusing a body large enough to strain the 15 s write deadline. Each record's metadata is still
+// held to the single-record ceiling (models.MaxBatchCreateMetadataBytes), so no record is larger
+// than a single create could store; embedding input (label and value_text) is capped per field.
+const maxBatchCreateBodyBytes = 4 << 20
+
+// BatchCreate handles POST /v1/feedback-records/batch-create.
+func (h *FeedbackRecordsHandler) BatchCreate(w http.ResponseWriter, r *http.Request) {
+	var req models.BatchCreateFeedbackRecordsRequest
+
+	if !decodeAndValidateJSONBody(w, r, &req, maxBatchCreateBodyBytes) {
+		return
+	}
+
+	resp, err := h.service.CreateFeedbackRecordsBatch(r.Context(), req.TenantID, req.Records)
+	if err != nil {
+		response.SetTenantWriteConflictRetryAfter(w, err)
+		response.RespondErrorWithLogAttrs(w, r, err,
+			"tenant_id_present", req.TenantID != "",
+			"tenant_id_length", len(req.TenantID),
+			"requested_records", len(req.Records),
+		)
+
+		return
+	}
+
+	response.RespondJSON(w, http.StatusOK, resp)
 }
 
 // Get handles GET /v1/feedback-records/{id}.
